@@ -12,6 +12,7 @@ import Image from 'next/image'
 import { APP_CONFIG } from '@/config/constants'
 import DraftsSection from '@/components/dashboard/DraftsSection'
 import IndexingDashboard from '@/components/dashboard/IndexingDashboard'
+import AccountDeletionSection from '@/components/dashboard/AccountDeletionSection'
 import { pdf } from '@react-pdf/renderer'
 import HeirloomDocument from '@/components/pdf/HeirloomDocument'
 
@@ -348,6 +349,9 @@ export default function DashboardClient({ blooms, userName, userEmail }: Dashboa
           </div>
         </div>
       )}
+
+      {/* Account & Data Privacy (Self-Serve Deletion) */}
+      <AccountDeletionSection userEmail={userEmail} bloomCount={blooms.length} />
     </main>
   )
 }

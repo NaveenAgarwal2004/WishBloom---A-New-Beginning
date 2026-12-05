@@ -153,10 +153,15 @@ export default function PrivacyPolicyPage() {
                 <li><strong>Opt-Out:</strong> Unsubscribe from marketing emails (we only send essential notifications)</li>
               </ul>
               <p className="mt-4">
-                To exercise these rights, contact us at{' '}
+                You can delete your account and associated personal data directly from the{' '}
+                <Link href="/dashboard" className="text-burntSienna hover:text-sepiaInk underline">
+                  Account &amp; Data Privacy section of your Dashboard
+                </Link>
+                , or contact us at{' '}
                 <a href="mailto:agarwalnaveen9001@gmail.com" className="text-fadedGold hover:text-burntSienna underline">
                   agarwalnaveen9001@gmail.com
                 </a>
+                . You can also manage analytics preferences anytime via &ldquo;Cookie Preferences&rdquo; in the footer.
               </p>
             </div>
           </section>

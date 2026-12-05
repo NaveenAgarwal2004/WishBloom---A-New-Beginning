@@ -6,6 +6,7 @@ import type { IContributor } from '@/models/WishBloom'
 import FooterStats from '@/components/layout/FooterStats'
 import FooterSignatures from '@/components/layout/FooterSignatures'
 import { APP_CONFIG } from '@/config/constants'
+import { openCookieSettings } from '@/lib/consent'
 
 interface FooterProps {
   contributors?: IContributor[]
@@ -98,6 +99,15 @@ export default function Footer({ contributors = [], createdDate }: FooterProps) 
                 <Link href="/contact" className="text-warmCream-700 hover:text-sepiaInk transition-colors">
                   Contact
                 </Link>
+              </li>
+              <li>
+                <button
+                  type="button"
+                  onClick={openCookieSettings}
+                  className="text-warmCream-700 hover:text-sepiaInk transition-colors text-left"
+                >
+                  Cookie Preferences
+                </button>
               </li>
               <li>
                 <span className="text-warmCream-600 text-xs block pt-2">

@@ -3,12 +3,12 @@ import { Suspense } from 'react'
 import localFont from 'next/font/local'
 import './globals.css'
 import type { Metadata, Viewport } from 'next'
-import { WebVitals } from './web-vitals'
 import SkipLink from '@/components/SkipLink'
 import { Toaster } from '@/components/ui/toaster'
 import Providers from '@/components/Providers'
 import Navigation from '@/components/Navigation'
-import { Analytics } from '@vercel/analytics/next'
+import ConsentAwareAnalytics from '@/components/ConsentAwareAnalytics'
+import CookieConsent from '@/components/CookieConsent'
 
 // ✅ Self-hosted fonts with Next.js optimization
 const cormorantGaramond = localFont({
@@ -189,9 +189,8 @@ export default function RootLayout({
           {children}
           <Toaster />
         </Providers>
-        <WebVitals />
-        {/* ✅ Only load Vercel Analytics in production */}
-        {process.env.NODE_ENV === 'production' && <Analytics />}
+        <ConsentAwareAnalytics />
+        <CookieConsent />
       </body>
     </html>
   )

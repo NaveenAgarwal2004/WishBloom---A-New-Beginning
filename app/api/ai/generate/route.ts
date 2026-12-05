@@ -2,12 +2,18 @@ import { NextResponse } from 'next/server'
 import { GoogleGenerativeAI } from '@google/generative-ai'
 import { withRateLimit, rateLimiters } from '@/lib/rate-limit'
 import { AI_CONSTANTS, ERROR_MESSAGES } from '@/config/constants'
+import { moderateText } from '@/lib/moderation'
+import { logger } from '@/lib/logger'
+import {
+  AI_SYSTEM_INSTRUCTION,
+  GenerateRequestSchema,
+  buildBirthdayPrompt,
+  hasPromptInjectionAttempt,
+  sanitizeGeneratedMessage,
+  sanitizeRecipientName,
+} from '@/lib/ai-sanitize'
 
-// Define explicit types for our constants
-type RelationshipType = typeof AI_CONSTANTS.RELATIONSHIPS[number]
-type VibeType = typeof AI_CONSTANTS.VIBES[number]
-
-// Mock responses for when API key is missing (testing/development)
+// Mock responses for when API key is missing (testing/development) or upstream fails
 const MOCK_RESPONSES: Record<string, Record<string, string>> = {
   Sentimental: {
     Mom: "Happy Birthday, sweetheart! Watching you grow has been the greatest joy of my life. You bring so much light and love into this world. I'm so proud of the person you've become. Here's to another beautiful year ahead!",
@@ -43,144 +49,159 @@ const MOCK_RESPONSES: Record<string, Record<string, string>> = {
   },
 }
 
-interface GenerateRequest {
-  recipientName?: string
-  relationship: string
-  vibe: string
+const DEFAULT_FALLBACK_MESSAGE =
+  'Happy Birthday! Wishing you a day filled with joy, laughter, and wonderful memories. You deserve all the happiness in the world!'
+
+function getFallbackMessage(vibe: string, relationship: string): string {
+  return MOCK_RESPONSES[vibe]?.[relationship] || DEFAULT_FALLBACK_MESSAGE
 }
 
 export async function POST(request: Request) {
-  // Apply rate limiting for AI generation
   return withRateLimit(
     request,
     async () => {
       try {
-        const body: GenerateRequest = await request.json()
-        const { recipientName, relationship, vibe } = body
-
-        // Validate inputs
-        if (!relationship || !vibe) {
+        let rawBody: unknown
+        try {
+          rawBody = await request.json()
+        } catch {
           return NextResponse.json(
-            { success: false, error: 'Relationship and vibe are required' },
+            { success: false, error: 'Invalid JSON request body' },
             { status: 400 }
           )
         }
 
-        // Strict Type Guards - ✅ NO 'any' types
-        const isValidRelationship = (r: string): r is RelationshipType => 
-          AI_CONSTANTS.RELATIONSHIPS.includes(r as RelationshipType)
-          
-        const isValidVibe = (v: string): v is VibeType => 
-          AI_CONSTANTS.VIBES.includes(v as VibeType)
-
-        // Validate against allowed values with proper type guards
-        if (!isValidRelationship(relationship)) {
+        const validation = GenerateRequestSchema.safeParse(rawBody)
+        if (!validation.success) {
           return NextResponse.json(
-            { success: false, error: 'Invalid relationship value' },
+            {
+              success: false,
+              error: 'Validation failed',
+              details: validation.error.flatten().fieldErrors,
+            },
             { status: 400 }
           )
         }
 
-        if (!isValidVibe(vibe)) {
-          return NextResponse.json(
-            { success: false, error: 'Invalid vibe value' },
-            { status: 400 }
-          )
+        const { relationship, vibe } = validation.data
+        const safeRecipientName = sanitizeRecipientName(validation.data.recipientName)
+
+        if (safeRecipientName) {
+          if (hasPromptInjectionAttempt(safeRecipientName)) {
+            logger.warn('Blocked suspected prompt injection in AI generation', {
+              recipientNameLength: safeRecipientName.length,
+            })
+            return NextResponse.json(
+              { success: false, error: 'Recipient name contains disallowed instructions' },
+              { status: 400 }
+            )
+          }
+
+          const nameModeration = moderateText(safeRecipientName)
+          if (!nameModeration.safe) {
+            return NextResponse.json(
+              {
+                success: false,
+                error: 'Recipient name contains inappropriate content',
+              },
+              { status: 400 }
+            )
+          }
         }
 
         const apiKey = process.env.GEMINI_API_KEY
 
-        // If no API key, return mock response
         if (!apiKey) {
-          console.warn('⚠️ GEMINI_API_KEY not found, using mock response')
-          const mockMessage = MOCK_RESPONSES[vibe]?.[relationship] || 
-            "Happy Birthday! Wishing you a day filled with joy, laughter, and wonderful memories. You deserve all the happiness in the world!"
-          
+          logger.warn('GEMINI_API_KEY not configured, returning curated fallback message')
           return NextResponse.json({
             success: true,
-            message: mockMessage,
+            message: getFallbackMessage(vibe, relationship),
             isMock: true,
           })
         }
 
-        // Initialize Gemini AI
         const genAI = new GoogleGenerativeAI(apiKey)
-        const model = genAI.getGenerativeModel({ model: AI_CONSTANTS.MODEL })
+        const model = genAI.getGenerativeModel({
+          model: AI_CONSTANTS.MODEL,
+          systemInstruction: AI_SYSTEM_INSTRUCTION,
+        })
 
-        // Craft the prompt
-        const nameContext = recipientName ? `for ${recipientName}` : ''
-        const prompt = `Write a heartfelt birthday message ${nameContext} from the perspective of their ${relationship}. 
-        
-The message should be:
-- ${vibe} in tone
-- 3-4 sentences maximum
-- Warm, genuine, and personal
-- Appropriate for a digital birthday card
-- NO generic corporate language
-- Start directly with the message (don't include greetings like "Dear" as those are added separately)
+        const userPrompt = buildBirthdayPrompt({
+          recipientName: safeRecipientName,
+          relationship,
+          vibe,
+        })
 
-Relationship: ${relationship}
-Tone: ${vibe}
-${recipientName ? `Recipient: ${recipientName}` : ''}
-
-Generate ONLY the birthday message text, nothing else.`
-
-        // Generate content with timeout
         const controller = new AbortController()
-        const timeoutId = setTimeout(() => controller.abort(), AI_CONSTANTS.GENERATION_TIMEOUT_MS)
+        const timeoutId = setTimeout(
+          () => controller.abort(),
+          AI_CONSTANTS.GENERATION_TIMEOUT_MS
+        )
 
         try {
-          const result = await model.generateContent({
-            contents: [{ role: 'user', parts: [{ text: prompt }] }],
-            generationConfig: {
-              maxOutputTokens: AI_CONSTANTS.MAX_TOKENS,
-              temperature: AI_CONSTANTS.TEMPERATURE,
+          const result = await model.generateContent(
+            {
+              contents: [{ role: 'user', parts: [{ text: userPrompt }] }],
+              generationConfig: {
+                maxOutputTokens: AI_CONSTANTS.MAX_TOKENS,
+                temperature: AI_CONSTANTS.TEMPERATURE,
+              },
             },
-          })
+            {
+              signal: controller.signal,
+              timeout: AI_CONSTANTS.GENERATION_TIMEOUT_MS,
+            }
+          )
 
-          clearTimeout(timeoutId)
+          const generatedText = sanitizeGeneratedMessage(result.response.text())
 
-          const response = result.response
-          const generatedText = response.text()
-
-          if (!generatedText || generatedText.trim().length < 10) {
+          if (generatedText.length < 10) {
             throw new Error('Generated text is too short or empty')
+          }
+
+          const outputModeration = moderateText(generatedText)
+          if (!outputModeration.safe) {
+            logger.warn('AI output flagged by moderation, falling back to curated message', {
+              reasons: outputModeration.reasons.join(', '),
+            })
+            throw new Error('Generated output failed moderation check')
           }
 
           return NextResponse.json({
             success: true,
-            message: generatedText.trim(),
+            message: generatedText,
             isMock: false,
           })
         } catch (genError) {
-          clearTimeout(timeoutId)
-          
-          // If generation fails, fallback to mock
-          console.error('❌ AI generation failed, using fallback:', genError)
-          const mockMessage = MOCK_RESPONSES[vibe]?.[relationship] || 
-            "Happy Birthday! Wishing you a day filled with joy, laughter, and wonderful memories. You deserve all the happiness in the world!"
-          
+          logger.error('AI generation failed, using curated fallback', genError)
+
           return NextResponse.json({
             success: true,
-            message: mockMessage,
+            message: getFallbackMessage(vibe, relationship),
             isMock: true,
-            fallbackReason: genError instanceof Error ? genError.message : 'Generation failed',
+            fallbackReason:
+              process.env.NODE_ENV === 'development' && genError instanceof Error
+                ? genError.message
+                : undefined,
           })
+        } finally {
+          clearTimeout(timeoutId)
         }
       } catch (error) {
-        console.error('❌ Error in AI generation endpoint:', error)
+        logger.error('Unexpected error in AI generation endpoint', error)
         return NextResponse.json(
           {
             success: false,
             error: ERROR_MESSAGES.AI_GENERATION_FAILED,
-            details: error instanceof Error && process.env.NODE_ENV === 'development' 
-              ? error.message 
-              : undefined,
+            details:
+              error instanceof Error && process.env.NODE_ENV === 'development'
+                ? error.message
+                : undefined,
           },
           { status: 500 }
         )
       }
     },
-    rateLimiters.public // Use public rate limiter (10 per minute)
+    rateLimiters.public
   )
 }

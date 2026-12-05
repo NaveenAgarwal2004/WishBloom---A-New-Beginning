@@ -1,35 +1,8 @@
 import { defineConfig, devices } from '@playwright/test'
-import fs from 'node:fs'
-import path from 'node:path'
+import { validateIsolatedTestEnvironment } from './lib/e2e-isolation'
 
 function assertIsolatedTestEnvironment(): void {
-  if (process.env.ALLOW_NON_ISOLATED_E2E === 'true') {
-    return
-  }
-
-  const suspiciousRemotePattern = /(mongodb\+srv:\/\/|\.mongodb\.net|wishblooms\.in)/i
-
-  for (const key of ['MONGODB_URI', 'NEXTAUTH_URL', 'NEXT_PUBLIC_BASE_URL'] as const) {
-    const val = process.env[key]
-    if (val && suspiciousRemotePattern.test(val)) {
-      throw new Error(
-        `Playwright blocked: ${key} appears to target a remote/production environment. Configure an isolated local or CI database/URL before running E2E or accessibility tests.`
-      )
-    }
-  }
-
-  if (!process.env.CI && !process.env.MONGODB_URI) {
-    for (const envFile of ['.env.local', '.env']) {
-      const fullPath = path.join(process.cwd(), envFile)
-      if (!fs.existsSync(fullPath)) continue
-      const content = fs.readFileSync(fullPath, 'utf8')
-      if (suspiciousRemotePattern.test(content)) {
-        throw new Error(
-          `Playwright blocked: ${envFile} targets a remote MongoDB Atlas or production host and no isolated MONGODB_URI override is active.`
-        )
-      }
-    }
-  }
+  validateIsolatedTestEnvironment()
 }
 
 assertIsolatedTestEnvironment()

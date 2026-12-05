@@ -2,6 +2,11 @@ import { create } from 'zustand'
 import { persist, createJSONStorage } from 'zustand/middleware'
 import { nanoid } from 'nanoid'
 import type { IContributor, IMemory, IMessage } from '@/models/WishBloom'
+import {
+  LEGACY_STORAGE_KEY,
+  createScopedZustandStorage,
+  sanitizeDraftForLocalStorage,
+} from '@/lib/local-draft-storage'
 
 interface ValidationState {
   step1Valid: boolean
@@ -65,6 +70,10 @@ interface WishBloomStore {
   sessionPublishInitiated: boolean
   setSessionPublishInitiated: (value: boolean) => void
 
+  // Session-only counter bumped when store resets/restores so form inputs resync cleanly
+  draftGeneration: number
+  bumpDraftGeneration: () => void
+
   // Reset
   resetStore: () => void
 }
@@ -83,19 +92,6 @@ const defaultPhrases = [
   'Forever your friend',
   'Cheers! 🥂',
 ]
-
-// Check if storage is available (handles SSR and restricted iframe contexts)
-const isStorageAvailable = (): boolean => {
-  if (typeof window === 'undefined') return false
-  try {
-    const testKey = '__storage_test__'
-    window.localStorage.setItem(testKey, 'test')
-    window.localStorage.removeItem(testKey)
-    return true
-  } catch {
-    return false
-  }
-}
 
 const useWishBloomStore = create<WishBloomStore>()(
   persist(
@@ -120,6 +116,7 @@ const useWishBloomStore = create<WishBloomStore>()(
 
       // Session-only — always starts false; never goes to localStorage
       sessionPublishInitiated: false,
+      draftGeneration: 0,
       
       // Validation methods
       validateStep1: () => {
@@ -243,51 +240,57 @@ const useWishBloomStore = create<WishBloomStore>()(
       })),
       
       setSessionPublishInitiated: (value) => set({ sessionPublishInitiated: value }),
+      bumpDraftGeneration: () =>
+        set((state) => ({ draftGeneration: state.draftGeneration + 1 })),
 
       // Reset — clears everything including the session flag
-      resetStore: () => set({
-        currentStep: 1,
-        recipientName: '',
-        age: null,
-        creativeAgeDescription: '',
-        introMessage: '',
-        createdBy: { id: '', name: '', email: '', contributionCount: 1 },
-        memories: [],
-        messages: [],
-        celebrationWishPhrases: [...defaultPhrases],
-        validationState: {
-          step1Valid: false,
-          step2Valid: false,
-          step3Valid: false,
-          step4Valid: true,
-        },
-        sessionPublishInitiated: false,
-      }),
+      resetStore: () =>
+        set((state) => ({
+          currentStep: 1,
+          recipientName: '',
+          age: null,
+          creativeAgeDescription: '',
+          introMessage: '',
+          createdBy: { id: '', name: '', email: '', contributionCount: 1 },
+          memories: [],
+          messages: [],
+          celebrationWishPhrases: [...defaultPhrases],
+          validationState: {
+            step1Valid: false,
+            step2Valid: false,
+            step3Valid: false,
+            step4Valid: true,
+          },
+          sessionPublishInitiated: false,
+          draftGeneration: state.draftGeneration + 1,
+        })),
     }),
     {
-      name: 'wishbloom-storage',
-      storage: createJSONStorage(() => 
-        isStorageAvailable() ? localStorage : {
-          getItem: () => null,
-          setItem: () => {},
-          removeItem: () => {},
+      name: LEGACY_STORAGE_KEY,
+      storage: createJSONStorage(() => createScopedZustandStorage()),
+      // Defer hydration until DraftScopeSynchronizer/useAutoSave resolves the active verified scope.
+      skipHydration: true,
+      // Explicitly list what IS persisted — sessionPublishInitiated and draftGeneration are excluded,
+      // and PII (email / raw user IDs) is stripped before persisting to browser storage.
+      partialize: (state) => {
+        const sanitized = sanitizeDraftForLocalStorage({
+          createdBy: state.createdBy,
+          memories: state.memories,
+          messages: state.messages,
+        })
+        return {
+          currentStep: state.currentStep,
+          recipientName: state.recipientName,
+          age: state.age,
+          creativeAgeDescription: state.creativeAgeDescription,
+          introMessage: state.introMessage,
+          createdBy: sanitized.createdBy,
+          memories: sanitized.memories,
+          messages: sanitized.messages,
+          celebrationWishPhrases: state.celebrationWishPhrases,
+          validationState: state.validationState,
         }
-      ),
-      skipHydration: typeof window === 'undefined',
-      // Explicitly list what IS persisted — sessionPublishInitiated is intentionally excluded.
-      // It is a session-only flag that must reset to false on every page load.
-      partialize: (state) => ({
-        currentStep: state.currentStep,
-        recipientName: state.recipientName,
-        age: state.age,
-        creativeAgeDescription: state.creativeAgeDescription,
-        introMessage: state.introMessage,
-        createdBy: state.createdBy,
-        memories: state.memories,
-        messages: state.messages,
-        celebrationWishPhrases: state.celebrationWishPhrases,
-        validationState: state.validationState,
-      }),
+      },
     }
   )
 )

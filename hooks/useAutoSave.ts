@@ -1,21 +1,32 @@
 /**
  * 🌸 WishBloom Auto-Save Hook
- * PWA & Reliability - Phase 4 Enhancement
- * 
- * Provides hybrid auto-save functionality with visual indicator
- * - Monitors Zustand store changes
- * - Saves to localStorage (anonymous users)
- * - Syncs to MongoDB (authenticated users)
- * - Detects existing drafts on mount
- * - Offers draft restoration via toast
+ * WB-001-R2 Privacy Hardening:
+ * - Partitions browser-local drafts strictly by opaque server-verified account scope
+ *   (`acct_<hash>` derived from verified provider + user ID) or `anonymous`.
+ * - Fails closed on `'loading'` and `'ambiguous'` sessions without falling back to
+ *   `'anonymous'` or unverified emails.
+ * - Never auto-loads or auto-promotes historical unscoped keys (`wishbloom-draft` / `wishbloom-storage`).
+ * - Strips email / raw account ID PII before writing to browser storage.
  */
 
-import { useEffect, useState, useRef } from 'react'
+import { useEffect, useState, useRef, useCallback } from 'react'
 import { useSession } from 'next-auth/react'
 import useWishBloomStore from '@/store/useWishBloomStore'
 import { useToast } from '@/hooks/use-toast'
 import { useShallow } from 'zustand/shallow'
 import type { IMemory, IMessage } from '@/models/WishBloom'
+import {
+  LOCAL_DRAFT_RECOVERY_NOTICE,
+  StorageScope,
+  type SessionScopeInput,
+  getActiveStorageScope,
+  getScopedDraftKey,
+  hasLegacyUnscopedDraft,
+  isWritableScope,
+  resolveSessionStorageScope,
+  sanitizeDraftForLocalStorage,
+  syncClientDraftScope,
+} from '@/lib/local-draft-storage'
 
 interface UseAutoSaveReturn {
   isAutoSaving: boolean
@@ -24,13 +35,15 @@ interface UseAutoSaveReturn {
   restoreDraft: () => void
   clearDraft: () => void
   syncStatus: 'idle' | 'syncing' | 'synced' | 'error'
+  storageScope: StorageScope
+  hasLegacyUnscopedDraft: boolean
+  recoveryNotice: string
 }
 
-// Draft data interface with proper types
 interface DraftCreatedBy {
   id?: string
   name: string
-  email: string
+  email?: string
   contributionCount?: number
 }
 
@@ -43,24 +56,45 @@ interface DraftData {
   memories: IMemory[]
   messages: IMessage[]
   celebrationWishPhrases: string[]
+  currentStep?: number
 }
 
-const DRAFT_KEY = 'wishbloom-draft'
 const AUTO_SAVE_DEBOUNCE = 2000 // 2 seconds
 
 export function useAutoSave(): UseAutoSaveReturn {
-  const [isAutoSaving, setIsAutoSaving] = useState(false)
-  const [lastSaved, setLastSaved] = useState<Date | null>(null)
-  const [hasDraft, setHasDraft] = useState(false)
-  const [draftOffered, setDraftOffered] = useState(false)
-  const [syncStatus, setSyncStatus] = useState<'idle' | 'syncing' | 'synced' | 'error'>('idle')
-  
+  const { data: session, status } = useSession()
+  const sessionData = session as SessionScopeInput | null | undefined
+  const effectiveStatus = status ?? (sessionData?.user ? 'authenticated' : 'unauthenticated')
+  const storageScope = resolveSessionStorageScope(sessionData, effectiveStatus)
+
+  // Key transient UI states by storageScope so scope transitions reset them immediately
+  // without needing synchronous setState inside effects.
+  const [autoSavingScope, setAutoSavingScope] = useState<StorageScope | null>(null)
+  const [lastSavedEntry, setLastSavedEntry] = useState<{
+    scope: StorageScope
+    date: Date
+  } | null>(null)
+  const [draftFoundScope, setDraftFoundScope] = useState<StorageScope | null>(null)
+  const [legacyUnscopedDetected, setLegacyUnscopedDetected] = useState(false)
+  const [syncState, setSyncState] = useState<{
+    scope: StorageScope
+    status: 'idle' | 'syncing' | 'synced' | 'error'
+  }>({ scope: 'loading', status: 'idle' })
+
+  const isAutoSaving = autoSavingScope === storageScope
+  const lastSaved = lastSavedEntry?.scope === storageScope ? lastSavedEntry.date : null
+  const hasDraft = draftFoundScope === storageScope
+  const syncStatus = syncState.scope === storageScope ? syncState.status : 'idle'
+
   const { toast } = useToast()
-  const { data: session } = useSession()
-  const saveTimeoutRef = useRef<NodeJS.Timeout>()
-  
+
+  const saveTimeoutRef = useRef<ReturnType<typeof setTimeout> | undefined>(undefined)
+  const syncStatusTimeoutRef = useRef<ReturnType<typeof setTimeout> | undefined>(undefined)
+  const activeScopeRef = useRef<StorageScope>(storageScope)
+  const offeredForScopeRef = useRef<StorageScope | null>(null)
+
   const store = useWishBloomStore()
-  
+
   const storeState = useWishBloomStore(
     useShallow((state) => ({
       recipientName: state.recipientName,
@@ -75,35 +109,53 @@ export function useAutoSave(): UseAutoSaveReturn {
     }))
   )
 
-  // Define restoreDraft first so it can be referenced
-  const restoreDraft = () => {
+  const restoreDraft = useCallback(() => {
     try {
-      const stored = localStorage.getItem(DRAFT_KEY)
+      const currentScope = activeScopeRef.current
+      if (!isWritableScope(currentScope)) return
+
+      const draftKey = getScopedDraftKey(currentScope)
+      if (!draftKey) return
+
+      const stored = window.localStorage.getItem(draftKey)
       if (!stored) return
 
       const draft = JSON.parse(stored) as { timestamp: string; data: DraftData }
-      
-      // Restore each field individually
-      store.setRecipientName(draft.data.recipientName || '')
-      store.setAge(draft.data.age || null)
-      store.setCreativeAgeDescription(draft.data.creativeAgeDescription || '')
-      store.setIntroMessage(draft.data.introMessage || '')
-      store.setCreatedBy(draft.data.createdBy || { id: '', name: '', email: '', contributionCount: 1 })
-      
-      // Restore arrays with proper typing
-      if (draft.data.memories && Array.isArray(draft.data.memories)) {
-        draft.data.memories.forEach((memory: IMemory) => store.addMemory(memory))
+      if (!draft?.data) return
+
+      const storeActions = useWishBloomStore.getState()
+      // Reset before restoring so memories/messages/step never blend with stale state.
+      storeActions.resetStore()
+
+      storeActions.setRecipientName(draft.data.recipientName || '')
+      storeActions.setAge(draft.data.age ?? null)
+      storeActions.setCreativeAgeDescription(draft.data.creativeAgeDescription || '')
+      storeActions.setIntroMessage(draft.data.introMessage || '')
+      storeActions.setCreatedBy({
+        name: draft.data.createdBy?.name || '',
+        contributionCount: draft.data.createdBy?.contributionCount || 1,
+      })
+
+      if (Array.isArray(draft.data.memories)) {
+        draft.data.memories.forEach((memory: IMemory) => storeActions.addMemory(memory))
       }
-      if (draft.data.messages && Array.isArray(draft.data.messages)) {
-        draft.data.messages.forEach((message: IMessage) => store.addMessage(message))
+      if (Array.isArray(draft.data.messages)) {
+        draft.data.messages.forEach((message: IMessage) => storeActions.addMessage(message))
       }
-      
-      if (draft.data.celebrationWishPhrases) {
-        store.setCelebrationWishPhrases(draft.data.celebrationWishPhrases)
+      if (Array.isArray(draft.data.celebrationWishPhrases)) {
+        storeActions.setCelebrationWishPhrases(draft.data.celebrationWishPhrases)
+      }
+      if (
+        typeof draft.data.currentStep === 'number' &&
+        draft.data.currentStep >= 1 &&
+        draft.data.currentStep <= 5
+      ) {
+        storeActions.setCurrentStep(draft.data.currentStep)
       }
 
-      setHasDraft(false)
-      
+      storeActions.bumpDraftGeneration()
+      setDraftFoundScope(null)
+
       toast({
         title: '✨ Draft Restored',
         description: 'Your previous work has been loaded.',
@@ -115,15 +167,47 @@ export function useAutoSave(): UseAutoSaveReturn {
         description: 'Could not restore draft. Please start fresh.',
       })
     }
-  }
+  }, [toast])
 
-  // Check for existing draft on mount
+  // Synchronize scope transitions and check scoped local drafts cleanly
   useEffect(() => {
+    activeScopeRef.current = storageScope
     if (typeof window === 'undefined') return
 
-    const checkForDraft = () => {
+    if (saveTimeoutRef.current) {
+      clearTimeout(saveTimeoutRef.current)
+      saveTimeoutRef.current = undefined
+    }
+    if (syncStatusTimeoutRef.current) {
+      clearTimeout(syncStatusTimeoutRef.current)
+      syncStatusTimeoutRef.current = undefined
+    }
+
+    if (storageScope === 'loading') {
+      return
+    }
+
+    let cancelled = false
+
+    const syncAndInspectDraft = async () => {
       try {
-        const stored = localStorage.getItem(DRAFT_KEY)
+        await syncClientDraftScope({
+          nextScope: storageScope,
+          resetInMemoryStore: () => useWishBloomStore.getState().resetStore(),
+          rehydrateStore: () => useWishBloomStore.persist.rehydrate(),
+        })
+
+        if (cancelled || activeScopeRef.current !== storageScope) return
+
+        // Report only boolean existence of pre-R2 unscoped keys without loading/exposing contents.
+        setLegacyUnscopedDetected(hasLegacyUnscopedDraft(window.localStorage))
+
+        const draftKey = getScopedDraftKey(storageScope)
+        if (!draftKey || !isWritableScope(storageScope)) {
+          return
+        }
+
+        const stored = window.localStorage.getItem(draftKey)
         if (!stored) return
 
         const draft = JSON.parse(stored) as { timestamp: string; data: DraftData }
@@ -132,58 +216,81 @@ export function useAutoSave(): UseAutoSaveReturn {
         const hoursSinceDraft = (now.getTime() - draftDate.getTime()) / (1000 * 60 * 60)
 
         // Only offer draft if it's less than 7 days old and has content
-        if (hoursSinceDraft < 168 && draft.data.recipientName) {
-          setHasDraft(true)
-          
-          // Only show toast once per session
-          if (!draftOffered) {
-            setDraftOffered(true)
-            
+        if (hoursSinceDraft < 168 && draft.data?.recipientName) {
+          setDraftFoundScope(storageScope)
+
+          if (offeredForScopeRef.current !== storageScope) {
+            offeredForScopeRef.current = storageScope
             toast({
               title: '🌸 Draft Found',
-              description: 'Would you like to continue where you left off? You can restore your draft from the create page.',
+              description:
+                'Would you like to continue where you left off? You can restore your draft from the create page.',
             })
           }
         } else {
-          // Clear old draft
-          localStorage.removeItem(DRAFT_KEY)
+          window.localStorage.removeItem(draftKey)
         }
       } catch (error) {
         console.error('Error checking for draft:', error)
       }
     }
 
-    checkForDraft()
-  }, [draftOffered, toast])
+    void syncAndInspectDraft()
 
-  // Auto-save on state change (debounced)
+    return () => {
+      cancelled = true
+    }
+  }, [storageScope, toast])
+
+  // Auto-save on state change (debounced and isolated per verified account scope)
   useEffect(() => {
+    activeScopeRef.current = storageScope
     if (typeof window === 'undefined') return
 
     if (saveTimeoutRef.current) {
       clearTimeout(saveTimeoutRef.current)
+      saveTimeoutRef.current = undefined
+    }
+
+    if (!isWritableScope(storageScope)) {
+      return
     }
 
     if (!storeState.recipientName && storeState.memories.length === 0) {
       return
     }
 
-    requestAnimationFrame(() => {
-      setIsAutoSaving(true)
+    const scheduledScope = storageScope
+    const rafId = requestAnimationFrame(() => {
+      if (activeScopeRef.current === scheduledScope) {
+        setAutoSavingScope(scheduledScope)
+      }
     })
 
     saveTimeoutRef.current = setTimeout(async () => {
       try {
-        const draft = {
-          timestamp: new Date().toISOString(),
-          data: storeState,
+        if (
+          activeScopeRef.current !== scheduledScope ||
+          getActiveStorageScope() !== scheduledScope ||
+          !isWritableScope(scheduledScope)
+        ) {
+          return
         }
 
-        localStorage.setItem(DRAFT_KEY, JSON.stringify(draft))
+        const draftKey = getScopedDraftKey(scheduledScope)
+        if (!draftKey) return
 
-        if (session?.user) {
-          setSyncStatus('syncing')
-          
+        const localPayload = sanitizeDraftForLocalStorage(storeState)
+        const draft = {
+          timestamp: new Date().toISOString(),
+          data: localPayload,
+        }
+
+        window.localStorage.setItem(draftKey, JSON.stringify(draft))
+
+        if (scheduledScope.startsWith('acct_') && session?.user) {
+          setSyncState({ scope: scheduledScope, status: 'syncing' })
+
           const totalSteps = 6
           const completedItems = [
             storeState.recipientName ? 1 : 0,
@@ -199,43 +306,63 @@ export function useAutoSave(): UseAutoSaveReturn {
             body: JSON.stringify({
               step: storeState.currentStep,
               progress,
-              payload: storeState,
+              payload: localPayload,
             }),
           })
 
+          // Discard stale response if user switched accounts or signed out mid-flight
+          if (activeScopeRef.current !== scheduledScope) {
+            return
+          }
+
           if (response.ok) {
-            setSyncStatus('synced')
-            setTimeout(() => setSyncStatus('idle'), 2000)
+            setSyncState({ scope: scheduledScope, status: 'synced' })
+            syncStatusTimeoutRef.current = setTimeout(() => {
+              if (activeScopeRef.current === scheduledScope) {
+                setSyncState({ scope: scheduledScope, status: 'idle' })
+              }
+            }, 2000)
           } else {
-            setSyncStatus('error')
+            setSyncState({ scope: scheduledScope, status: 'error' })
             console.warn('Backend draft save failed, localStorage backup active')
           }
         }
 
-        setLastSaved(new Date())
-        setIsAutoSaving(false)
+        if (activeScopeRef.current === scheduledScope) {
+          setLastSavedEntry({ scope: scheduledScope, date: new Date() })
+          setAutoSavingScope(null)
+        }
       } catch (error) {
         console.error('Error auto-saving draft:', error)
-        setSyncStatus('error')
-        setIsAutoSaving(false)
+        if (activeScopeRef.current === scheduledScope) {
+          setSyncState({ scope: scheduledScope, status: 'error' })
+          setAutoSavingScope(null)
+        }
       }
     }, AUTO_SAVE_DEBOUNCE)
 
     return () => {
+      cancelAnimationFrame(rafId)
       if (saveTimeoutRef.current) {
         clearTimeout(saveTimeoutRef.current)
+        saveTimeoutRef.current = undefined
       }
     }
-  }, [storeState, session])
+  }, [storeState, storageScope, session])
 
-  const clearDraft = () => {
+  const clearDraft = useCallback(() => {
     try {
-      localStorage.removeItem(DRAFT_KEY)
-      setHasDraft(false)
+      const currentScope = activeScopeRef.current
+      const draftKey = getScopedDraftKey(currentScope)
+      if (!draftKey || !isWritableScope(currentScope)) return
+      window.localStorage.removeItem(draftKey)
+      setDraftFoundScope(null)
     } catch (error) {
       console.error('Error clearing draft:', error)
     }
-  }
+  }, [])
+
+  void store
 
   return {
     isAutoSaving,
@@ -244,5 +371,8 @@ export function useAutoSave(): UseAutoSaveReturn {
     restoreDraft,
     clearDraft,
     syncStatus,
+    storageScope,
+    hasLegacyUnscopedDraft: legacyUnscopedDetected,
+    recoveryNotice: LOCAL_DRAFT_RECOVERY_NOTICE,
   }
 }

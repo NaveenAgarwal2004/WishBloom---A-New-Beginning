@@ -56,6 +56,12 @@ jobs:
           BREVO_API_KEY: ci-test-brevo-key
           BREVO_SENDER_EMAIL: noreply@ci-test.invalid
           BREVO_SENDER_NAME: WishBloom CI
+          GEMINI_API_KEY: ''
+          UPSTASH_REDIS_REST_URL: ''
+          UPSTASH_REDIS_REST_TOKEN: ''
+          GOOGLE_CLIENT_ID: ''
+          GOOGLE_CLIENT_SECRET: ''
+          ADMIN_OWNER_KEYS: ''
           NEXTAUTH_SECRET: ci-only-unit-test-secret-minimum-32-characters-long
           NEXTAUTH_URL: http://localhost:3000
           NEXT_PUBLIC_BASE_URL: http://localhost:3000
@@ -114,6 +120,12 @@ jobs:
           BREVO_API_KEY: ci-build-brevo-key
           BREVO_SENDER_EMAIL: noreply@ci-build.invalid
           BREVO_SENDER_NAME: WishBloom CI
+          GEMINI_API_KEY: ''
+          UPSTASH_REDIS_REST_URL: ''
+          UPSTASH_REDIS_REST_TOKEN: ''
+          GOOGLE_CLIENT_ID: ''
+          GOOGLE_CLIENT_SECRET: ''
+          ADMIN_OWNER_KEYS: ''
           NEXTAUTH_SECRET: ci-only-build-test-secret-minimum-32-characters-long
           NEXTAUTH_URL: http://localhost:3000
           NEXT_PUBLIC_BASE_URL: http://localhost:3000
@@ -173,6 +185,12 @@ jobs:
           BREVO_API_KEY: ci-e2e-brevo-key
           BREVO_SENDER_EMAIL: noreply@ci-e2e.invalid
           BREVO_SENDER_NAME: WishBloom CI
+          GEMINI_API_KEY: ''
+          UPSTASH_REDIS_REST_URL: ''
+          UPSTASH_REDIS_REST_TOKEN: ''
+          GOOGLE_CLIENT_ID: ''
+          GOOGLE_CLIENT_SECRET: ''
+          ADMIN_OWNER_KEYS: ''
           NEXTAUTH_SECRET: ci-only-e2e-test-secret-minimum-32-characters-long
           NEXTAUTH_URL: http://localhost:3000
           NEXT_PUBLIC_BASE_URL: http://localhost:3000
@@ -233,6 +251,12 @@ jobs:
           BREVO_API_KEY: ci-a11y-brevo-key
           BREVO_SENDER_EMAIL: noreply@ci-a11y.invalid
           BREVO_SENDER_NAME: WishBloom CI
+          GEMINI_API_KEY: ''
+          UPSTASH_REDIS_REST_URL: ''
+          UPSTASH_REDIS_REST_TOKEN: ''
+          GOOGLE_CLIENT_ID: ''
+          GOOGLE_CLIENT_SECRET: ''
+          ADMIN_OWNER_KEYS: ''
           NEXTAUTH_SECRET: ci-only-a11y-test-secret-minimum-32-characters-long
           NEXTAUTH_URL: http://localhost:3000
           NEXT_PUBLIC_BASE_URL: http://localhost:3000
@@ -284,6 +308,12 @@ jobs:
           BREVO_API_KEY: ci-lhci-brevo-key
           BREVO_SENDER_EMAIL: noreply@ci-lhci.invalid
           BREVO_SENDER_NAME: WishBloom CI
+          GEMINI_API_KEY: ''
+          UPSTASH_REDIS_REST_URL: ''
+          UPSTASH_REDIS_REST_TOKEN: ''
+          GOOGLE_CLIENT_ID: ''
+          GOOGLE_CLIENT_SECRET: ''
+          ADMIN_OWNER_KEYS: ''
           NEXTAUTH_SECRET: ci-only-lhci-test-secret-minimum-32-characters-long
           NEXTAUTH_URL: http://localhost:3000
           NEXT_PUBLIC_BASE_URL: http://localhost:3000

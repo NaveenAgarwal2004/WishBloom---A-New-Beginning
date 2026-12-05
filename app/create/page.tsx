@@ -13,17 +13,27 @@ import { useMobile } from '@/hooks/use-mobile'
 import { useAutoSave } from '@/hooks/useAutoSave'
 import { Button } from '@/components/ui/button'
 import Link from 'next/link'
-import { useState } from 'react'
+import { useState, useSyncExternalStore } from 'react'
+import {
+  getStorageScopeRevision,
+  subscribeActiveStorageScope,
+} from '@/lib/local-draft-storage'
 
 export default function CreatePage() {
   const currentStep = useWishBloomStore((state) => state.currentStep)
+  const draftGeneration = useWishBloomStore((state) => state.draftGeneration)
+  const scopeRevision = useSyncExternalStore(
+    subscribeActiveStorageScope,
+    getStorageScopeRevision,
+    () => 0
+  )
 
   // Use initial state instead of useEffect to avoid cascading renders
   const [isMounted] = useState(true)
   const isMobileView = useMobile()
 
   // Auto-save hook
-  const { isAutoSaving, lastSaved } = useAutoSave()
+  const { isAutoSaving, lastSaved, storageScope } = useAutoSave()
 
   const steps = [
     { step: 1, label: 'Info', component: Step1Info },
@@ -35,8 +45,11 @@ export default function CreatePage() {
   ]
 
   const CurrentStepComponent = steps.find((s) => s.step === currentStep)?.component || Step1Info
+  const stepInstanceKey = `${currentStep}:${storageScope}:${scopeRevision}:${draftGeneration}`
 
-  if (!isMounted) return <div className="min-h-screen bg-warmCream-50" />
+  if (!isMounted || storageScope === 'loading') {
+    return <div className="min-h-screen bg-warmCream-50" />
+  }
 
   // 📱 MOBILE LAYOUT: Standard Flow (Sticky Header)
   // This relies on native body scrolling, which handles the keyboard perfectly.
@@ -92,6 +105,18 @@ export default function CreatePage() {
               past the keyboard to see the "Next" button.
         */}
         <main className="flex-1 px-5 py-6 pb-40">
+          {storageScope === 'ambiguous' && (
+            <div
+              data-testid="ambiguous-session-draft-banner"
+              className="mb-6 rounded-xl border border-amber-300 bg-amber-50 px-4 py-3 text-body-sm text-amber-900"
+            >
+              Your sign-in session needs verification before drafts can be restored or saved. Please{' '}
+              <Link href="/auth/signin?error=SessionRenewalRequired&callbackUrl=/create" className="underline font-semibold">
+                sign in again
+              </Link>
+              .
+            </div>
+          )}
           <AnimatePresence mode="wait">
             <motion.div
               key={currentStep}
@@ -100,7 +125,7 @@ export default function CreatePage() {
               exit={{ opacity: 0, y: -10 }}
               transition={{ duration: 0.2 }}
             >
-              <CurrentStepComponent />
+              <CurrentStepComponent key={stepInstanceKey} />
             </motion.div>
           </AnimatePresence>
         </main>
@@ -166,6 +191,19 @@ export default function CreatePage() {
         </div>
       )}
 
+      {storageScope === 'ambiguous' && (
+        <div
+          data-testid="ambiguous-session-draft-banner"
+          className="max-w-3xl mx-auto mb-8 rounded-xl border border-amber-300 bg-amber-50 px-5 py-4 text-body-sm text-amber-900"
+        >
+          Your sign-in session needs verification before drafts can be restored or saved. Please{' '}
+          <Link href="/auth/signin?error=SessionRenewalRequired&callbackUrl=/create" className="underline font-semibold">
+            sign in again
+          </Link>
+          .
+        </div>
+      )}
+
       <AnimatePresence mode="wait">
         <motion.div
           key={currentStep}
@@ -174,7 +212,7 @@ export default function CreatePage() {
           exit={{ opacity: 0, y: -20 }}
           transition={{ duration: 0.3 }}
         >
-          <CurrentStepComponent />
+          <CurrentStepComponent key={stepInstanceKey} />
         </motion.div>
       </AnimatePresence>
     </main>

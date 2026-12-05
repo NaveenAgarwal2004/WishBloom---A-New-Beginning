@@ -7,6 +7,8 @@ import { usePathname } from 'next/navigation'
 import { Button } from '@/components/ui/button'
 import { LayoutDashboard, Plus, LogIn, LogOut, User, Home } from 'lucide-react'
 import { clearSensitiveBrowserCaches } from '@/lib/cache-cleanup'
+import { resetClientDraftsForSignOut } from '@/lib/local-draft-storage'
+import useWishBloomStore from '@/store/useWishBloomStore'
 
 /**
  * Navigation Header Component
@@ -19,6 +21,7 @@ export default function Navigation() {
   const pathname = usePathname()
 
   const handleSignOut = async () => {
+    resetClientDraftsForSignOut(() => useWishBloomStore.getState().resetStore())
     await clearSensitiveBrowserCaches()
     await signOut({ callbackUrl: '/' })
   }

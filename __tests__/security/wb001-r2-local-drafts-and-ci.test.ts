@@ -631,6 +631,7 @@ describe('WB-001-R2: Browser-Local Draft Privacy & CI Safeguards', () => {
             WISHBLOOM_E2E_ISOLATED: 'true',
             ALLOW_NON_ISOLATED_E2E: 'true',
             MONGODB_URI: 'mongodb://127.0.0.1:27017/wishbloom_test',
+            DB_NAME: 'wishbloom_test',
             NEXTAUTH_URL: 'http://localhost:3000',
             NEXT_PUBLIC_BASE_URL: 'http://localhost:3000',
             ALLOWED_ORIGINS: 'http://localhost:3000',
@@ -652,6 +653,7 @@ describe('WB-001-R2: Browser-Local Draft Privacy & CI Safeguards', () => {
             WISHBLOOM_E2E_ISOLATED: 'true',
             ALLOW_NON_ISOLATED_E2E: 'true',
             MONGODB_URI: 'mongodb+srv://cluster0.mongodb.net/prod',
+            DB_NAME: 'wishbloom_test',
           },
           cwd: os.tmpdir(),
         })
@@ -662,6 +664,7 @@ describe('WB-001-R2: Browser-Local Draft Privacy & CI Safeguards', () => {
           env: {
             WISHBLOOM_E2E_ISOLATED: 'true',
             MONGODB_URI: 'mongodb://127.0.0.1:27017/wishbloom_test',
+            DB_NAME: 'wishbloom_test',
             UPSTASH_REDIS_REST_URL: 'https://live-instance.upstash.io',
           },
           cwd: os.tmpdir(),
@@ -675,6 +678,7 @@ describe('WB-001-R2: Browser-Local Draft Privacy & CI Safeguards', () => {
           env: {
             WISHBLOOM_E2E_ISOLATED: 'true',
             MONGODB_URI: 'mongodb://127.0.0.1:27017/wishbloom_test',
+            DB_NAME: 'wishbloom_test',
             GEMINI_API_KEY: secretGemini,
           },
           cwd: os.tmpdir(),
@@ -698,6 +702,7 @@ describe('WB-001-R2: Browser-Local Draft Privacy & CI Safeguards', () => {
             env: {
               WISHBLOOM_E2E_ISOLATED: 'true',
               MONGODB_URI: 'mongodb://127.0.0.1:27017/wishbloom_test',
+              DB_NAME: 'wishbloom_test',
             },
             cwd: tempDir,
           })

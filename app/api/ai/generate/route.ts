@@ -109,7 +109,12 @@ export async function POST(request: Request) {
           }
         }
 
-        const apiKey = process.env.GEMINI_API_KEY
+        const rawApiKey = process.env.GEMINI_API_KEY?.trim() || ''
+        const apiKey =
+          rawApiKey &&
+          !['isolated-disabled', 'ci-disabled', 'test-disabled'].includes(rawApiKey)
+            ? rawApiKey
+            : ''
 
         if (!apiKey) {
           logger.warn('GEMINI_API_KEY not configured, returning curated fallback message')

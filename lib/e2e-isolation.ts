@@ -3,6 +3,7 @@ import path from 'node:path'
 
 const EXPLICIT_ISOLATED_SENTINELS = new Set(['isolated-disabled', 'ci-disabled', 'test-disabled'])
 const SYNTHETIC_PREFIX_PATTERN = /^(ci-|test-|local-|dummy-|mock-|isolated-)/i
+const ISOLATED_DB_NAME_PATTERN = /^(wishbloom_(ci_[a-z0-9_]+|test[a-z0-9_]*|e2e[a-z0-9_]*)|test)$/i
 const ISOLATED_MONGO_PATTERN =
   /^mongodb:\/\/(127\.0\.0\.1|localhost|mongodb)(:\d+)?\/(wishbloom_(ci_[a-z0-9_]+|test[a-z0-9_]*|e2e[a-z0-9_]*)|test)(\?.*)?$/i
 const LOCAL_ORIGIN_PATTERN =
@@ -26,6 +27,7 @@ const LOCAL_URL_KEYS = ['NEXTAUTH_URL', 'NEXT_PUBLIC_BASE_URL'] as const
 
 const GUARDED_DOTENV_KEYS = [
   'MONGODB_URI',
+  'DB_NAME',
   'UPSTASH_REDIS_REST_URL',
   ...EXTERNAL_SERVICE_KEYS,
   ...LOCAL_URL_KEYS,
@@ -165,6 +167,27 @@ export function validateIsolatedTestEnvironment(
   if (REMOTE_HOST_PATTERN.test(mongo.value) || !ISOLATED_MONGO_PATTERN.test(mongo.value)) {
     throw new Error(
       `Playwright blocked (${mongo.source}): MONGODB_URI must target a dedicated local ephemeral test database (wishbloom_test, wishbloom_e2e*, or wishbloom_ci_*).`
+    )
+  }
+
+  // Mongoose separately selects env.DB_NAME (defaulting to 'wishbloom' if omitted).
+  // Require DB_NAME to be explicitly non-production and consistent with MONGODB_URI.
+  const dbName = effective.get('DB_NAME')
+  if (!dbName || dbName.value === '' || !ISOLATED_DB_NAME_PATTERN.test(dbName.value)) {
+    throw new Error(
+      `Playwright blocked (${dbName?.source ?? 'default'}): DB_NAME must be explicitly set to a dedicated isolated test database (wishbloom_test, wishbloom_e2e*, or wishbloom_ci_*), never 'wishbloom'.`
+    )
+  }
+
+  let uriDbName = ''
+  try {
+    uriDbName = new URL(mongo.value).pathname.replace(/^\/+/, '').trim()
+  } catch {
+    uriDbName = ''
+  }
+  if (uriDbName && uriDbName !== dbName.value) {
+    throw new Error(
+      `Playwright blocked: DB_NAME (${dbName.value}) does not match the database in MONGODB_URI (${uriDbName}).`
     )
   }
 

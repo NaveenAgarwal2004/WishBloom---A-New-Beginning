@@ -31,22 +31,35 @@ class MemoryRateLimiter {
 }
 
 // Create rate limiter instance
+const DISABLED_REDIS_TOKENS = new Set(['isolated-disabled', 'ci-disabled', 'test-disabled'])
+const isRedisEnabled = Boolean(
+  env.UPSTASH_REDIS_REST_URL &&
+    env.UPSTASH_REDIS_REST_TOKEN &&
+    !DISABLED_REDIS_TOKENS.has(env.UPSTASH_REDIS_REST_TOKEN) &&
+    !isDev
+)
+
+function buildRateLimiter(windowSize: `${number} ${'s' | 'm' | 'h' | 'd'}`, requests: number) {
+  if (isRedisEnabled && env.UPSTASH_REDIS_REST_URL && env.UPSTASH_REDIS_REST_TOKEN) {
+    return new Ratelimit({
+      redis: new Redis({
+        url: env.UPSTASH_REDIS_REST_URL,
+        token: env.UPSTASH_REDIS_REST_TOKEN,
+      }),
+      limiter: Ratelimit.slidingWindow(requests, windowSize),
+      analytics: true,
+    })
+  }
+  return new MemoryRateLimiter()
+}
+
 let ratelimit: Ratelimit | MemoryRateLimiter
 
-if (env.UPSTASH_REDIS_REST_URL && env.UPSTASH_REDIS_REST_TOKEN && !isDev) {
+if (isRedisEnabled) {
   // Production: Use Upstash Redis
-  const redis = new Redis({
-    url: env.UPSTASH_REDIS_REST_URL,
-    token: env.UPSTASH_REDIS_REST_TOKEN,
-  })
-
-  ratelimit = new Ratelimit({
-    redis,
-    limiter: Ratelimit.slidingWindow(10, '1 m'), // 10 requests per minute
-    analytics: true,
-  })
+  ratelimit = buildRateLimiter('1 m', 10)
 } else {
-  // Development: Use in-memory limiter
+  // Development / Isolated Tests: Use in-memory limiter
   console.log('⚠️  Using in-memory rate limiter (development mode)')
   ratelimit = new MemoryRateLimiter()
 }
@@ -57,59 +70,19 @@ export const rateLimiters = {
   public: ratelimit,
 
   // Authenticated endpoints - more lenient
-  authenticated: env.UPSTASH_REDIS_REST_URL && env.UPSTASH_REDIS_REST_TOKEN && !isDev
-    ? new Ratelimit({
-        redis: new Redis({
-          url: env.UPSTASH_REDIS_REST_URL,
-          token: env.UPSTASH_REDIS_REST_TOKEN,
-        }),
-        limiter: Ratelimit.slidingWindow(30, '1 m'), // 30 requests per minute
-      })
-    : new MemoryRateLimiter(),
+  authenticated: buildRateLimiter('1 m', 30),
 
   // Analytics/Vitals endpoints - very lenient (internal use)
-  analytics: env.UPSTASH_REDIS_REST_URL && env.UPSTASH_REDIS_REST_TOKEN && !isDev
-    ? new Ratelimit({
-        redis: new Redis({
-          url: env.UPSTASH_REDIS_REST_URL,
-          token: env.UPSTASH_REDIS_REST_TOKEN,
-        }),
-        limiter: Ratelimit.slidingWindow(100, '1 m'), // 100 requests per minute
-      })
-    : new MemoryRateLimiter(),
+  analytics: buildRateLimiter('1 m', 100),
 
   // WishBloom creation - production-optimized
   // Anonymous users: 5 per hour | Authenticated users: 20 per hour
-  wishbloomCreationAnonymous: env.UPSTASH_REDIS_REST_URL && env.UPSTASH_REDIS_REST_TOKEN && !isDev
-    ? new Ratelimit({
-        redis: new Redis({
-          url: env.UPSTASH_REDIS_REST_URL,
-          token: env.UPSTASH_REDIS_REST_TOKEN,
-        }),
-        limiter: Ratelimit.slidingWindow(5, '1 h'), // 5 WishBlooms per hour for anonymous
-      })
-    : new MemoryRateLimiter(),
+  wishbloomCreationAnonymous: buildRateLimiter('1 h', 5),
 
-  wishbloomCreationAuthenticated: env.UPSTASH_REDIS_REST_URL && env.UPSTASH_REDIS_REST_TOKEN && !isDev
-    ? new Ratelimit({
-        redis: new Redis({
-          url: env.UPSTASH_REDIS_REST_URL,
-          token: env.UPSTASH_REDIS_REST_TOKEN,
-        }),
-        limiter: Ratelimit.slidingWindow(20, '1 h'), // 20 WishBlooms per hour for authenticated
-      })
-    : new MemoryRateLimiter(),
+  wishbloomCreationAuthenticated: buildRateLimiter('1 h', 20),
 
   // Image uploads - reasonable limit
-  upload: env.UPSTASH_REDIS_REST_URL && env.UPSTASH_REDIS_REST_TOKEN && !isDev
-    ? new Ratelimit({
-        redis: new Redis({
-          url: env.UPSTASH_REDIS_REST_URL,
-          token: env.UPSTASH_REDIS_REST_TOKEN,
-        }),
-        limiter: Ratelimit.slidingWindow(10, '1 m'), // 10 uploads per minute
-      })
-    : new MemoryRateLimiter(),
+  upload: buildRateLimiter('1 m', 10),
 }
 
 // Helper to get identifier from request

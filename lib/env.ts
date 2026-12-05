@@ -1,5 +1,18 @@
 import { z } from 'zod'
 
+const emptyStringToUndefined = (val: unknown) =>
+  typeof val === 'string' && val.trim() === '' ? undefined : val
+
+const optionalNonEmptyString = z.preprocess(
+  emptyStringToUndefined,
+  z.string().min(1).optional()
+)
+
+const optionalUrlString = z.preprocess(
+  emptyStringToUndefined,
+  z.string().url().optional()
+)
+
 const envSchema = z.object({
   // Database
   MONGODB_URI: z.string().min(1, 'MONGODB_URI is required'),
@@ -19,19 +32,19 @@ const envSchema = z.object({
   NEXTAUTH_SECRET: z.string().min(32, 'NEXTAUTH_SECRET must be at least 32 characters'),
   NEXTAUTH_URL: z.string().url('NEXTAUTH_URL must be a valid URL'),
   
-  // Google OAuth (optional)
-  GOOGLE_CLIENT_ID: z.string().optional().or(z.literal('')),
-  GOOGLE_CLIENT_SECRET: z.string().optional().or(z.literal('')),
+  // Google OAuth (optional; empty string treated as disabled/unset)
+  GOOGLE_CLIENT_ID: optionalNonEmptyString,
+  GOOGLE_CLIENT_SECRET: optionalNonEmptyString,
 
   // Explicit trusted admin owner keys (comma-separated, e.g. google:<verified_id>; fail-closed when unset)
   ADMIN_OWNER_KEYS: z.string().optional().default(''),
 
-  // AI Configuration - ✅ CRITICAL: Required for AI message generation
-  GEMINI_API_KEY: z.string().min(1, 'GEMINI_API_KEY is required for AI features').optional(),
+  // AI Configuration (optional; empty string or whitespace treated as disabled/unset)
+  GEMINI_API_KEY: optionalNonEmptyString,
 
-  // Rate Limiting (optional)
-  UPSTASH_REDIS_REST_URL: z.string().url().optional().or(z.literal('')),
-  UPSTASH_REDIS_REST_TOKEN: z.string().optional().or(z.literal('')),
+  // Rate Limiting (optional; empty string treated as disabled/unset)
+  UPSTASH_REDIS_REST_URL: optionalUrlString,
+  UPSTASH_REDIS_REST_TOKEN: optionalNonEmptyString,
 
   // CORS
   ALLOWED_ORIGINS: z.string().default('http://localhost:3000'),
@@ -43,16 +56,15 @@ const envSchema = z.object({
 
 export type Env = z.infer<typeof envSchema>
 
-// Validate environment variables
-function validateEnv(): Env {
+export function parseEnv(sourceEnv: Record<string, string | undefined> = process.env): Env {
   try {
-    const parsed = envSchema.safeParse(process.env)
+    const parsed = envSchema.safeParse(sourceEnv)
 
     if (!parsed.success) {
       console.error('❌ Invalid environment variables:')
       console.error(JSON.stringify(parsed.error.format(), null, 2))
       
-      if (process.env.NODE_ENV === 'development') {
+      if (sourceEnv.NODE_ENV === 'development') {
         console.error('\n📋 Required environment variables:')
         console.error('- MONGODB_URI')
         console.error('- CLOUDINARY_CLOUD_NAME')
@@ -77,6 +89,11 @@ function validateEnv(): Env {
     }
     throw error
   }
+}
+
+// Validate environment variables
+function validateEnv(): Env {
+  return parseEnv(process.env)
 }
 
 // Server-side environment

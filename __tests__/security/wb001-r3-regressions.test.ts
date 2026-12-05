@@ -779,6 +779,7 @@ describe('WB-001-R3: Targeted Regressions & Release Safeguards', () => {
             env: {
               WISHBLOOM_E2E_ISOLATED: 'true',
               MONGODB_URI: 'mongodb://127.0.0.1:27017/wishbloom_e2e_test',
+              DB_NAME: 'wishbloom_e2e_test',
             },
             cwd: tempDir,
             serverMode: 'development',
@@ -795,6 +796,7 @@ describe('WB-001-R3: Targeted Regressions & Release Safeguards', () => {
             env: {
               WISHBLOOM_E2E_ISOLATED: 'true',
               MONGODB_URI: 'mongodb://127.0.0.1:27017/wishbloom_e2e_test',
+              DB_NAME: 'wishbloom_e2e_test',
               GEMINI_API_KEY: 'isolated-disabled',
             },
             cwd: tempDir,

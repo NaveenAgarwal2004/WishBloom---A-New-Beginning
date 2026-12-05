@@ -4,6 +4,11 @@ import WishBloomView from './WishBloomView'
 import ErrorBoundary from '@/components/ErrorBoundary'
 import dbConnect from '@/lib/mongodb'
 import WishBloom from '@/models/WishBloom'
+import { buildIdentifierFilter } from '@/lib/ownership'
+import { serializePublicWishBloom } from '@/lib/wishbloom-serializer'
+
+export const dynamic = 'force-dynamic'
+export const revalidate = 0
 
 interface WishBloomPageProps {
   params: {
@@ -13,40 +18,44 @@ interface WishBloomPageProps {
 
 /**
  * Generate dynamic metadata for social sharing (OG tags, Twitter cards)
- * This makes shared links look beautiful on WhatsApp, Twitter, Facebook, etc.
+ * Preserves noindex privacy directives on shared keepsake links.
  */
 export async function generateMetadata({ params }: WishBloomPageProps): Promise<Metadata> {
   const { id } = params
+  const idFilter = buildIdentifierFilter(id)
+
+  if (!idFilter) {
+    return {
+      title: 'WishBloom Not Found',
+      description: 'This WishBloom could not be found.',
+      robots: { index: false, follow: false },
+    }
+  }
 
   try {
     await dbConnect()
-    
-    // Find by uniqueUrl (the [id] param)
-    const wishbloom = await WishBloom.findOne({ 
-      uniqueUrl: id, 
-      isArchived: { $ne: true } 
-    }).lean()
 
-    if (!wishbloom) {
+    const doc = await WishBloom.findOne({
+      ...idFilter,
+      isArchived: { $ne: true },
+    })
+      .select('recipientName createdBy.name memories.imageUrl messages._id uniqueUrl')
+      .lean()
+
+    if (!doc) {
       return {
         title: 'WishBloom Not Found',
         description: 'This WishBloom could not be found.',
-        robots: {
-          index: false,
-          follow: false,
-        },
+        robots: { index: false, follow: false },
       }
     }
 
-    // Construct dynamic metadata
-    const title = `Happy Birthday ${wishbloom.recipientName}! 🌸`
-    const description = `A collection of memories and wishes created by ${wishbloom.createdBy.name}. ${wishbloom.memories.length} special memories, ${wishbloom.messages.length} heartfelt messages.`
-    
-    // Get first memory image for OG image (if available)
-    const firstImageUrl = wishbloom.memories.find((m: { imageUrl?: string }) => m.imageUrl)?.imageUrl
-    
+    const publicDoc = serializePublicWishBloom(doc)
+    const title = `Happy Birthday ${publicDoc.recipientName}! 🌸`
+    const description = `A collection of memories and wishes created by ${publicDoc.createdBy.name}. ${publicDoc.memories.length} special memories, ${publicDoc.messages.length} heartfelt messages.`
+    const firstImageUrl = publicDoc.memories.find((m) => m.imageUrl)?.imageUrl
     const baseUrl = process.env.NEXT_PUBLIC_BASE_URL || 'http://localhost:3000'
-    const url = `${baseUrl}/${wishbloom.uniqueUrl}`
+    const url = `${baseUrl}/${publicDoc.uniqueUrl}`
 
     return {
       title,
@@ -61,14 +70,16 @@ export async function generateMetadata({ params }: WishBloomPageProps): Promise<
         url,
         type: 'website',
         siteName: 'WishBloom',
-        images: firstImageUrl ? [
-          {
-            url: firstImageUrl,
-            width: 1200,
-            height: 630,
-            alt: `Memory from ${wishbloom.recipientName}'s WishBloom`,
-          }
-        ] : [],
+        images: firstImageUrl
+          ? [
+              {
+                url: firstImageUrl,
+                width: 1200,
+                height: 630,
+                alt: `Memory from ${publicDoc.recipientName}'s WishBloom`,
+              },
+            ]
+          : [],
       },
       twitter: {
         card: firstImageUrl ? 'summary_large_image' : 'summary',
@@ -76,65 +87,62 @@ export async function generateMetadata({ params }: WishBloomPageProps): Promise<
         description,
         images: firstImageUrl ? [firstImageUrl] : [],
       },
-      // Additional metadata for better SEO
       keywords: [
         'birthday wishes',
         'digital scrapbook',
         'memory book',
-        wishbloom.recipientName,
+        publicDoc.recipientName,
         'celebration',
       ],
-      authors: [{ name: wishbloom.createdBy.name }],
-      creator: wishbloom.createdBy.name,
+      authors: [{ name: publicDoc.createdBy.name }],
+      creator: publicDoc.createdBy.name,
     }
   } catch (error) {
     console.error('Error generating metadata:', error)
-    
-    // Return default metadata on error
+
     return {
       title: 'WishBloom - Digital Memory Book',
       description: 'A beautiful collection of memories and wishes.',
-      robots: {
-        index: false,
-        follow: false,
-      },
+      robots: { index: false, follow: false },
     }
   }
 }
 
 /**
  * Dynamic route for viewing WishBlooms
- * Now using direct DB query for better performance and consistency with metadata
+ * Uses an explicitly allowlisted public DTO so zero emails, ownership metadata,
+ * or account identifiers are ever serialized to recipient browsers.
  */
 export default async function WishBloomPage({ params }: WishBloomPageProps) {
   const { id } = params
+  const idFilter = buildIdentifierFilter(id)
+
+  if (!idFilter) {
+    notFound()
+  }
 
   await dbConnect()
-  
-  // Find by uniqueUrl first, then by _id (same logic as API route)
-  let wishbloom = await WishBloom.findOne({ 
-    uniqueUrl: id, 
-    isArchived: { $ne: true } 
+
+  const wishbloom = await WishBloom.findOne({
+    ...idFilter,
+    isArchived: { $ne: true },
   }).lean()
-  
-  if (!wishbloom) {
-    wishbloom = await WishBloom.findOne({ 
-      _id: id, 
-      isArchived: { $ne: true } 
-    }).lean()
-  }
 
   if (!wishbloom) {
     notFound()
   }
 
-  // Increment view count (fire and forget, don't await)
-  WishBloom.findByIdAndUpdate(wishbloom._id, { $inc: { viewCount: 1 } }).catch(err => {
-    console.error('Failed to increment view count:', err)
-  })
+  // Increment view count (fire and forget)
+  WishBloom.updateOne(
+    { _id: wishbloom._id, isArchived: { $ne: true } },
+    { $inc: { viewCount: 1 } }
+  )
+    .exec()
+    .catch((err) => {
+      console.error('Failed to increment view count:', err)
+    })
 
-  // Convert MongoDB document to plain object and serialize dates
-  const serializedWishbloom = JSON.parse(JSON.stringify(wishbloom))
+  const serializedWishbloom = serializePublicWishBloom(wishbloom)
 
   return (
     <ErrorBoundary>

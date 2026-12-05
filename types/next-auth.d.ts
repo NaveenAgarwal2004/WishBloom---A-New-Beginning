@@ -5,6 +5,7 @@ declare module "next-auth" {
     user: {
       id?: string
       role?: string
+      provider?: 'google' | 'credentials'
     } & DefaultSession["user"]
   }
 
@@ -18,5 +19,6 @@ declare module "next-auth/jwt" {
   interface JWT {
     id?: string
     role?: string
+    provider?: 'google' | 'credentials'
   }
 }

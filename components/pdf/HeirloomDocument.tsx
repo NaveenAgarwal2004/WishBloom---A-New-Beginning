@@ -1,26 +1,27 @@
 /* eslint-disable jsx-a11y/alt-text */
 import React from 'react'
 import { Document, Page, Text, View, Image, StyleSheet, Font, Svg, Circle, Ellipse, G } from '@react-pdf/renderer'
-import type { IContributor, IMemory, IMessage, IGuestbookEntry } from '@/models/WishBloom'
+import type {
+  PublicContributorDTO,
+  PublicMemoryDTO,
+  PublicMessageDTO,
+} from '@/lib/wishbloom-serializer'
 
-// ✅ DTO type for PDF generation (plain data, no Mongoose Document methods)
-interface WishBloomDTO {
+// ✅ DTO type for PDF generation (plain public data, no Mongoose Document methods or PII)
+export interface WishBloomPdfDTO {
   recipientName: string
   age?: number
   creativeAgeDescription?: string
   introMessage: string
-  createdBy: IContributor
-  memories: IMemory[]
-  messages: IMessage[]
-  celebrationWishPhrases: string[]
-  guestbook: IGuestbookEntry[]
-  createdDate: Date
-  viewCount: number
-  isArchived: boolean
+  createdBy: PublicContributorDTO
+  memories: PublicMemoryDTO[]
+  messages: PublicMessageDTO[]
+  celebrationWishPhrases?: string[]
+  createdDate: Date | string
 }
 
 interface HeirloomDocumentProps {
-  wishbloom: WishBloomDTO
+  wishbloom: WishBloomPdfDTO
 }
 
 // ✅ FIX: Use reliable CDN links (Google Fonts direct links often fail in PDF generation)

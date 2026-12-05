@@ -1,0 +1,279 @@
+import mongoose from 'mongoose'
+import { nanoid } from 'nanoid'
+import type { Session } from 'next-auth'
+import type { IOwnership, IWishBloom } from '@/models/WishBloom'
+import type { CreateWishBloomInput, Contributor, Memory, Message } from '@/schemas/wishbloom.schema'
+import { DEFAULT_VALUES } from '@/config/constants'
+
+export type AuthProvider = 'google' | 'credentials'
+
+export interface VerifiedOwner {
+  ownerKey: string
+  provider?: AuthProvider
+  accountId: string
+  email?: string
+  name?: string
+}
+
+const OBJECT_ID_REGEX = /^[0-9a-fA-F]{24}$/
+const SLUG_REGEX = /^[a-zA-Z0-9_-]{3,64}$/
+
+export function isValidObjectId(id: string): boolean {
+  return OBJECT_ID_REGEX.test(id) && mongoose.Types.ObjectId.isValid(id)
+}
+
+export function isValidSlug(slug: string): boolean {
+  return SLUG_REGEX.test(slug)
+}
+
+/**
+ * Build a Mongoose filter for public slug or 24-hex ObjectId without ever
+ * triggering a Mongoose CastError on malformed inputs.
+ */
+export function buildIdentifierFilter(rawId: string): Record<string, unknown> | null {
+  if (typeof rawId !== 'string') return null
+  const id = rawId.trim()
+  if (!id) return null
+
+  if (isValidObjectId(id)) {
+    return { $or: [{ uniqueUrl: id }, { _id: new mongoose.Types.ObjectId(id) }] }
+  }
+
+  if (isValidSlug(id)) {
+    return { uniqueUrl: id }
+  }
+
+  return null
+}
+
+/**
+ * Derive verified server-side ownership purely from the NextAuth server session.
+ * Never consumes request-body creator IDs, names, or email addresses.
+ * Namespaces Google OAuth and Credentials identities cleanly so separate auth
+ * databases/systems cannot collide.
+ */
+export function resolveAuthenticatedOwner(
+  session: Session | null | undefined
+): VerifiedOwner | null {
+  if (!session?.user) {
+    return null
+  }
+
+  const user = session.user as {
+    id?: unknown
+    email?: unknown
+    name?: unknown
+    provider?: unknown
+  }
+
+  const accountId = typeof user.id === 'string' ? user.id.trim() : ''
+  if (!accountId) {
+    return null
+  }
+
+  const provider: AuthProvider | undefined =
+    user.provider === 'google' || user.provider === 'credentials'
+      ? user.provider
+      : undefined
+
+  // Explicit namespace prevents cross-system collisions across test.users vs wishbloom.users
+  const ownerKey = provider ? `${provider}:${accountId}` : `session:${accountId}`
+
+  const email =
+    typeof user.email === 'string' && user.email.trim()
+      ? user.email.trim().toLowerCase()
+      : undefined
+
+  const name =
+    typeof user.name === 'string' && user.name.trim()
+      ? user.name.trim()
+      : undefined
+
+  return {
+    ownerKey,
+    provider,
+    accountId,
+    email,
+    name,
+  }
+}
+
+/**
+ * Atomic ownership filter used for verified owner queries and mutations.
+ * Historical docs without server-verified ownership are intentionally excluded
+ * from destructive mutations.
+ */
+export function buildVerifiedOwnerFilter(owner: VerifiedOwner): Record<string, unknown> {
+  return {
+    'ownership.type': 'authenticated',
+    'ownership.ownerKey': owner.ownerKey,
+  }
+}
+
+/**
+ * Dashboard read query: includes verified owned docs plus pre-WB-001 historical
+ * docs that carry display attribution matching accountId (read-only compatibility).
+ */
+export function buildDashboardOwnerFilter(owner: VerifiedOwner): Record<string, unknown> {
+  return {
+    $or: [
+      buildVerifiedOwnerFilter(owner),
+      {
+        ownership: { $exists: false },
+        'createdBy.id': owner.accountId,
+      },
+    ],
+  }
+}
+
+/**
+ * Map client-supplied contributor IDs to fresh opaque per-publication IDs so
+ * contributors stay cleanly grouped within a book without letting clients
+ * inject real user/account identifiers or store unnecessary personal emails.
+ */
+export function normalizeContributorsAndItems(params: {
+  createdByName: string
+  memories: Memory[]
+  messages: Message[]
+}) {
+  const idMap = new Map<string, string>()
+  const creatorPresentationId = nanoid(10)
+
+  const resolvePresentationId = (rawId?: string): string => {
+    const key = rawId?.trim()
+    if (!key) return nanoid(8)
+    const existing = idMap.get(key)
+    if (existing) return existing
+    const fresh = nanoid(8)
+    idMap.set(key, fresh)
+    return fresh
+  }
+
+  const createdBy = {
+    id: creatorPresentationId,
+    name: params.createdByName.trim() || 'Anonymous',
+    contributionCount: 1,
+  }
+
+  const contributorMap = new Map<
+    string,
+    { id: string; name: string; contributionCount: number }
+  >()
+  contributorMap.set(creatorPresentationId, createdBy)
+
+  const recordContributor = (contrib: Contributor) => {
+    const presentationId = resolvePresentationId(contrib.id)
+    const displayName = contrib.name.trim() || 'Anonymous'
+    const existing = contributorMap.get(presentationId)
+    if (existing) {
+      existing.contributionCount += 1
+    } else {
+      contributorMap.set(presentationId, {
+        id: presentationId,
+        name: displayName,
+        contributionCount: 1,
+      })
+    }
+    return {
+      id: presentationId,
+      name: displayName,
+      contributionCount: 1,
+    }
+  }
+
+  const normalizedMemories = params.memories.map((mem) => {
+    const contributor = recordContributor(mem.contributor)
+    return {
+      id: nanoid(8),
+      title: mem.title,
+      description: mem.description,
+      date: mem.date,
+      imageUrl: mem.imageUrl || undefined,
+      type: mem.type || DEFAULT_VALUES.MEMORY_TYPE,
+      tags: mem.tags || [],
+      rotation: mem.rotation ?? DEFAULT_VALUES.MEMORY_ROTATION,
+      contributor,
+      createdAt: new Date(),
+    }
+  })
+
+  const normalizedMessages = params.messages.map((msg) => {
+    const contributor = recordContributor(msg.contributor)
+    return {
+      id: nanoid(8),
+      type: msg.type,
+      date: msg.date,
+      greeting: msg.greeting || undefined,
+      content: msg.content,
+      closing: msg.closing || undefined,
+      signature: msg.signature || contributor.name || 'Anonymous',
+      title: msg.title || undefined,
+      postscript: msg.postscript || undefined,
+      audioUrl: msg.audioUrl || undefined,
+      contributor,
+      createdAt: new Date(),
+    }
+  })
+
+  return {
+    createdBy,
+    contributors: Array.from(contributorMap.values()),
+    memories: normalizedMemories,
+    messages: normalizedMessages,
+  }
+}
+
+/**
+ * Shared server-controlled WishBloom document builder for both direct and draft publications.
+ */
+export function buildServerPublicationData(params: {
+  data: CreateWishBloomInput
+  owner: VerifiedOwner | null
+  createdVia: 'direct' | 'draft'
+  uniqueUrl: string
+}): Partial<IWishBloom> {
+  const { data, owner, createdVia, uniqueUrl } = params
+
+  const ownership: IOwnership = owner
+    ? {
+        type: 'authenticated',
+        ownerKey: owner.ownerKey,
+        ...(owner.provider ? { provider: owner.provider } : {}),
+        accountId: owner.accountId,
+        createdVia,
+        verifiedAt: new Date(),
+      }
+    : {
+        type: 'anonymous',
+        createdVia,
+      }
+
+  const creatorDisplayName = data.createdBy.name?.trim() || owner?.name || 'Anonymous'
+
+  const normalized = normalizeContributorsAndItems({
+    createdByName: creatorDisplayName,
+    memories: data.memories,
+    messages: data.messages,
+  })
+
+  const celebrationWishPhrases =
+    data.celebrationWishPhrases && data.celebrationWishPhrases.length > 0
+      ? data.celebrationWishPhrases
+      : [...DEFAULT_VALUES.CELEBRATION_PHRASES]
+
+  return {
+    recipientName: data.recipientName,
+    age: data.age,
+    creativeAgeDescription: data.creativeAgeDescription,
+    introMessage: data.introMessage,
+    uniqueUrl,
+    ownership,
+    createdBy: normalized.createdBy,
+    contributors: normalized.contributors,
+    memories: normalized.memories,
+    messages: normalized.messages,
+    celebrationWishPhrases,
+    viewCount: 0,
+    isArchived: false,
+  }
+}

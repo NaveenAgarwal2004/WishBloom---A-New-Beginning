@@ -153,15 +153,18 @@ export default function PrivacyPolicyPage() {
                 <li><strong>Opt-Out:</strong> Unsubscribe from marketing emails (we only send essential notifications)</li>
               </ul>
               <p className="mt-4">
-                You can delete your account and associated personal data directly from the{' '}
-                <Link href="/dashboard" className="text-burntSienna hover:text-sepiaInk underline">
-                  Account &amp; Data Privacy section of your Dashboard
-                </Link>
-                , or contact us at{' '}
+                Automated self-service account deletion is temporarily paused while we finalize
+                complete cross-system and uploaded media cleanup safeguards. To request verified
+                account deletion, data access, correction, or export, please contact us from your
+                registered email address at{' '}
                 <a href="mailto:agarwalnaveen9001@gmail.com" className="text-fadedGold hover:text-burntSienna underline">
                   agarwalnaveen9001@gmail.com
                 </a>
-                . You can also manage analytics preferences anytime via &ldquo;Cookie Preferences&rdquo; in the footer.
+                . You can also review your WishBlooms in your{' '}
+                <Link href="/dashboard" className="text-burntSienna hover:text-sepiaInk underline">
+                  Dashboard
+                </Link>{' '}
+                and manage analytics preferences anytime via &ldquo;Cookie Preferences&rdquo; in the footer.
               </p>
             </div>
           </section>

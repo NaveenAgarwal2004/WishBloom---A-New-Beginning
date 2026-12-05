@@ -6,10 +6,10 @@ import { ChevronDown } from 'lucide-react'
 import MemoryCard from './MemoryCard'
 import FloralDecoration from './FloralDecoration'
 import { useMobile } from '@/hooks/use-mobile'
-import type { IMemory } from '@/models/WishBloom'
+import type { PublicMemoryDTO } from '@/lib/wishbloom-serializer'
 
 interface MemoryGalleryProps {
-  memories: IMemory[]
+  memories: PublicMemoryDTO[]
 }
 
 const INITIAL_VISIBLE_COUNT = 12

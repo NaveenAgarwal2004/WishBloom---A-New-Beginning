@@ -1,4 +1,5 @@
 import { NextAuthOptions } from 'next-auth'
+import { getServerSession } from 'next-auth/next'
 import CredentialsProvider from 'next-auth/providers/credentials'
 import GoogleProvider from 'next-auth/providers/google'
 import { MongoDBAdapter } from '@auth/mongodb-adapter'
@@ -9,11 +10,12 @@ import dbConnect from './mongodb'
 import User from '@/models/User'
 
 // Proper type definitions instead of `any`
-interface ExtendedUser {
+export interface ExtendedUser {
   id: string
   email: string
   name: string
   role?: string
+  provider?: 'google' | 'credentials'
 }
 
 export const authOptions: NextAuthOptions = {
@@ -70,14 +72,18 @@ export const authOptions: NextAuthOptions = {
     error: '/auth/error',
   },
   callbacks: {
-    async jwt({ token, user, trigger, session }) {
+    async jwt({ token, user, account, trigger, session }) {
       if (user) {
         const extendedUser = user as ExtendedUser
-        token.id = extendedUser.id
+        token.id = extendedUser.id || token.sub
         token.role = extendedUser.role || 'user'
       }
 
-      if (trigger === 'update' && session) {
+      if (account?.provider === 'google' || account?.provider === 'credentials') {
+        token.provider = account.provider
+      }
+
+      if (trigger === 'update' && session?.name) {
         token.name = session.name
       }
 
@@ -88,8 +94,11 @@ export const authOptions: NextAuthOptions = {
         const extendedSession = session as typeof session & {
           user: ExtendedUser
         }
-        extendedSession.user.id = token.id as string
-        extendedSession.user.role = token.role as string
+        extendedSession.user.id = (token.id || token.sub || '') as string
+        extendedSession.user.role = (token.role as string) || 'user'
+        if (token.provider === 'google' || token.provider === 'credentials') {
+          extendedSession.user.provider = token.provider
+        }
       }
       return session
     },
@@ -98,11 +107,34 @@ export const authOptions: NextAuthOptions = {
   debug: env.NODE_ENV === 'development',
 }
 
-// Helper functions
+/**
+ * Resolve the verified currently authenticated user from server-side NextAuth session.
+ * Never trusts client-supplied headers or request body identifiers.
+ */
 export async function getCurrentUser(): Promise<ExtendedUser | null> {
-  // This will be used in API routes later
-  // NextAuth session handling for App Router
-  return null // Placeholder - implement with headers
+  const session = await getServerSession(authOptions)
+  if (!session?.user) {
+    return null
+  }
+
+  const sessionUser = session.user as Partial<ExtendedUser>
+  const id = typeof sessionUser.id === 'string' ? sessionUser.id.trim() : ''
+  const email = typeof sessionUser.email === 'string' ? sessionUser.email.trim().toLowerCase() : ''
+
+  if (!id || !email) {
+    return null
+  }
+
+  return {
+    id,
+    email,
+    name: typeof sessionUser.name === 'string' ? sessionUser.name : '',
+    role: typeof sessionUser.role === 'string' ? sessionUser.role : 'user',
+    provider:
+      sessionUser.provider === 'google' || sessionUser.provider === 'credentials'
+        ? sessionUser.provider
+        : undefined,
+  }
 }
 
 export async function requireAuth(): Promise<ExtendedUser> {
@@ -115,7 +147,7 @@ export async function requireAuth(): Promise<ExtendedUser> {
 
 export async function requireAdmin(): Promise<ExtendedUser> {
   const user = await requireAuth()
-  if (!user || user.role !== 'admin') {
+  if (user.role !== 'admin') {
     throw new Error('Forbidden - Admin access required')
   }
   return user

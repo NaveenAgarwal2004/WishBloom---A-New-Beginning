@@ -6,7 +6,7 @@ import { ChevronDown, ChevronUp } from 'lucide-react'
 import Image from 'next/image'
 import { useMobile } from '@/hooks/use-mobile'
 import { useSoundEffects } from '@/hooks/useSoundEffects'
-import type { IMemory } from '@/models/WishBloom'
+import type { PublicMemoryDTO } from '@/lib/wishbloom-serializer'
 
 // Type for tag colors
 type TagType = 'love' | 'milestone' | 'nostalgic' | 'celebration' | 'funny'
@@ -47,7 +47,7 @@ function getRotation(id: string, type: 'standard' | 'featured' | 'quote'): numbe
 }
 
 interface MemoryCardComponentProps {
-  memory: IMemory
+  memory: PublicMemoryDTO
   rotation: number
   index: number
 }
@@ -374,7 +374,7 @@ function QuoteMemoryCard({ memory, rotation, index }: MemoryCardComponentProps) 
 }
 
 interface MemoryCardProps {
-  memory: IMemory
+  memory: PublicMemoryDTO
   index: number
 }
 

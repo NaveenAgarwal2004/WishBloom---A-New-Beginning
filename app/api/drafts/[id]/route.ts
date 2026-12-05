@@ -1,9 +1,9 @@
-import { NextResponse } from 'next/server'
 import { getServerSession } from 'next-auth/next'
 import { authOptions } from '@/lib/auth'
 import dbConnect from '@/lib/mongodb'
 import Draft from '@/models/Draft'
-import mongoose from 'mongoose'
+import { isValidObjectId } from '@/lib/ownership'
+import { jsonNoStore, verifySameOrigin } from '@/lib/http-security'
 
 export async function GET(
   _request: Request,
@@ -13,110 +13,121 @@ export async function GET(
     const session = await getServerSession(authOptions)
 
     if (!session?.user?.email) {
-      return NextResponse.json(
+      return jsonNoStore(
         { success: false, error: 'Authentication required' },
-        { status: 401 }
+        { status: 401, varyAuth: true }
+      )
+    }
+
+    const draftId = params.id
+    if (!isValidObjectId(draftId)) {
+      return jsonNoStore(
+        { success: false, error: 'Invalid draft ID' },
+        { status: 400, varyAuth: true }
       )
     }
 
     await dbConnect()
 
-    const draftId = params.id
-    if (!mongoose.Types.ObjectId.isValid(draftId)) {
-      return NextResponse.json(
-        { success: false, error: 'Invalid draft ID' },
-        { status: 400 }
-      )
-    }
-
     const draft = await Draft.findById(draftId).lean()
 
     if (!draft) {
-      return NextResponse.json(
+      return jsonNoStore(
         { success: false, error: 'Draft not found' },
-        { status: 404 }
+        { status: 404, varyAuth: true }
       )
     }
 
-    if (draft.userId !== session.user.email) {
-      return NextResponse.json(
+    if (draft.userId.toLowerCase() !== session.user.email.toLowerCase()) {
+      return jsonNoStore(
         { success: false, error: 'Unauthorized' },
-        { status: 403 }
+        { status: 403, varyAuth: true }
       )
     }
 
-    return NextResponse.json({
-      success: true,
-      draft: {
-        id: String(draft._id),
-        step: draft.step,
-        progress: draft.progress,
-        payload: draft.payload,
-        lastUpdated: draft.lastUpdated,
-        expiresAt: draft.expiresAt,
-        createdAt: draft.createdAt,
+    return jsonNoStore(
+      {
+        success: true,
+        draft: {
+          id: String(draft._id),
+          step: draft.step,
+          progress: draft.progress,
+          payload: draft.payload,
+          lastUpdated: draft.lastUpdated,
+          expiresAt: draft.expiresAt,
+          createdAt: draft.createdAt,
+        },
       },
-    })
+      { status: 200, varyAuth: true }
+    )
   } catch (error) {
     console.error('❌ Error fetching draft:', error)
-    return NextResponse.json(
+    return jsonNoStore(
       { success: false, error: 'Failed to fetch draft' },
-      { status: 500 }
+      { status: 500, varyAuth: true }
     )
   }
 }
 
 export async function DELETE(
-  _request: Request,
+  request: Request,
   { params }: { params: { id: string } }
 ) {
+  const originCheck = verifySameOrigin(request)
+  if (!originCheck.ok) {
+    return jsonNoStore({ success: false, error: 'Forbidden' }, { status: 403 })
+  }
+
   try {
     const session = await getServerSession(authOptions)
 
     if (!session?.user?.email) {
-      return NextResponse.json(
+      return jsonNoStore(
         { success: false, error: 'Authentication required' },
-        { status: 401 }
+        { status: 401, varyAuth: true }
+      )
+    }
+
+    const draftId = params.id
+    if (!isValidObjectId(draftId)) {
+      return jsonNoStore(
+        { success: false, error: 'Invalid draft ID' },
+        { status: 400, varyAuth: true }
       )
     }
 
     await dbConnect()
 
-    const draftId = params.id
-    if (!mongoose.Types.ObjectId.isValid(draftId)) {
-      return NextResponse.json(
-        { success: false, error: 'Invalid draft ID' },
-        { status: 400 }
-      )
-    }
-
     const draft = await Draft.findById(draftId)
 
     if (!draft) {
-      return NextResponse.json(
+      return jsonNoStore(
         { success: false, error: 'Draft not found' },
-        { status: 404 }
+        { status: 404, varyAuth: true }
       )
     }
 
-    if (draft.userId !== session.user.email) {
-      return NextResponse.json(
+    if (draft.userId.toLowerCase() !== session.user.email.toLowerCase()) {
+      return jsonNoStore(
         { success: false, error: 'Unauthorized' },
-        { status: 403 }
+        { status: 403, varyAuth: true }
       )
     }
 
-    await Draft.findByIdAndDelete(draftId)
+    await Draft.findOneAndDelete({ _id: draftId, userId: draft.userId })
 
-    return NextResponse.json({
-      success: true,
-      message: 'Draft deleted successfully',
-    })
+    return jsonNoStore(
+      {
+        success: true,
+        message: 'Draft deleted successfully',
+      },
+      { status: 200, varyAuth: true }
+    )
   } catch (error) {
     console.error('❌ Error deleting draft:', error)
-    return NextResponse.json(
+    return jsonNoStore(
       { success: false, error: 'Failed to delete draft' },
-      { status: 500 }
+      { status: 500, varyAuth: true }
     )
   }
 }

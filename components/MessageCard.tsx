@@ -2,10 +2,10 @@
 
 import { useState, useEffect } from 'react'
 import { motion, useReducedMotion } from 'framer-motion'
-import type { IMessage } from '@/models/WishBloom'
+import type { PublicMessageDTO } from '@/lib/wishbloom-serializer'
 
 interface MessageCardProps {
-  message: IMessage
+  message: PublicMessageDTO
   index: number
 }
 

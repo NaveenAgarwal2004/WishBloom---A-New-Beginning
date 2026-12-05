@@ -1,4 +1,3 @@
-import { NextResponse } from 'next/server'
 import { nanoid } from 'nanoid'
 import { getServerSession } from 'next-auth/next'
 import { authOptions } from '@/lib/auth'
@@ -8,30 +7,46 @@ import { CreateWishBloomSchema } from '@/schemas/wishbloom.schema'
 import type { CreateWishBloomInput } from '@/schemas/wishbloom.schema'
 import { withRateLimit, rateLimiters } from '@/lib/rate-limit'
 import { moderateWishBloomContent } from '@/lib/moderation'
+import { jsonNoStore, verifySameOrigin } from '@/lib/http-security'
+import {
+  buildServerPublicationData,
+  buildVerifiedOwnerFilter,
+  resolveAuthenticatedOwner,
+} from '@/lib/ownership'
+import { logger } from '@/lib/logger'
 
-// POST - Create new WishBloom
+const DEFAULT_PAGE_LIMIT = 20
+const MAX_PAGE_LIMIT = 20
+
+// POST - Create new WishBloom (supports both authenticated & anonymous creators)
 export async function POST(request: Request) {
-  // Check if user is authenticated
-  const session = await getServerSession(authOptions)
-  const isAuthenticated = !!session?.user
+  const originCheck = verifySameOrigin(request)
+  if (!originCheck.ok) {
+    return jsonNoStore({ success: false, error: 'Forbidden' }, { status: 403 })
+  }
 
-  // Use appropriate rate limiter based on authentication status
-  const rateLimiter = isAuthenticated
+  const session = await getServerSession(authOptions)
+  const owner = resolveAuthenticatedOwner(session)
+
+  const rateLimiter = owner
     ? rateLimiters.wishbloomCreationAuthenticated
     : rateLimiters.wishbloomCreationAnonymous
 
-  // Apply rate limiting
   return withRateLimit(
     request,
     async () => {
       try {
-        const body = await request.json()
+        let body: unknown
+        try {
+          body = await request.json()
+        } catch {
+          return jsonNoStore({ success: false, error: 'Invalid JSON request body' }, { status: 400 })
+        }
 
-        // Validate input with Zod
         const validation = CreateWishBloomSchema.safeParse(body)
 
         if (!validation.success) {
-          return NextResponse.json(
+          return jsonNoStore(
             {
               success: false,
               error: 'Validation failed',
@@ -43,7 +58,6 @@ export async function POST(request: Request) {
 
         const data: CreateWishBloomInput = validation.data
 
-        // ✅ Phase 1 Enhancement: Content Moderation
         const moderationResult = moderateWishBloomContent({
           recipientName: data.recipientName,
           introMessage: data.introMessage,
@@ -53,18 +67,17 @@ export async function POST(request: Request) {
         })
 
         if (!moderationResult.approved) {
-          // Log moderation issues for review
-          console.warn('⚠️ Content moderation flagged issues:', {
-            issues: moderationResult.issues,
-            recipientName: data.recipientName,
+          logger.warn('Content moderation flagged WishBloom creation', {
+            issueCount: moderationResult.issues.length,
           })
 
-          return NextResponse.json(
+          return jsonNoStore(
             {
               success: false,
               error: 'Content moderation failed',
-              message: 'Your content contains inappropriate material. Please review and update before submitting.',
-              details: moderationResult.issues.map(issue => ({
+              message:
+                'Your content contains inappropriate material. Please review and update before submitting.',
+              details: moderationResult.issues.map((issue) => ({
                 field: issue.field,
                 message: issue.reason,
               })),
@@ -75,118 +88,49 @@ export async function POST(request: Request) {
 
         await dbConnect()
 
-        // Generate unique URL
         let uniqueUrl = nanoid(10)
         let attempts = 0
         while (attempts < 5) {
-          const existing = await WishBloom.findOne({ uniqueUrl })
+          const existing = await WishBloom.exists({ uniqueUrl })
           if (!existing) break
           uniqueUrl = nanoid(10)
           attempts++
         }
 
         if (attempts >= 5) {
-          return NextResponse.json(
+          return jsonNoStore(
             { success: false, error: 'Failed to generate unique URL' },
             { status: 500 }
           )
         }
 
-        // Add IDs to nested objects
-        const memoriesWithIds = data.memories.map((mem) => ({
-          ...mem,
-          id: mem.id || nanoid(8),
-          contributor: {
-            ...mem.contributor,
-            id: mem.contributor.id || nanoid(8),
-          },
-        }))
-
-        const messagesWithIds = data.messages.map((msg) => ({
-          ...msg,
-          id: msg.id || nanoid(8),
-          contributor: {
-            ...msg.contributor,
-            id: msg.contributor.id || nanoid(8),
-          },
-        }))
-
-        // Collect all contributors
-        const contributorMap = new Map()
-        const creatorId = data.createdBy.id || nanoid(8)
-        contributorMap.set(creatorId, { ...data.createdBy, id: creatorId, contributionCount: 1 })
-
-        memoriesWithIds.forEach((mem) => {
-          const id = mem.contributor.id
-          if (contributorMap.has(id)) {
-            contributorMap.get(id).contributionCount++
-          } else {
-            contributorMap.set(id, { ...mem.contributor, contributionCount: 1 })
-          }
-        })
-
-        messagesWithIds.forEach((msg) => {
-          const id = msg.contributor.id
-          if (contributorMap.has(id)) {
-            contributorMap.get(id).contributionCount++
-          } else {
-            contributorMap.set(id, { ...msg.contributor, contributionCount: 1 })
-          }
-        })
-
-        const contributors = Array.from(contributorMap.values())
-
-        // Default celebration phrases if not provided
-        const defaultPhrases = [
-          'Endless joy! ✨',
-          'So proud of you',
-          'Best year yet! 🎉',
-          'You are amazing 💛',
-          'Keep shining bright',
-          'Here is to you!',
-          'Another beautiful chapter',
-          'You deserve the world',
-          'Grateful for you',
-          'The best is yet to come',
-          'Forever your friend',
-        ]
-
-        // Create WishBloom
-        const wishbloom = await WishBloom.create({
-          recipientName: data.recipientName,
-          age: data.age,
-          creativeAgeDescription: data.creativeAgeDescription,
-          introMessage: data.introMessage,
+        const publicationData = buildServerPublicationData({
+          data,
+          owner,
+          createdVia: 'direct',
           uniqueUrl,
-          createdBy: contributorMap.get(creatorId),
-          contributors,
-          memories: memoriesWithIds,
-          messages: messagesWithIds,
-          celebrationWishPhrases:
-            data.celebrationWishPhrases && data.celebrationWishPhrases.length > 0
-              ? data.celebrationWishPhrases
-              : defaultPhrases,
-          viewCount: 0,
         })
 
-        return NextResponse.json(
+        const wishbloom = await WishBloom.create(publicationData)
+
+        return jsonNoStore(
           {
             success: true,
             wishbloom: {
               id: String(wishbloom._id),
               uniqueUrl: wishbloom.uniqueUrl,
               createdDate: wishbloom.createdDate,
+              ownershipType: wishbloom.ownership?.type || 'anonymous',
             },
           },
-          { status: 201 }
+          { status: 201, varyAuth: true }
         )
       } catch (error) {
-        console.error('❌ Error creating WishBloom:', error)
+        logger.error('Error creating WishBloom', error)
 
-        // Don't expose internal errors to client
         const message = error instanceof Error ? error.message : 'Failed to create WishBloom'
 
-        return NextResponse.json(
+        return jsonNoStore(
           {
             success: false,
             error: process.env.NODE_ENV === 'development' ? message : 'Internal server error',
@@ -199,26 +143,74 @@ export async function POST(request: Request) {
   )
 }
 
-// GET - Get all WishBlooms (optional, for admin)
-export async function GET() {
-  try {
-    await dbConnect()
+// GET - Authenticated owner-scoped WishBloom listing (prevents public enumeration)
+export async function GET(request: Request) {
+  const session = await getServerSession(authOptions)
+  const owner = resolveAuthenticatedOwner(session)
 
-    const wishblooms = await WishBloom.find({ isArchived: { $ne: true } })
-      .select('recipientName uniqueUrl createdDate viewCount')
-      .sort({ createdDate: -1 })
-      .limit(50)
-      .lean()
-
-    return NextResponse.json({
-      success: true,
-      wishblooms,
-    })
-  } catch (error) {
-    console.error('❌ Error fetching WishBlooms:', error)
-    return NextResponse.json(
-      { success: false, error: 'Failed to fetch WishBlooms' },
-      { status: 500 }
+  if (!owner) {
+    return jsonNoStore(
+      { success: false, error: 'Authentication required' },
+      { status: 401, varyAuth: true }
     )
   }
+
+  return withRateLimit(
+    request,
+    async () => {
+      try {
+        const { searchParams } = new URL(request.url)
+        const parsedPage = Number.parseInt(searchParams.get('page') || '1', 10)
+        const parsedLimit = Number.parseInt(
+          searchParams.get('limit') || String(DEFAULT_PAGE_LIMIT),
+          10
+        )
+
+        const page = Number.isFinite(parsedPage) && parsedPage > 0 ? parsedPage : 1
+        const limit =
+          Number.isFinite(parsedLimit) && parsedLimit > 0
+            ? Math.min(parsedLimit, MAX_PAGE_LIMIT)
+            : DEFAULT_PAGE_LIMIT
+        const skip = (page - 1) * limit
+
+        await dbConnect()
+
+        const ownerFilter = {
+          ...buildVerifiedOwnerFilter(owner),
+          isArchived: { $ne: true },
+        }
+
+        const [wishblooms, total] = await Promise.all([
+          WishBloom.find(ownerFilter)
+            .select('recipientName uniqueUrl createdDate viewCount -_id')
+            .sort({ createdDate: -1 })
+            .skip(skip)
+            .limit(limit)
+            .lean(),
+          WishBloom.countDocuments(ownerFilter),
+        ])
+
+        return jsonNoStore(
+          {
+            success: true,
+            wishblooms,
+            pagination: {
+              page,
+              limit,
+              total,
+              totalPages: Math.ceil(total / limit),
+            },
+          },
+          { status: 200, varyAuth: true }
+        )
+      } catch (error) {
+        logger.error('Error fetching owner WishBlooms', error)
+        return jsonNoStore(
+          { success: false, error: 'Failed to fetch WishBlooms' },
+          { status: 500, varyAuth: true }
+        )
+      }
+    },
+    rateLimiters.authenticated
+  )
 }

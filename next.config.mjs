@@ -116,16 +116,8 @@ const withPWA = withPWAInit({
       },
       {
         urlPattern: /\/api\/.*$/i,
-        handler: 'NetworkFirst',
-        method: 'GET',
-        options: {
-          cacheName: 'api-cache',
-          expiration: {
-            maxEntries: 16,
-            maxAgeSeconds: 5 * 60 // 5 minutes
-          },
-          networkTimeoutSeconds: 10 // Fall back to cache if network takes > 10s
-        }
+        handler: 'NetworkOnly',
+        method: 'GET'
       }
     ]
   }

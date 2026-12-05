@@ -1,29 +1,38 @@
-import { NextResponse } from 'next/server'
 import { nanoid } from 'nanoid'
 import dbConnect from '@/lib/mongodb'
 import WishBloom from '@/models/WishBloom'
 import { GuestbookEntrySchema, GUESTBOOK_LIMITS } from '@/schemas/guestbook.schema'
 import { withRateLimit, rateLimiters } from '@/lib/rate-limit'
 import { moderateText, sanitizeText } from '@/lib/moderation'
+import { jsonNoStore, verifySameOrigin } from '@/lib/http-security'
+import { buildIdentifierFilter } from '@/lib/ownership'
+import { logger } from '@/lib/logger'
 
 /**
  * POST /api/guestbook
- * Add a new guestbook entry to a WishBloom
- * Phase 4.2: Guestbook Feature
+ * Add a new guestbook entry to an active (non-archived) WishBloom atomically.
  */
 export async function POST(request: Request) {
-  // Apply rate limiting - use public limiter (10 requests per minute)
+  const originCheck = verifySameOrigin(request)
+  if (!originCheck.ok) {
+    return jsonNoStore({ success: false, error: 'Forbidden' }, { status: 403 })
+  }
+
   return withRateLimit(
     request,
     async () => {
       try {
-        const body = await request.json()
+        let body: unknown
+        try {
+          body = await request.json()
+        } catch {
+          return jsonNoStore({ success: false, error: 'Invalid JSON request body' }, { status: 400 })
+        }
 
-        // Validate input with Zod
         const validation = GuestbookEntrySchema.safeParse(body)
 
         if (!validation.success) {
-          return NextResponse.json(
+          return jsonNoStore(
             {
               success: false,
               error: 'Validation failed',
@@ -35,10 +44,17 @@ export async function POST(request: Request) {
 
         const data = validation.data
 
-        // Content Moderation: Check for inappropriate content
+        const idFilter = buildIdentifierFilter(data.wishbloomId)
+        if (!idFilter) {
+          return jsonNoStore(
+            { success: false, error: 'Invalid WishBloom identifier' },
+            { status: 400 }
+          )
+        }
+
         const nameModeration = moderateText(data.name)
         if (!nameModeration.safe) {
-          return NextResponse.json(
+          return jsonNoStore(
             {
               success: false,
               error: 'Content moderation failed',
@@ -51,7 +67,7 @@ export async function POST(request: Request) {
 
         const messageModeration = moderateText(data.message)
         if (!messageModeration.safe) {
-          return NextResponse.json(
+          return jsonNoStore(
             {
               success: false,
               error: 'Content moderation failed',
@@ -62,25 +78,42 @@ export async function POST(request: Request) {
           )
         }
 
-        // Sanitize inputs
         const sanitizedName = sanitizeText(data.name)
         const sanitizedMessage = sanitizeText(data.message)
 
         await dbConnect()
 
-        // Find the WishBloom
-        const wishbloom = await WishBloom.findOne({ uniqueUrl: data.wishbloomId })
-
-        if (!wishbloom) {
-          return NextResponse.json(
-            { success: false, error: 'WishBloom not found' },
-            { status: 404 }
-          )
+        const entry = {
+          id: nanoid(8),
+          name: sanitizedName,
+          message: sanitizedMessage,
+          color: data.color,
+          createdAt: new Date(),
         }
 
-        // Check if guestbook is full
-        if (wishbloom.guestbook && wishbloom.guestbook.length >= GUESTBOOK_LIMITS.MAX_ENTRIES_PER_WISHBLOOM) {
-          return NextResponse.json(
+        // Atomic update: enforces non-archived status and capacity in the same query filter
+        const capacityGuardField = `guestbook.${GUESTBOOK_LIMITS.MAX_ENTRIES_PER_WISHBLOOM - 1}`
+        const updated = await WishBloom.findOneAndUpdate(
+          {
+            ...idFilter,
+            isArchived: { $ne: true },
+            [capacityGuardField]: { $exists: false },
+          },
+          { $push: { guestbook: entry } },
+          { new: true, projection: { _id: 1 } }
+        ).lean()
+
+        if (!updated) {
+          const activeExists = await WishBloom.exists({
+            ...idFilter,
+            isArchived: { $ne: true },
+          })
+
+          if (!activeExists) {
+            return jsonNoStore({ success: false, error: 'WishBloom not found' }, { status: 404 })
+          }
+
+          return jsonNoStore(
             {
               success: false,
               error: 'Guestbook is full',
@@ -90,23 +123,7 @@ export async function POST(request: Request) {
           )
         }
 
-        // Create new guestbook entry
-        const entry = {
-          id: nanoid(8),
-          name: sanitizedName,
-          message: sanitizedMessage,
-          color: data.color,
-          createdAt: new Date(),
-        }
-
-        // Add entry to guestbook
-        if (!wishbloom.guestbook) {
-          wishbloom.guestbook = []
-        }
-        wishbloom.guestbook.push(entry)
-        await wishbloom.save()
-
-        return NextResponse.json(
+        return jsonNoStore(
           {
             success: true,
             entry: {
@@ -120,11 +137,12 @@ export async function POST(request: Request) {
           { status: 201 }
         )
       } catch (error) {
-        console.error('❌ Error creating guestbook entry:', error)
+        logger.error('Error creating guestbook entry', error)
 
-        const message = error instanceof Error ? error.message : 'Failed to create guestbook entry'
+        const message =
+          error instanceof Error ? error.message : 'Failed to create guestbook entry'
 
-        return NextResponse.json(
+        return jsonNoStore(
           {
             success: false,
             error: process.env.NODE_ENV === 'development' ? message : 'Internal server error',
@@ -139,8 +157,7 @@ export async function POST(request: Request) {
 
 /**
  * GET /api/guestbook?wishbloomId=xxx
- * Fetch guestbook entries for a WishBloom
- * Phase 4.2: Guestbook Feature
+ * Fetch guestbook entries strictly for an active (non-archived) WishBloom.
  */
 export async function GET(request: Request) {
   try {
@@ -148,38 +165,48 @@ export async function GET(request: Request) {
     const wishbloomId = searchParams.get('wishbloomId')
 
     if (!wishbloomId) {
-      return NextResponse.json(
-        { success: false, error: 'WishBloom ID is required' },
+      return jsonNoStore({ success: false, error: 'WishBloom ID is required' }, { status: 400 })
+    }
+
+    const idFilter = buildIdentifierFilter(wishbloomId)
+    if (!idFilter) {
+      return jsonNoStore(
+        { success: false, error: 'Invalid WishBloom identifier' },
         { status: 400 }
       )
     }
 
     await dbConnect()
 
-    const wishbloom = await WishBloom.findOne({ uniqueUrl: wishbloomId })
-      .select('guestbook')
+    const wishbloom = await WishBloom.findOne({
+      ...idFilter,
+      isArchived: { $ne: true },
+    })
+      .select('guestbook -_id')
       .lean()
 
     if (!wishbloom) {
-      return NextResponse.json(
-        { success: false, error: 'WishBloom not found' },
-        { status: 404 }
-      )
+      return jsonNoStore({ success: false, error: 'WishBloom not found' }, { status: 404 })
     }
 
-    // Sort guestbook entries by date (newest first)
-    const entries = (wishbloom.guestbook || []).sort((a, b) => {
-      return new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime()
-    })
+    const entries = (wishbloom.guestbook || [])
+      .map((entry) => ({
+        id: entry.id,
+        name: entry.name,
+        message: entry.message,
+        color: entry.color,
+        createdAt: entry.createdAt,
+      }))
+      .sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime())
 
-    return NextResponse.json({
+    return jsonNoStore({
       success: true,
       entries,
       count: entries.length,
     })
   } catch (error) {
-    console.error('❌ Error fetching guestbook entries:', error)
-    return NextResponse.json(
+    logger.error('Error fetching guestbook entries', error)
+    return jsonNoStore(
       { success: false, error: 'Failed to fetch guestbook entries' },
       { status: 500 }
     )

@@ -9,14 +9,14 @@ import GuestbookSection from '@/components/GuestbookSection'
 import Footer from '@/components/Footer'
 import MusicControl from '@/components/MusicControl'
 import DownloadButton from '@/components/pdf/DownloadButton'
-import type { IWishBloom, IContributor } from '@/models/WishBloom'
+import type { PublicContributorDTO, PublicWishBloomDTO } from '@/lib/wishbloom-serializer'
 
 interface WishBloomViewProps {
-  wishbloom: IWishBloom
+  wishbloom: PublicWishBloomDTO
 }
 
 /**
- * Client component for viewing a WishBloom
+ * Client component for viewing a WishBloom using strictly sanitized public DTOs
  */
 export default function WishBloomView({ wishbloom }: WishBloomViewProps) {
   if (!wishbloom) {
@@ -34,20 +34,20 @@ export default function WishBloomView({ wishbloom }: WishBloomViewProps) {
     )
   }
 
-  // Calculate contributors from memories and messages
-  const contributorMap = new Map<string, IContributor>()
-  
+  // Deduplicate display contributors from public presentation attributes
+  const contributorMap = new Map<string, PublicContributorDTO>()
+
   if (wishbloom.createdBy) {
     contributorMap.set(wishbloom.createdBy.id, wishbloom.createdBy)
   }
 
-  wishbloom.memories?.forEach(mem => {
+  wishbloom.memories?.forEach((mem) => {
     if (mem.contributor && mem.contributor.id) {
       contributorMap.set(mem.contributor.id, mem.contributor)
     }
   })
 
-  wishbloom.messages?.forEach(msg => {
+  wishbloom.messages?.forEach((msg) => {
     if (msg.contributor && msg.contributor.id) {
       contributorMap.set(msg.contributor.id, msg.contributor)
     }
@@ -58,58 +58,56 @@ export default function WishBloomView({ wishbloom }: WishBloomViewProps) {
   return (
     <>
       <MusicControl />
-      
+
       <main className="min-h-screen bg-warmCream-100">
-        <Hero 
-        recipientName={wishbloom.recipientName || 'Friend'}
-        age={wishbloom.age}
-        creativeAgeDescription={wishbloom.creativeAgeDescription}
-      />
+        <Hero
+          recipientName={wishbloom.recipientName || 'Friend'}
+          age={wishbloom.age}
+          creativeAgeDescription={wishbloom.creativeAgeDescription}
+        />
 
-      {wishbloom.introMessage && (
-        <IntroMessage message={wishbloom.introMessage} />
-      )}
+        {wishbloom.introMessage && <IntroMessage message={wishbloom.introMessage} />}
 
-      {wishbloom.memories && wishbloom.memories.length > 0 && (
-        <MemoryGallery memories={wishbloom.memories} />
-      )}
+        {wishbloom.memories && wishbloom.memories.length > 0 && (
+          <MemoryGallery memories={wishbloom.memories} />
+        )}
 
-      {wishbloom.messages && wishbloom.messages.length > 0 && (
-        <MessagesSection messages={wishbloom.messages} />
-      )}
+        {wishbloom.messages && wishbloom.messages.length > 0 && (
+          <MessagesSection messages={wishbloom.messages} />
+        )}
 
-      <CelebrationSection 
-        age={wishbloom.age || 25}
-        celebrationWishPhrases={wishbloom.celebrationWishPhrases || []}
-        contributors={contributors}
-      />
+        <CelebrationSection
+          age={wishbloom.age || 25}
+          celebrationWishPhrases={wishbloom.celebrationWishPhrases || []}
+          contributors={contributors}
+        />
 
-      {/* Phase 4.2: Guestbook Section */}
-      <GuestbookSection wishbloomId={wishbloom.uniqueUrl} />
+        {/* Phase 4.2: Guestbook Section */}
+        <GuestbookSection wishbloomId={wishbloom.uniqueUrl} />
 
-      {/* Phase 4.3: Download as PDF Section */}
-      <section className="py-16 px-4 bg-warmCream-50 border-t-2 border-warmCream-200">
-        <div className="max-w-3xl mx-auto text-center">
-          <h3 className="text-h4 font-heading font-bold text-sepiaInk mb-4">
-            Keep This Memory Forever 🌸
-          </h3>
-          <p className="text-body text-warmCream-700 mb-6">
-            Download this WishBloom as a beautiful PDF to print, share, or keep as a digital heirloom.
-          </p>
-          <DownloadButton
-            wishbloom={wishbloom}
-            variant="default"
-            size="lg"
-            label="Download Heirloom PDF"
-            className="px-8 py-6 bg-gradient-to-r from-burntSienna to-fadedGold text-warmCream-50 text-h6 font-heading font-bold shadow-dramatic hover:shadow-colored-gold transition-all"
-          />
-        </div>
-      </section>
+        {/* Phase 4.3: Download as PDF Section */}
+        <section className="py-16 px-4 bg-warmCream-50 border-t-2 border-warmCream-200">
+          <div className="max-w-3xl mx-auto text-center">
+            <h3 className="text-h4 font-heading font-bold text-sepiaInk mb-4">
+              Keep This Memory Forever 🌸
+            </h3>
+            <p className="text-body text-warmCream-700 mb-6">
+              Download this WishBloom as a beautiful PDF to print, share, or keep as a digital heirloom.
+            </p>
+            <DownloadButton
+              wishbloom={wishbloom}
+              variant="default"
+              size="lg"
+              label="Download Heirloom PDF"
+              className="px-8 py-6 bg-gradient-to-r from-burntSienna to-fadedGold text-warmCream-50 text-h6 font-heading font-bold shadow-dramatic hover:shadow-colored-gold transition-all"
+            />
+          </div>
+        </section>
 
-      <Footer 
-        contributors={contributors}
-        createdDate={wishbloom.createdDate?.toString() || new Date().toISOString()}
-      />
+        <Footer
+          contributors={contributors}
+          createdDate={wishbloom.createdDate || new Date().toISOString()}
+        />
       </main>
     </>
   )

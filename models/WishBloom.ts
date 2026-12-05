@@ -44,12 +44,22 @@ export interface IGuestbookEntry {
   createdAt: Date
 }
 
+export interface IOwnership {
+  type: 'authenticated' | 'anonymous'
+  ownerKey?: string
+  provider?: 'google' | 'credentials'
+  accountId?: string
+  createdVia: 'direct' | 'draft'
+  verifiedAt?: Date
+}
+
 export interface IWishBloom extends Document {
   recipientName: string
   age?: number // ✅ Optional (not `number | null`)
   creativeAgeDescription?: string // ✅ Optional
   introMessage: string
   uniqueUrl: string
+  ownership?: IOwnership
   createdBy: IContributor
   contributors: IContributor[]
   memories: IMemory[]
@@ -108,6 +118,18 @@ const GuestbookEntrySchema = new Schema<IGuestbookEntry>({
   createdAt: { type: Date, default: Date.now },
 })
 
+const OwnershipSchema = new Schema<IOwnership>(
+  {
+    type: { type: String, enum: ['authenticated', 'anonymous'], required: true },
+    ownerKey: { type: String },
+    provider: { type: String, enum: ['google', 'credentials'] },
+    accountId: { type: String },
+    createdVia: { type: String, enum: ['direct', 'draft'], required: true },
+    verifiedAt: { type: Date },
+  },
+  { _id: false }
+)
+
 const WishBloomSchema = new Schema<IWishBloom>(
   {
     recipientName: { type: String, required: true },
@@ -115,6 +137,7 @@ const WishBloomSchema = new Schema<IWishBloom>(
     creativeAgeDescription: { type: String },
     introMessage: { type: String, required: true },
     uniqueUrl: { type: String, required: true },
+    ownership: { type: OwnershipSchema },
     createdBy: { type: ContributorSchema, required: true },
     contributors: [ContributorSchema],
     memories: [MemorySchema],
@@ -130,6 +153,7 @@ const WishBloomSchema = new Schema<IWishBloom>(
 
 // Indexes
 WishBloomSchema.index({ uniqueUrl: 1 }, { unique: true })
+WishBloomSchema.index({ 'ownership.ownerKey': 1 })
 WishBloomSchema.index({ 'createdBy.id': 1 })
 WishBloomSchema.index({ viewCount: -1 })
 WishBloomSchema.index({ isArchived: 1 })

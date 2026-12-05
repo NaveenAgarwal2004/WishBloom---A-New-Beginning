@@ -2,10 +2,10 @@
 
 import { motion } from 'framer-motion'
 import MessageCard from './MessageCard'
-import type { IMessage } from '@/models/WishBloom'
+import type { PublicMessageDTO } from '@/lib/wishbloom-serializer'
 
 interface MessagesSectionProps {
-  messages: IMessage[]
+  messages: PublicMessageDTO[]
 }
 
 export default function MessagesSection({ messages }: MessagesSectionProps) {

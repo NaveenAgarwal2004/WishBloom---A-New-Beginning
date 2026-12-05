@@ -262,43 +262,44 @@ export function containsPII(text: string): { found: boolean; types: string[] } {
   }
 }
 
-/**
- * Comprehensive content moderation for WishBloom creation
- */
-export function moderateWishBloomContent(data: {
-  recipientName: string
-  introMessage: string
-  memories: Array<{ title: string; description: string; imageUrl?: string }>
-  messages: Array<{ content: string; greeting?: string; signature?: string }>
+export interface ModerationIssue {
+  field: string
+  reason: string
+  severity: string
+}
+
+function collectModerationIssues(data: {
+  recipientName?: string
+  introMessage?: string
+  memories?: Array<{ title: string; description: string; imageUrl?: string }>
+  messages?: Array<{ content: string; greeting?: string; signature?: string; title?: string; postscript?: string }>
   celebrationWishPhrases?: string[]
-}): {
-  approved: boolean
-  issues: Array<{ field: string; reason: string; severity: string }>
-} {
-  const issues: Array<{ field: string; reason: string; severity: string }> = []
+}): ModerationIssue[] {
+  const issues: ModerationIssue[] = []
 
-  // Moderate recipient name
-  const nameResult = moderateText(data.recipientName)
-  if (!nameResult.safe) {
-    issues.push({
-      field: 'recipientName',
-      reason: nameResult.reasons.join(', '),
-      severity: nameResult.severity,
-    })
+  if (data.recipientName) {
+    const nameResult = moderateText(data.recipientName)
+    if (!nameResult.safe) {
+      issues.push({
+        field: 'recipientName',
+        reason: nameResult.reasons.join(', '),
+        severity: nameResult.severity,
+      })
+    }
   }
 
-  // Moderate intro message
-  const introResult = moderateText(data.introMessage)
-  if (!introResult.safe) {
-    issues.push({
-      field: 'introMessage',
-      reason: introResult.reasons.join(', '),
-      severity: introResult.severity,
-    })
+  if (data.introMessage) {
+    const introResult = moderateText(data.introMessage)
+    if (!introResult.safe) {
+      issues.push({
+        field: 'introMessage',
+        reason: introResult.reasons.join(', '),
+        severity: introResult.severity,
+      })
+    }
   }
 
-  // Moderate memories
-  data.memories.forEach((memory, index) => {
+  data.memories?.forEach((memory, index) => {
     const titleResult = moderateText(memory.title)
     if (!titleResult.safe) {
       issues.push({
@@ -329,8 +330,7 @@ export function moderateWishBloomContent(data: {
     }
   })
 
-  // Moderate messages
-  data.messages.forEach((message, index) => {
+  data.messages?.forEach((message, index) => {
     const contentResult = moderateText(message.content)
     if (!contentResult.safe) {
       issues.push({
@@ -352,22 +352,57 @@ export function moderateWishBloomContent(data: {
     }
   })
 
-  // Moderate celebration wish phrases
-  if (data.celebrationWishPhrases) {
-    data.celebrationWishPhrases.forEach((phrase, index) => {
-      const phraseResult = moderateText(phrase)
-      if (!phraseResult.safe) {
-        issues.push({
-          field: `celebrationWishPhrases[${index}]`,
-          reason: phraseResult.reasons.join(', '),
-          severity: phraseResult.severity,
-        })
-      }
-    })
-  }
+  data.celebrationWishPhrases?.forEach((phrase, index) => {
+    const phraseResult = moderateText(phrase)
+    if (!phraseResult.safe) {
+      issues.push({
+        field: `celebrationWishPhrases[${index}]`,
+        reason: phraseResult.reasons.join(', '),
+        severity: phraseResult.severity,
+      })
+    }
+  })
 
-  // Block if there are high severity issues
-  const hasHighSeverity = issues.some(issue => issue.severity === 'high')
+  return issues
+}
+
+/**
+ * Comprehensive content moderation for WishBloom creation
+ */
+export function moderateWishBloomContent(data: {
+  recipientName: string
+  introMessage: string
+  memories: Array<{ title: string; description: string; imageUrl?: string }>
+  messages: Array<{ content: string; greeting?: string; signature?: string }>
+  celebrationWishPhrases?: string[]
+}): {
+  approved: boolean
+  issues: ModerationIssue[]
+} {
+  const issues = collectModerationIssues(data)
+  const hasHighSeverity = issues.some((issue) => issue.severity === 'high')
+
+  return {
+    approved: !hasHighSeverity,
+    issues,
+  }
+}
+
+/**
+ * Partial content moderation for WishBloom PATCH updates
+ */
+export function moderatePartialWishBloomContent(data: {
+  recipientName?: string
+  introMessage?: string
+  memories?: Array<{ title: string; description: string; imageUrl?: string }>
+  messages?: Array<{ content: string; greeting?: string; signature?: string; title?: string; postscript?: string }>
+  celebrationWishPhrases?: string[]
+}): {
+  approved: boolean
+  issues: ModerationIssue[]
+} {
+  const issues = collectModerationIssues(data)
+  const hasHighSeverity = issues.some((issue) => issue.severity === 'high')
 
   return {
     approved: !hasHighSeverity,

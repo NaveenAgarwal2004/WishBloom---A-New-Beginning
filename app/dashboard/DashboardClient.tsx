@@ -18,14 +18,11 @@ import HeirloomDocument from '@/components/pdf/HeirloomDocument'
 
 // Proper type definitions
 interface Memory {
-  imageUrl: string
-  caption?: string
-  tags?: string[]
+  imageUrl?: string
 }
 
 interface Message {
   type: string
-  text: string
 }
 
 interface DashboardBloom {
@@ -37,6 +34,7 @@ interface DashboardBloom {
   memories: Memory[]
   messages: Message[]
   isArchived: boolean
+  ownershipStatus: 'verified' | 'legacy-unverified'
 }
 
 interface DashboardClientProps {
@@ -260,7 +258,7 @@ export default function DashboardClient({ blooms, userName, userEmail }: Dashboa
               >
                 <Card className="hover:shadow-lg transition-shadow duration-300">
                   <CardHeader>
-                    <div className="flex items-start justify-between">
+                    <div className="flex items-start justify-between gap-2">
                       <div className="flex-1">
                         <CardTitle className="text-h5 font-heading font-bold text-sepiaInk mb-2">
                           {bloom.recipientName}
@@ -269,12 +267,24 @@ export default function DashboardClient({ blooms, userName, userEmail }: Dashboa
                           <Calendar size={16} />
                           Created {formatDate(bloom.createdDate)}
                         </CardDescription>
+                        {bloom.ownershipStatus === 'legacy-unverified' && (
+                          <p className="mt-2 text-xs font-body text-warmCream-700">
+                            Legacy display attribution — recipient link stays active; verified server ownership is required for mutations.
+                          </p>
+                        )}
                       </div>
-                      {bloom.isArchived && (
-                        <span className="px-3 py-1 bg-warmCream-200 text-warmCream-700 rounded-full text-caption font-body">
-                          Archived
-                        </span>
-                      )}
+                      <div className="flex flex-col items-end gap-1">
+                        {bloom.isArchived && (
+                          <span className="px-3 py-1 bg-warmCream-200 text-warmCream-700 rounded-full text-caption font-body">
+                            Archived
+                          </span>
+                        )}
+                        {bloom.ownershipStatus === 'legacy-unverified' && (
+                          <span className="px-2.5 py-0.5 bg-warmCream-100 border border-warmCream-300 text-warmCream-700 rounded-full text-xs font-body">
+                            Legacy Attribution
+                          </span>
+                        )}
+                      </div>
                     </div>
                   </CardHeader>
                   <CardContent>

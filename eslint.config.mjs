@@ -22,6 +22,7 @@ const eslintConfig = defineConfig([
     // PWA generated files
     "public/sw.js",
     "public/workbox-*.js",
+    "public/worker-*.js",
     "public/fallback-*.js",
   ]),
   {

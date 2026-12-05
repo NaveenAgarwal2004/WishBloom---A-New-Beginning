@@ -8,6 +8,7 @@ import { env } from './env'
 import bcrypt from 'bcryptjs'
 import dbConnect from './mongodb'
 import User from '@/models/User'
+import { isTrustedAdminSession } from './admin-identity'
 
 // Proper type definitions instead of `any`
 export interface ExtendedUser {
@@ -38,7 +39,8 @@ export const authOptions: NextAuthOptions = {
 
         await dbConnect()
         // ✅ FIX: Explicitly select hashedPassword field (it has select: false in schema)
-        const user = await User.findOne({ email: credentials.email }).select('+hashedPassword')
+        const normalizedEmail = credentials.email.trim().toLowerCase()
+        const user = await User.findOne({ email: normalizedEmail }).select('+hashedPassword')
 
         if (!user || !user.hashedPassword) {
           throw new Error('Invalid credentials')
@@ -75,16 +77,24 @@ export const authOptions: NextAuthOptions = {
     async jwt({ token, user, account, trigger, session }) {
       if (user) {
         const extendedUser = user as ExtendedUser
-        token.id = extendedUser.id || token.sub
+        const resolvedId = extendedUser.id || token.sub
+        if (resolvedId) {
+          token.id = resolvedId
+        }
         token.role = extendedUser.role || 'user'
       }
 
       if (account?.provider === 'google' || account?.provider === 'credentials') {
         token.provider = account.provider
+      } else if (user && token.provider !== 'google' && token.provider !== 'credentials') {
+        delete token.provider
       }
 
-      if (trigger === 'update' && session?.name) {
-        token.name = session.name
+      if (trigger === 'update' && session?.name && typeof session.name === 'string') {
+        const nextName = session.name.trim().slice(0, 100)
+        if (nextName) {
+          token.name = nextName
+        }
       }
 
       return token
@@ -98,6 +108,8 @@ export const authOptions: NextAuthOptions = {
         extendedSession.user.role = (token.role as string) || 'user'
         if (token.provider === 'google' || token.provider === 'credentials') {
           extendedSession.user.provider = token.provider
+        } else {
+          delete extendedSession.user.provider
         }
       }
       return session
@@ -109,7 +121,8 @@ export const authOptions: NextAuthOptions = {
 
 /**
  * Resolve the verified currently authenticated user from server-side NextAuth session.
- * Never trusts client-supplied headers or request body identifiers.
+ * Never trusts client-supplied headers or request body identifiers, and fails closed
+ * when the verified authentication provider namespace is missing.
  */
 export async function getCurrentUser(): Promise<ExtendedUser | null> {
   const session = await getServerSession(authOptions)
@@ -120,8 +133,12 @@ export async function getCurrentUser(): Promise<ExtendedUser | null> {
   const sessionUser = session.user as Partial<ExtendedUser>
   const id = typeof sessionUser.id === 'string' ? sessionUser.id.trim() : ''
   const email = typeof sessionUser.email === 'string' ? sessionUser.email.trim().toLowerCase() : ''
+  const provider =
+    sessionUser.provider === 'google' || sessionUser.provider === 'credentials'
+      ? sessionUser.provider
+      : undefined
 
-  if (!id || !email) {
+  if (!id || !email || !provider) {
     return null
   }
 
@@ -130,10 +147,7 @@ export async function getCurrentUser(): Promise<ExtendedUser | null> {
     email,
     name: typeof sessionUser.name === 'string' ? sessionUser.name : '',
     role: typeof sessionUser.role === 'string' ? sessionUser.role : 'user',
-    provider:
-      sessionUser.provider === 'google' || sessionUser.provider === 'credentials'
-        ? sessionUser.provider
-        : undefined,
+    provider,
   }
 }
 
@@ -146,8 +160,9 @@ export async function requireAuth(): Promise<ExtendedUser> {
 }
 
 export async function requireAdmin(): Promise<ExtendedUser> {
-  const user = await requireAuth()
-  if (user.role !== 'admin') {
+  const session = await getServerSession(authOptions)
+  const user = await getCurrentUser()
+  if (!user || !isTrustedAdminSession(session)) {
     throw new Error('Forbidden - Admin access required')
   }
   return user

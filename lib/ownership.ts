@@ -9,11 +9,16 @@ export type AuthProvider = 'google' | 'credentials'
 
 export interface VerifiedOwner {
   ownerKey: string
-  provider?: AuthProvider
+  provider: AuthProvider
   accountId: string
   email?: string
   name?: string
 }
+
+export type SessionOwnershipState =
+  | { status: 'anonymous' }
+  | { status: 'ambiguous'; reason: string }
+  | { status: 'authenticated'; owner: VerifiedOwner }
 
 const OBJECT_ID_REGEX = /^[0-9a-fA-F]{24}$/
 const SLUG_REGEX = /^[a-zA-Z0-9_-]{3,64}$/
@@ -47,16 +52,16 @@ export function buildIdentifierFilter(rawId: string): Record<string, unknown> | 
 }
 
 /**
- * Derive verified server-side ownership purely from the NextAuth server session.
- * Never consumes request-body creator IDs, names, or email addresses.
- * Namespaces Google OAuth and Credentials identities cleanly so separate auth
- * databases/systems cannot collide.
+ * Classify a NextAuth session into:
+ * - `anonymous`: no authenticated session user exists
+ * - `ambiguous`: session exists, but account ID or verified provider namespace is missing (fail closed)
+ * - `authenticated`: canonical `${provider}:${accountId}` owner resolved cleanly
  */
-export function resolveAuthenticatedOwner(
+export function resolveSessionOwnershipState(
   session: Session | null | undefined
-): VerifiedOwner | null {
+): SessionOwnershipState {
   if (!session?.user) {
-    return null
+    return { status: 'anonymous' }
   }
 
   const user = session.user as {
@@ -68,16 +73,21 @@ export function resolveAuthenticatedOwner(
 
   const accountId = typeof user.id === 'string' ? user.id.trim() : ''
   if (!accountId) {
-    return null
+    return {
+      status: 'ambiguous',
+      reason: 'Session is missing a verified account identifier. Please sign in again.',
+    }
   }
 
-  const provider: AuthProvider | undefined =
-    user.provider === 'google' || user.provider === 'credentials'
-      ? user.provider
-      : undefined
+  if (user.provider !== 'google' && user.provider !== 'credentials') {
+    return {
+      status: 'ambiguous',
+      reason: 'Session is missing a verified authentication provider. Please sign in again.',
+    }
+  }
 
-  // Explicit namespace prevents cross-system collisions across test.users vs wishbloom.users
-  const ownerKey = provider ? `${provider}:${accountId}` : `session:${accountId}`
+  const provider: AuthProvider = user.provider
+  const ownerKey = `${provider}:${accountId}`
 
   const email =
     typeof user.email === 'string' && user.email.trim()
@@ -90,20 +100,45 @@ export function resolveAuthenticatedOwner(
       : undefined
 
   return {
-    ownerKey,
-    provider,
-    accountId,
-    email,
-    name,
+    status: 'authenticated',
+    owner: {
+      ownerKey,
+      provider,
+      accountId,
+      email,
+      name,
+    },
   }
 }
 
 /**
- * Atomic ownership filter used for verified owner queries and mutations.
+ * Derive verified server-side ownership purely from the NextAuth server session.
+ * Returns null for both anonymous and ambiguous provider-less sessions (fail-closed).
+ */
+export function resolveAuthenticatedOwner(
+  session: Session | null | undefined
+): VerifiedOwner | null {
+  const resolved = resolveSessionOwnershipState(session)
+  return resolved.status === 'authenticated' ? resolved.owner : null
+}
+
+/**
+ * Atomic ownership filter used for verified WishBloom queries and mutations.
  * Historical docs without server-verified ownership are intentionally excluded
  * from destructive mutations.
  */
 export function buildVerifiedOwnerFilter(owner: VerifiedOwner): Record<string, unknown> {
+  return {
+    'ownership.type': 'authenticated',
+    'ownership.ownerKey': owner.ownerKey,
+  }
+}
+
+/**
+ * Atomic ownership filter used for verified Draft reads, updates, deletion,
+ * and publication. Legacy email-only drafts without verified `ownership` are excluded.
+ */
+export function buildVerifiedDraftOwnerFilter(owner: VerifiedOwner): Record<string, unknown> {
   return {
     'ownership.type': 'authenticated',
     'ownership.ownerKey': owner.ownerKey,
@@ -132,12 +167,17 @@ export function buildDashboardOwnerFilter(owner: VerifiedOwner): Record<string, 
  * inject real user/account identifiers or store unnecessary personal emails.
  */
 export function normalizeContributorsAndItems(params: {
+  createdByRawId?: string
   createdByName: string
   memories: Memory[]
   messages: Message[]
 }) {
   const idMap = new Map<string, string>()
   const creatorPresentationId = nanoid(10)
+
+  if (params.createdByRawId?.trim()) {
+    idMap.set(params.createdByRawId.trim(), creatorPresentationId)
+  }
 
   const resolvePresentationId = (rawId?: string): string => {
     const key = rawId?.trim()
@@ -176,7 +216,7 @@ export function normalizeContributorsAndItems(params: {
     }
     return {
       id: presentationId,
-      name: displayName,
+      name: presentationId === creatorPresentationId ? createdBy.name : displayName,
       contributionCount: 1,
     }
   }
@@ -238,7 +278,7 @@ export function buildServerPublicationData(params: {
     ? {
         type: 'authenticated',
         ownerKey: owner.ownerKey,
-        ...(owner.provider ? { provider: owner.provider } : {}),
+        provider: owner.provider,
         accountId: owner.accountId,
         createdVia,
         verifiedAt: new Date(),
@@ -251,6 +291,7 @@ export function buildServerPublicationData(params: {
   const creatorDisplayName = data.createdBy.name?.trim() || owner?.name || 'Anonymous'
 
   const normalized = normalizeContributorsAndItems({
+    createdByRawId: data.createdBy.id,
     createdByName: creatorDisplayName,
     memories: data.memories,
     messages: data.messages,

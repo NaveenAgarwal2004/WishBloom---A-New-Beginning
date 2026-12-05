@@ -22,9 +22,35 @@ const withPWA = withPWAInit({
   disable: process.env.NODE_ENV === 'development',
   register: true,
   skipWaiting: true,
-  // Workbox configuration for better caching
+  cacheStartUrl: false,
+  // Workbox configuration: strictly avoid caching user-specific API/RSC/dashboard/media responses
   workboxOptions: {
+    cleanupOutdatedCaches: true,
     runtimeCaching: [
+      {
+        urlPattern: /\/api\/.*$/i,
+        handler: 'NetworkOnly'
+      },
+      {
+        urlPattern: /\/dashboard(?:\/.*)?$/i,
+        handler: 'NetworkOnly'
+      },
+      {
+        urlPattern: /\/auth\/.*$/i,
+        handler: 'NetworkOnly'
+      },
+      {
+        urlPattern: /\/_next\/data\/.*$/i,
+        handler: 'NetworkOnly'
+      },
+      {
+        urlPattern: /\/_next\/image\?.*$/i,
+        handler: 'NetworkOnly'
+      },
+      {
+        urlPattern: /^https:\/\/res\.cloudinary\.com\/.*/i,
+        handler: 'NetworkOnly'
+      },
       {
         urlPattern: /^https:\/\/fonts\.(?:gstatic|googleapis)\.com\/.*/i,
         handler: 'CacheFirst',
@@ -33,17 +59,6 @@ const withPWA = withPWAInit({
           expiration: {
             maxEntries: 4,
             maxAgeSeconds: 365 * 24 * 60 * 60 // 1 year
-          }
-        }
-      },
-      {
-        urlPattern: /^https:\/\/res\.cloudinary\.com\/.*/i,
-        handler: 'CacheFirst',
-        options: {
-          cacheName: 'cloudinary-images',
-          expiration: {
-            maxEntries: 64,
-            maxAgeSeconds: 30 * 24 * 60 * 60 // 30 days
           }
         }
       },
@@ -102,22 +117,6 @@ const withPWA = withPWAInit({
             maxAgeSeconds: 24 * 60 * 60 // 24 hours
           }
         }
-      },
-      {
-        urlPattern: /\/_next\/data\/.+\/.+\.json$/i,
-        handler: 'StaleWhileRevalidate',
-        options: {
-          cacheName: 'next-data',
-          expiration: {
-            maxEntries: 32,
-            maxAgeSeconds: 24 * 60 * 60 // 24 hours
-          }
-        }
-      },
-      {
-        urlPattern: /\/api\/.*$/i,
-        handler: 'NetworkOnly',
-        method: 'GET'
       }
     ]
   }
@@ -255,6 +254,41 @@ const nextConfig = {
       .map(origin => origin.trim())
 
     return [
+      // Prevent HTTP / CDN / browser reuse of private dashboard & auth responses
+      {
+        source: '/dashboard/:path*',
+        headers: [
+          {
+            key: 'Cache-Control',
+            value: 'private, no-store, no-cache, must-revalidate, max-age=0',
+          },
+          {
+            key: 'Pragma',
+            value: 'no-cache',
+          },
+          {
+            key: 'Vary',
+            value: 'Cookie, Authorization',
+          },
+        ],
+      },
+      {
+        source: '/auth/:path*',
+        headers: [
+          {
+            key: 'Cache-Control',
+            value: 'private, no-store, no-cache, must-revalidate, max-age=0',
+          },
+          {
+            key: 'Pragma',
+            value: 'no-cache',
+          },
+          {
+            key: 'Vary',
+            value: 'Cookie, Authorization',
+          },
+        ],
+      },
       // API CORS headers
       {
         source: '/api/:path*',

@@ -103,9 +103,11 @@ export const CreateWishBloomSchema = z.object({
     .optional(),
 })
 
-// Update Schema (strict allowlist for authorized PATCH requests)
+// Update Schema (strict metadata-only allowlist for authorized PATCH requests)
 // Explicitly excludes createdBy, ownership, uniqueUrl, viewCount, isArchived,
-// createdDate, contributors, guestbook, and internal database identifiers.
+// createdDate, contributors, memories, messages, guestbook, and internal database identifiers.
+// Bulk item-level memory/message editing is intentionally deferred until dedicated
+// attribution-safe item endpoints are implemented.
 export const PatchWishBloomSchema = z
   .object({
     recipientName: z
@@ -127,16 +129,6 @@ export const PatchWishBloomSchema = z
         `Intro message must be at least ${VALIDATION_LIMITS.INTRO_MESSAGE_MIN} characters`
       )
       .max(VALIDATION_LIMITS.INTRO_MESSAGE_MAX)
-      .optional(),
-    memories: z
-      .array(MemorySchema)
-      .min(VALIDATION_LIMITS.MEMORIES_MIN_REQUIRED, ERROR_MESSAGES.MIN_MEMORIES)
-      .max(VALIDATION_LIMITS.MEMORIES_MAX_ALLOWED)
-      .optional(),
-    messages: z
-      .array(MessageSchema)
-      .min(VALIDATION_LIMITS.MESSAGES_MIN_REQUIRED, ERROR_MESSAGES.MIN_MESSAGES)
-      .max(VALIDATION_LIMITS.MESSAGES_MAX_ALLOWED)
       .optional(),
     celebrationWishPhrases: z
       .array(z.string().max(VALIDATION_LIMITS.CELEBRATION_PHRASE_MAX_LENGTH))

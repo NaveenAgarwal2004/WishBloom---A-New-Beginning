@@ -2,7 +2,11 @@ import { getServerSession } from 'next-auth/next'
 import { authOptions } from '@/lib/auth'
 import dbConnect from '@/lib/mongodb'
 import Draft from '@/models/Draft'
-import { isValidObjectId } from '@/lib/ownership'
+import {
+  buildVerifiedDraftOwnerFilter,
+  isValidObjectId,
+  resolveSessionOwnershipState,
+} from '@/lib/ownership'
 import { jsonNoStore, verifySameOrigin } from '@/lib/http-security'
 
 export async function GET(
@@ -11,10 +15,15 @@ export async function GET(
 ) {
   try {
     const session = await getServerSession(authOptions)
+    const authState = resolveSessionOwnershipState(session)
 
-    if (!session?.user?.email) {
+    if (authState.status !== 'authenticated') {
       return jsonNoStore(
-        { success: false, error: 'Authentication required' },
+        {
+          success: false,
+          ...(authState.status === 'ambiguous' ? { code: 'SESSION_RENEWAL_REQUIRED' } : {}),
+          error: 'Authentication required',
+        },
         { status: 401, varyAuth: true }
       )
     }
@@ -29,19 +38,15 @@ export async function GET(
 
     await dbConnect()
 
-    const draft = await Draft.findById(draftId).lean()
+    const draft = await Draft.findOne({
+      _id: draftId,
+      ...buildVerifiedDraftOwnerFilter(authState.owner),
+    }).lean()
 
     if (!draft) {
       return jsonNoStore(
         { success: false, error: 'Draft not found' },
         { status: 404, varyAuth: true }
-      )
-    }
-
-    if (draft.userId.toLowerCase() !== session.user.email.toLowerCase()) {
-      return jsonNoStore(
-        { success: false, error: 'Unauthorized' },
-        { status: 403, varyAuth: true }
       )
     }
 
@@ -80,10 +85,15 @@ export async function DELETE(
 
   try {
     const session = await getServerSession(authOptions)
+    const authState = resolveSessionOwnershipState(session)
 
-    if (!session?.user?.email) {
+    if (authState.status !== 'authenticated') {
       return jsonNoStore(
-        { success: false, error: 'Authentication required' },
+        {
+          success: false,
+          ...(authState.status === 'ambiguous' ? { code: 'SESSION_RENEWAL_REQUIRED' } : {}),
+          error: 'Authentication required',
+        },
         { status: 401, varyAuth: true }
       )
     }
@@ -98,23 +108,17 @@ export async function DELETE(
 
     await dbConnect()
 
-    const draft = await Draft.findById(draftId)
+    const deletedDraft = await Draft.findOneAndDelete({
+      _id: draftId,
+      ...buildVerifiedDraftOwnerFilter(authState.owner),
+    }).lean()
 
-    if (!draft) {
+    if (!deletedDraft) {
       return jsonNoStore(
         { success: false, error: 'Draft not found' },
         { status: 404, varyAuth: true }
       )
     }
-
-    if (draft.userId.toLowerCase() !== session.user.email.toLowerCase()) {
-      return jsonNoStore(
-        { success: false, error: 'Unauthorized' },
-        { status: 403, varyAuth: true }
-      )
-    }
-
-    await Draft.findOneAndDelete({ _id: draftId, userId: draft.userId })
 
     return jsonNoStore(
       {

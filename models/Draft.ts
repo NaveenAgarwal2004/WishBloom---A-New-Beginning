@@ -1,8 +1,17 @@
 import mongoose, { Schema, Document, Model } from 'mongoose'
 import type { IMemory, IMessage } from './WishBloom'
 
+export interface IDraftOwnership {
+  type: 'authenticated'
+  ownerKey: string
+  provider: 'google' | 'credentials'
+  accountId: string
+  verifiedAt: Date
+}
+
 export interface IDraft extends Document {
   userId: string
+  ownership?: IDraftOwnership
   step: number
   progress: number
   payload: {
@@ -26,12 +35,26 @@ export interface IDraft extends Document {
   updatedAt: Date
 }
 
+const DraftOwnershipSchema = new Schema<IDraftOwnership>(
+  {
+    type: { type: String, enum: ['authenticated'], required: true },
+    ownerKey: { type: String, required: true },
+    provider: { type: String, enum: ['google', 'credentials'], required: true },
+    accountId: { type: String, required: true },
+    verifiedAt: { type: Date, required: true },
+  },
+  { _id: false }
+)
+
 const DraftSchema = new Schema<IDraft>(
   {
     userId: {
       type: String,
       required: true,
       index: true,
+    },
+    ownership: {
+      type: DraftOwnershipSchema,
     },
     step: {
       type: Number,
@@ -66,18 +89,19 @@ const DraftSchema = new Schema<IDraft>(
 )
 
 DraftSchema.index({ userId: 1, updatedAt: -1 })
+DraftSchema.index({ 'ownership.ownerKey': 1, updatedAt: -1 })
 
 DraftSchema.pre('save', function (next) {
   this.lastUpdated = new Date()
-  
+
   if (!this.expiresAt) {
     const thirtyDaysFromNow = new Date()
     thirtyDaysFromNow.setDate(thirtyDaysFromNow.getDate() + 30)
     this.expiresAt = thirtyDaysFromNow
   }
-  
+
   next()
 })
 
-export default (mongoose.models.Draft as Model<IDraft>) || 
+export default (mongoose.models.Draft as Model<IDraft>) ||
   mongoose.model<IDraft>('Draft', DraftSchema)

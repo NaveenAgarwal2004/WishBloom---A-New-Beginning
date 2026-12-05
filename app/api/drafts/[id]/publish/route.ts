@@ -10,8 +10,9 @@ import { withRateLimit, rateLimiters } from '@/lib/rate-limit'
 import { jsonNoStore, verifySameOrigin } from '@/lib/http-security'
 import {
   buildServerPublicationData,
+  buildVerifiedDraftOwnerFilter,
   isValidObjectId,
-  resolveAuthenticatedOwner,
+  resolveSessionOwnershipState,
 } from '@/lib/ownership'
 import { logger } from '@/lib/logger'
 
@@ -29,15 +30,20 @@ export async function POST(
     async () => {
       try {
         const session = await getServerSession(authOptions)
-        const owner = resolveAuthenticatedOwner(session)
+        const authState = resolveSessionOwnershipState(session)
 
-        if (!owner || !owner.email) {
+        if (authState.status !== 'authenticated') {
           return jsonNoStore(
-            { success: false, error: 'Authentication required' },
+            {
+              success: false,
+              ...(authState.status === 'ambiguous' ? { code: 'SESSION_RENEWAL_REQUIRED' } : {}),
+              error: 'Authentication required',
+            },
             { status: 401, varyAuth: true }
           )
         }
 
+        const owner = authState.owner
         const draftId = params.id
         if (!isValidObjectId(draftId)) {
           return jsonNoStore(
@@ -48,19 +54,16 @@ export async function POST(
 
         await dbConnect()
 
-        const draft = await Draft.findById(draftId)
+        const ownerFilter = buildVerifiedDraftOwnerFilter(owner)
+        const draft = await Draft.findOne({
+          _id: draftId,
+          ...ownerFilter,
+        }).lean()
 
         if (!draft) {
           return jsonNoStore(
             { success: false, error: 'Draft not found' },
             { status: 404, varyAuth: true }
-          )
-        }
-
-        if (draft.userId.toLowerCase() !== owner.email.toLowerCase()) {
-          return jsonNoStore(
-            { success: false, error: 'Unauthorized' },
-            { status: 403, varyAuth: true }
           )
         }
 
@@ -130,7 +133,7 @@ export async function POST(
 
         const wishbloom = await WishBloom.create(publicationData)
 
-        await Draft.findOneAndDelete({ _id: draftId, userId: draft.userId })
+        await Draft.findOneAndDelete({ _id: draftId, ...ownerFilter })
 
         return jsonNoStore(
           {

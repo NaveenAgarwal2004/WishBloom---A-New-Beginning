@@ -11,7 +11,7 @@ import { jsonNoStore, verifySameOrigin } from '@/lib/http-security'
 import {
   buildServerPublicationData,
   buildVerifiedOwnerFilter,
-  resolveAuthenticatedOwner,
+  resolveSessionOwnershipState,
 } from '@/lib/ownership'
 import { logger } from '@/lib/logger'
 
@@ -26,7 +26,21 @@ export async function POST(request: Request) {
   }
 
   const session = await getServerSession(authOptions)
-  const owner = resolveAuthenticatedOwner(session)
+  const authState = resolveSessionOwnershipState(session)
+
+  if (authState.status === 'ambiguous') {
+    return jsonNoStore(
+      {
+        success: false,
+        code: 'SESSION_RENEWAL_REQUIRED',
+        error: 'Session verification required',
+        message: authState.reason,
+      },
+      { status: 401, varyAuth: true }
+    )
+  }
+
+  const owner = authState.status === 'authenticated' ? authState.owner : null
 
   const rateLimiter = owner
     ? rateLimiters.wishbloomCreationAuthenticated
@@ -146,7 +160,21 @@ export async function POST(request: Request) {
 // GET - Authenticated owner-scoped WishBloom listing (prevents public enumeration)
 export async function GET(request: Request) {
   const session = await getServerSession(authOptions)
-  const owner = resolveAuthenticatedOwner(session)
+  const authState = resolveSessionOwnershipState(session)
+
+  if (authState.status === 'ambiguous') {
+    return jsonNoStore(
+      {
+        success: false,
+        code: 'SESSION_RENEWAL_REQUIRED',
+        error: 'Session verification required',
+        message: authState.reason,
+      },
+      { status: 401, varyAuth: true }
+    )
+  }
+
+  const owner = authState.status === 'authenticated' ? authState.owner : null
 
   if (!owner) {
     return jsonNoStore(

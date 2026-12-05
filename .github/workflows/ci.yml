@@ -13,54 +13,55 @@ jobs:
     runs-on: ubuntu-22.04
     steps:
       - uses: actions/checkout@v4
-      
+
       - name: Setup Node.js
         uses: actions/setup-node@v4
         with:
           node-version: '20'
           cache: 'npm'
-      
+
       - name: Install dependencies
         run: npm ci
-      
+
       - name: Run ESLint
         run: npm run lint
-      
+
       - name: Run TypeScript type check
         run: npm run type-check
 
-  # ---------------- Unit Tests ----------------
+  # ---------------- Unit & Security Tests (Fully Isolated / No Production Secrets) ----------------
   test:
-    name: Unit Tests
+    name: Unit & Security Tests
     runs-on: ubuntu-22.04
     steps:
       - uses: actions/checkout@v4
-      
+
       - name: Setup Node.js
         uses: actions/setup-node@v4
         with:
           node-version: '20'
           cache: 'npm'
-      
+
       - name: Install dependencies
         run: npm ci
-      
-      - name: Run tests
-        run: npm test -- --coverage
+
+      - name: Run unit & security tests
+        run: npm test -- --runInBand --coverage
         env:
-          MONGODB_URI: ${{ secrets.MONGODB_URI }}
-          DB_NAME: ${{ secrets.DB_NAME }}
-          CLOUDINARY_CLOUD_NAME: ${{ secrets.CLOUDINARY_CLOUD_NAME }}
-          CLOUDINARY_API_KEY: ${{ secrets.CLOUDINARY_API_KEY }}
-          CLOUDINARY_API_SECRET: ${{ secrets.CLOUDINARY_API_SECRET }}
-          BREVO_API_KEY: ${{ secrets.BREVO_API_KEY }}
-          BREVO_SENDER_EMAIL: ${{ secrets.BREVO_SENDER_EMAIL }}
-          BREVO_SENDER_NAME: ${{ secrets.BREVO_SENDER_NAME }}
-          NEXTAUTH_SECRET: ${{ secrets.NEXTAUTH_SECRET }}
-          NEXTAUTH_URL: ${{ secrets.NEXTAUTH_URL }}
-          NEXT_PUBLIC_BASE_URL: ${{ secrets.NEXT_PUBLIC_BASE_URL }}
-          ALLOWED_ORIGINS: ${{ secrets.ALLOWED_ORIGINS }}
-      
+          MONGODB_URI: mongodb://127.0.0.1:27017/wishbloom_ci_unit
+          DB_NAME: wishbloom_ci_unit
+          CLOUDINARY_CLOUD_NAME: ci-test-cloud
+          CLOUDINARY_API_KEY: ci-test-key
+          CLOUDINARY_API_SECRET: ci-test-secret
+          BREVO_API_KEY: ci-test-brevo-key
+          BREVO_SENDER_EMAIL: noreply@ci-test.invalid
+          BREVO_SENDER_NAME: WishBloom CI
+          NEXTAUTH_SECRET: ci-only-unit-test-secret-minimum-32-characters-long
+          NEXTAUTH_URL: http://localhost:3000
+          NEXT_PUBLIC_BASE_URL: http://localhost:3000
+          ALLOWED_ORIGINS: http://localhost:3000
+          NODE_ENV: test
+
       - name: Upload coverage to Codecov
         uses: codecov/codecov-action@v5
         with:
@@ -69,8 +70,8 @@ jobs:
           flags: unittests
           name: codecov-umbrella
           fail_ci_if_error: false
-      
-      # Security Audit — generates report without blocking CI
+
+      # Security Audit — generates advisory report without failing CI on transitive advisories
       - name: Security Audit
         run: |
           npm audit --audit-level=high --json > audit.json || true
@@ -85,83 +86,98 @@ jobs:
           path: audit.json
           retention-days: 30
 
-  # ---------------- Build ----------------
+  # ---------------- Build (Synthetic Non-Production Env Only) ----------------
   build:
     name: Build
     runs-on: ubuntu-22.04
     needs: [lint, test]
     steps:
       - uses: actions/checkout@v4
-      
+
       - name: Setup Node.js
         uses: actions/setup-node@v4
         with:
           node-version: '20'
           cache: 'npm'
-      
+
       - name: Install dependencies
         run: npm ci
-      
+
       - name: Build application
         run: npm run build
         env:
-          MONGODB_URI: ${{ secrets.MONGODB_URI }}
-          DB_NAME: ${{ secrets.DB_NAME }}
-          CLOUDINARY_CLOUD_NAME: ${{ secrets.CLOUDINARY_CLOUD_NAME }}
-          CLOUDINARY_API_KEY: ${{ secrets.CLOUDINARY_API_KEY }}
-          CLOUDINARY_API_SECRET: ${{ secrets.CLOUDINARY_API_SECRET }}
-          BREVO_API_KEY: ${{ secrets.BREVO_API_KEY }}
-          BREVO_SENDER_EMAIL: ${{ secrets.BREVO_SENDER_EMAIL }}
-          BREVO_SENDER_NAME: ${{ secrets.BREVO_SENDER_NAME }}
-          NEXTAUTH_SECRET: ${{ secrets.NEXTAUTH_SECRET }}
-          NEXTAUTH_URL: ${{ secrets.NEXTAUTH_URL }}
-          NEXT_PUBLIC_BASE_URL: ${{ secrets.NEXT_PUBLIC_BASE_URL }}
-          ALLOWED_ORIGINS: ${{ secrets.ALLOWED_ORIGINS }}
+          MONGODB_URI: mongodb://127.0.0.1:27017/wishbloom_ci_build
+          DB_NAME: wishbloom_ci_build
+          CLOUDINARY_CLOUD_NAME: ci-build-cloud
+          CLOUDINARY_API_KEY: ci-build-key
+          CLOUDINARY_API_SECRET: ci-build-secret
+          BREVO_API_KEY: ci-build-brevo-key
+          BREVO_SENDER_EMAIL: noreply@ci-build.invalid
+          BREVO_SENDER_NAME: WishBloom CI
+          NEXTAUTH_SECRET: ci-only-build-test-secret-minimum-32-characters-long
+          NEXTAUTH_URL: http://localhost:3000
+          NEXT_PUBLIC_BASE_URL: http://localhost:3000
+          ALLOWED_ORIGINS: http://localhost:3000
           NODE_ENV: production
-      
+
       - name: Check bundle size
         run: |
           if [ -f ".next/analyze/client.html" ]; then
             echo "Bundle analysis available"
           fi
 
-  # ---------------- E2E Tests ----------------
+  # ---------------- E2E Tests (Ephemeral Standalone MongoDB Service) ----------------
   e2e:
     name: E2E Tests
     runs-on: ubuntu-22.04
     needs: [lint, test]
-    if: github.ref == 'refs/heads/main'
+    services:
+      mongodb:
+        image: mongo:7
+        ports:
+          - 27017:27017
     steps:
       - uses: actions/checkout@v4
-      
+
       - name: Setup Node.js
         uses: actions/setup-node@v4
         with:
           node-version: '20'
           cache: 'npm'
-      
+
       - name: Install dependencies
         run: npm ci
-      
+
       - name: Install Playwright browsers
         run: npx playwright install --with-deps chromium
-      
-      - name: Run Playwright tests
-        run: npm run test:e2e || echo "⚠️ Skipping E2E tests — no test files found."
+
+      - name: Wait for isolated MongoDB
+        run: |
+          for i in $(seq 1 30); do
+            if nc -z 127.0.0.1 27017; then
+              exit 0
+            fi
+            sleep 1
+          done
+          echo "Isolated MongoDB container did not become ready in time"
+          exit 1
+
+      - name: Run Playwright E2E tests
+        run: npm run test:e2e -- --project=chromium
         env:
-          MONGODB_URI: ${{ secrets.MONGODB_URI }}
-          DB_NAME: ${{ secrets.DB_NAME }}
-          CLOUDINARY_CLOUD_NAME: ${{ secrets.CLOUDINARY_CLOUD_NAME }}
-          CLOUDINARY_API_KEY: ${{ secrets.CLOUDINARY_API_KEY }}
-          CLOUDINARY_API_SECRET: ${{ secrets.CLOUDINARY_API_SECRET }}
-          BREVO_API_KEY: ${{ secrets.BREVO_API_KEY }}
-          BREVO_SENDER_EMAIL: ${{ secrets.BREVO_SENDER_EMAIL }}
-          BREVO_SENDER_NAME: ${{ secrets.BREVO_SENDER_NAME }}
-          NEXTAUTH_SECRET: ${{ secrets.NEXTAUTH_SECRET }}
-          NEXTAUTH_URL: ${{ secrets.NEXTAUTH_URL }}
-          NEXT_PUBLIC_BASE_URL: ${{ secrets.NEXT_PUBLIC_BASE_URL }}
-          ALLOWED_ORIGINS: ${{ secrets.ALLOWED_ORIGINS }}
-      
+          MONGODB_URI: mongodb://127.0.0.1:27017/wishbloom_ci_e2e
+          DB_NAME: wishbloom_ci_e2e
+          CLOUDINARY_CLOUD_NAME: ci-e2e-cloud
+          CLOUDINARY_API_KEY: ci-e2e-key
+          CLOUDINARY_API_SECRET: ci-e2e-secret
+          BREVO_API_KEY: ci-e2e-brevo-key
+          BREVO_SENDER_EMAIL: noreply@ci-e2e.invalid
+          BREVO_SENDER_NAME: WishBloom CI
+          NEXTAUTH_SECRET: ci-only-e2e-test-secret-minimum-32-characters-long
+          NEXTAUTH_URL: http://localhost:3000
+          NEXT_PUBLIC_BASE_URL: http://localhost:3000
+          ALLOWED_ORIGINS: http://localhost:3000
+
       - name: Upload Playwright report
         uses: actions/upload-artifact@v4
         if: always()
@@ -170,81 +186,107 @@ jobs:
           path: playwright-report/
           retention-days: 30
 
-  # ---------------- Accessibility Tests ----------------
+  # ---------------- Accessibility Tests (Ephemeral Standalone MongoDB Service) ----------------
   accessibility:
     name: Accessibility Tests
     runs-on: ubuntu-22.04
     needs: [build]
-    if: github.ref == 'refs/heads/main'
+    services:
+      mongodb:
+        image: mongo:7
+        ports:
+          - 27017:27017
     steps:
       - uses: actions/checkout@v4
-      
+
       - name: Setup Node.js
         uses: actions/setup-node@v4
         with:
           node-version: '20'
           cache: 'npm'
-      
+
       - name: Install dependencies
         run: npm ci
-      
+
       - name: Install Playwright browsers
         run: npx playwright install --with-deps chromium
-      
-      - name: Run accessibility tests
-        run: npm run test:a11y || echo "⚠️ No accessibility tests found — skipping."
-        env:
-          MONGODB_URI: ${{ secrets.MONGODB_URI }}
-          DB_NAME: ${{ secrets.DB_NAME }}
-          CLOUDINARY_CLOUD_NAME: ${{ secrets.CLOUDINARY_CLOUD_NAME }}
-          CLOUDINARY_API_KEY: ${{ secrets.CLOUDINARY_API_KEY }}
-          CLOUDINARY_API_SECRET: ${{ secrets.CLOUDINARY_API_SECRET }}
-          BREVO_API_KEY: ${{ secrets.BREVO_API_KEY }}
-          BREVO_SENDER_EMAIL: ${{ secrets.BREVO_SENDER_EMAIL }}
-          BREVO_SENDER_NAME: ${{ secrets.BREVO_SENDER_NAME }}
-          NEXTAUTH_SECRET: ${{ secrets.NEXTAUTH_SECRET }}
-          NEXTAUTH_URL: ${{ secrets.NEXTAUTH_URL }}
-          NEXT_PUBLIC_BASE_URL: ${{ secrets.NEXT_PUBLIC_BASE_URL }}
-          ALLOWED_ORIGINS: ${{ secrets.ALLOWED_ORIGINS }}
 
-  # ---------------- Lighthouse Tests ----------------
+      - name: Wait for isolated MongoDB
+        run: |
+          for i in $(seq 1 30); do
+            if nc -z 127.0.0.1 27017; then
+              exit 0
+            fi
+            sleep 1
+          done
+          echo "Isolated MongoDB container did not become ready in time"
+          exit 1
+
+      - name: Run Playwright Accessibility tests
+        run: npm run test:a11y -- --project=chromium
+        env:
+          MONGODB_URI: mongodb://127.0.0.1:27017/wishbloom_ci_a11y
+          DB_NAME: wishbloom_ci_a11y
+          CLOUDINARY_CLOUD_NAME: ci-a11y-cloud
+          CLOUDINARY_API_KEY: ci-a11y-key
+          CLOUDINARY_API_SECRET: ci-a11y-secret
+          BREVO_API_KEY: ci-a11y-brevo-key
+          BREVO_SENDER_EMAIL: noreply@ci-a11y.invalid
+          BREVO_SENDER_NAME: WishBloom CI
+          NEXTAUTH_SECRET: ci-only-a11y-test-secret-minimum-32-characters-long
+          NEXTAUTH_URL: http://localhost:3000
+          NEXT_PUBLIC_BASE_URL: http://localhost:3000
+          ALLOWED_ORIGINS: http://localhost:3000
+
+  # ---------------- Lighthouse Performance (Ephemeral Standalone MongoDB Service) ----------------
   lighthouse:
     name: Lighthouse Performance
     runs-on: ubuntu-22.04
     needs: [build]
-    if: github.ref == 'refs/heads/main'
+    services:
+      mongodb:
+        image: mongo:7
+        ports:
+          - 27017:27017
     steps:
       - uses: actions/checkout@v4
-      
+
       - name: Setup Node.js
         uses: actions/setup-node@v4
         with:
           node-version: '20'
           cache: 'npm'
-      
+
       - name: Install dependencies
         run: npm ci
-      
-      - name: Build for Lighthouse
-        run: npm run build
-        env:
-          MONGODB_URI: ${{ secrets.MONGODB_URI }}
-          DB_NAME: ${{ secrets.DB_NAME }}
-          CLOUDINARY_CLOUD_NAME: ${{ secrets.CLOUDINARY_CLOUD_NAME }}
-          CLOUDINARY_API_KEY: ${{ secrets.CLOUDINARY_API_KEY }}
-          CLOUDINARY_API_SECRET: ${{ secrets.CLOUDINARY_API_SECRET }}
-          BREVO_API_KEY: ${{ secrets.BREVO_API_KEY }}
-          BREVO_SENDER_EMAIL: ${{ secrets.BREVO_SENDER_EMAIL }}
-          BREVO_SENDER_NAME: ${{ secrets.BREVO_SENDER_NAME }}
-          NEXTAUTH_SECRET: ${{ secrets.NEXTAUTH_SECRET }}
-          NEXTAUTH_URL: ${{ secrets.NEXTAUTH_URL }}
-          NEXT_PUBLIC_BASE_URL: ${{ secrets.NEXT_PUBLIC_BASE_URL }}
-          ALLOWED_ORIGINS: ${{ secrets.ALLOWED_ORIGINS }}
-          NODE_ENV: production
-      
-      - name: Run Lighthouse CI
+
+      - name: Wait for isolated MongoDB
+        run: |
+          for i in $(seq 1 30); do
+            if nc -z 127.0.0.1 27017; then
+              exit 0
+            fi
+            sleep 1
+          done
+          echo "Isolated MongoDB container did not become ready in time"
+          exit 1
+
+      - name: Build & Run Lighthouse CI
         run: |
           npm install -g @lhci/cli@0.13.x
-          lhci autorun || echo "⚠️ Lighthouse CI failed, continuing..."
+          lhci autorun
         env:
+          MONGODB_URI: mongodb://127.0.0.1:27017/wishbloom_ci_lhci
+          DB_NAME: wishbloom_ci_lhci
+          CLOUDINARY_CLOUD_NAME: ci-lhci-cloud
+          CLOUDINARY_API_KEY: ci-lhci-key
+          CLOUDINARY_API_SECRET: ci-lhci-secret
+          BREVO_API_KEY: ci-lhci-brevo-key
+          BREVO_SENDER_EMAIL: noreply@ci-lhci.invalid
+          BREVO_SENDER_NAME: WishBloom CI
+          NEXTAUTH_SECRET: ci-only-lhci-test-secret-minimum-32-characters-long
+          NEXTAUTH_URL: http://localhost:3000
+          NEXT_PUBLIC_BASE_URL: http://localhost:3000
+          ALLOWED_ORIGINS: http://localhost:3000
+          NODE_ENV: production
           LHCI_GITHUB_APP_TOKEN: ${{ secrets.LHCI_GITHUB_APP_TOKEN }}

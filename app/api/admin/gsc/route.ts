@@ -1,5 +1,5 @@
-import { NextResponse } from 'next/server'
-import { requireBlogAdmin } from '@/lib/blogAdmin'
+import { authorizeBlogAdmin } from '@/lib/blogAdmin'
+import { jsonNoStore } from '@/lib/http-security'
 import dbConnect from '@/lib/mongodb'
 import BlogPost from '@/models/BlogPost'
 
@@ -224,21 +224,24 @@ async function inspectUrl(
 
 // ─── GET handler ─────────────────────────────────────────────────────────────
 export async function GET(request: Request) {
-  // Admin-only guard
-  const session = await requireBlogAdmin()
-  if (!session) {
-    return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
+  // Fail-closed verified admin guard
+  const authResult = await authorizeBlogAdmin()
+  if (!authResult.authorized) {
+    return jsonNoStore(
+      { error: authResult.status === 401 ? 'Unauthorized' : 'Forbidden' },
+      { status: authResult.status, varyAuth: true }
+    )
   }
 
   // Check if service account is configured
   if (!process.env.GOOGLE_SERVICE_ACCOUNT_JSON) {
-    return NextResponse.json(
+    return jsonNoStore(
       {
         error: 'NOT_CONFIGURED',
         message:
           'Google Search Console service account is not configured. Add GOOGLE_SERVICE_ACCOUNT_JSON to your environment variables.',
       },
-      { status: 503 }
+      { status: 503, varyAuth: true }
     )
   }
 
@@ -255,7 +258,7 @@ export async function GET(request: Request) {
       : allPages
 
     if (pagesToInspect.length === 0) {
-      return NextResponse.json({ error: 'Unknown path' }, { status: 404 })
+      return jsonNoStore({ error: 'Unknown path' }, { status: 404, varyAuth: true })
     }
 
     // Inspect all pages in parallel (GSC has rate limits, so we add small delays)
@@ -276,14 +279,19 @@ export async function GET(request: Request) {
       )
     )
 
-
-    return NextResponse.json({
-      results,
-      fetchedAt: new Date().toISOString(),
-      siteUrl: SITE_URL,
-    })
+    return jsonNoStore(
+      {
+        results,
+        fetchedAt: new Date().toISOString(),
+        siteUrl: SITE_URL,
+      },
+      { status: 200, varyAuth: true }
+    )
   } catch (err) {
-    const message = err instanceof Error ? err.message : 'Unknown error'
-    return NextResponse.json({ error: message }, { status: 500 })
+    const message =
+      process.env.NODE_ENV === 'development' && err instanceof Error
+        ? err.message
+        : 'Search Console inspection failed'
+    return jsonNoStore({ error: message }, { status: 500, varyAuth: true })
   }
 }

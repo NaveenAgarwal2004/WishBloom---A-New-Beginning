@@ -1,11 +1,17 @@
 import { redirect } from 'next/navigation'
-import { requireBlogAdmin } from '@/lib/blogAdmin'
+import { authorizeBlogAdmin } from '@/lib/blogAdmin'
 import BlogEditorForm from '@/components/blog/BlogEditorForm'
 
+export const dynamic = 'force-dynamic'
+export const revalidate = 0
+
 export default async function NewBlogPostPage() {
-  const session = await requireBlogAdmin()
-  if (!session) {
-    redirect('/api/auth/signin?callbackUrl=/dashboard/blog/new')
+  const authResult = await authorizeBlogAdmin()
+  if (!authResult.authorized) {
+    if (authResult.status === 401) {
+      redirect('/api/auth/signin?callbackUrl=/dashboard/blog/new')
+    }
+    redirect('/dashboard')
   }
 
   return <BlogEditorForm mode="create" />

@@ -23,6 +23,9 @@ const envSchema = z.object({
   GOOGLE_CLIENT_ID: z.string().optional().or(z.literal('')),
   GOOGLE_CLIENT_SECRET: z.string().optional().or(z.literal('')),
 
+  // Explicit trusted admin owner keys (comma-separated, e.g. google:<verified_id>; fail-closed when unset)
+  ADMIN_OWNER_KEYS: z.string().optional().default(''),
+
   // AI Configuration - ✅ CRITICAL: Required for AI message generation
   GEMINI_API_KEY: z.string().min(1, 'GEMINI_API_KEY is required for AI features').optional(),
 

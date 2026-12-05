@@ -6,6 +6,7 @@ import { useSession, signIn, signOut } from 'next-auth/react'
 import { usePathname } from 'next/navigation'
 import { Button } from '@/components/ui/button'
 import { LayoutDashboard, Plus, LogIn, LogOut, User, Home } from 'lucide-react'
+import { clearSensitiveBrowserCaches } from '@/lib/cache-cleanup'
 
 /**
  * Navigation Header Component
@@ -16,6 +17,11 @@ export default function Navigation() {
   const { data: session, status } = useSession()
   const isLoading = status === 'loading'
   const pathname = usePathname()
+
+  const handleSignOut = async () => {
+    await clearSensitiveBrowserCaches()
+    await signOut({ callbackUrl: '/' })
+  }
 
   return (
     <>
@@ -88,7 +94,7 @@ export default function Navigation() {
                         <Button
                           variant="ghost"
                           size="sm"
-                          onClick={() => signOut()}
+                          onClick={handleSignOut}
                           className="gap-2 font-heading text-warmCream-600 hover:text-sepiaInk"
                           data-testid="nav-signout-btn"
                         >

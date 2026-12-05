@@ -62,6 +62,9 @@ export default function SignInPage() {
     if (error === 'OAuthCreateAccount') return 'Could not create account.'
     if (error === 'EmailCreateAccount') return 'Could not create account.'
     if (error === 'Callback') return 'Error in authentication callback.'
+    if (error === 'SessionRenewalRequired') {
+      return 'Your session needs to be refreshed. Please sign in again to verify your account.'
+    }
     if (error) return 'Authentication error. Please try again.'
     return null
   }

@@ -707,7 +707,14 @@ describe('WB-001 Security Route Suite', () => {
       draftDocs.push(
         {
           _id: ownDraftId,
-          userId: 'Alice@Example.com',
+          userId: 'google:oauth-alice-1',
+          ownership: {
+            type: 'authenticated',
+            ownerKey: 'google:oauth-alice-1',
+            provider: 'google',
+            accountId: 'oauth-alice-1',
+            verifiedAt: new Date(),
+          },
           step: 5,
           progress: 100,
           payload: makeValidCreatePayload({
@@ -716,7 +723,14 @@ describe('WB-001 Security Route Suite', () => {
         },
         {
           _id: otherDraftId,
-          userId: 'bob@example.com',
+          userId: 'google:oauth-bob-1',
+          ownership: {
+            type: 'authenticated',
+            ownerKey: 'google:oauth-bob-1',
+            provider: 'google',
+            accountId: 'oauth-bob-1',
+            verifiedAt: new Date(),
+          },
           step: 5,
           progress: 100,
           payload: makeValidCreatePayload(),
@@ -757,12 +771,12 @@ describe('WB-001 Security Route Suite', () => {
       expect(unauthDraftRes.status).toBe(401)
       currentSession = savedSession
 
-      // Other user's draft -> 403
+      // Other user's draft -> 404 (atomic ownership filter avoids existence oracle)
       const crossUserRes = await publishDraft(
         makeRequest(`/api/drafts/${otherDraftId.toHexString()}/publish`, { method: 'POST' }),
         { params: { id: otherDraftId.toHexString() } }
       )
-      expect(crossUserRes.status).toBe(403)
+      expect(crossUserRes.status).toBe(404)
       expect(draftDocs).toHaveLength(2)
 
       // Own draft -> 201 with verified google ownership and draft removed
@@ -1310,13 +1324,13 @@ describe('WB-001 Security Route Suite', () => {
       const otherGet = await getDraft(makeRequest(`/api/drafts/${otherId.toHexString()}`), {
         params: { id: otherId.toHexString() },
       })
-      expect(otherGet.status).toBe(403)
+      expect(otherGet.status).toBe(404)
 
       const otherDelete = await removeDraft(
         makeRequest(`/api/drafts/${otherId.toHexString()}`, { method: 'DELETE' }),
         { params: { id: otherId.toHexString() } }
       )
-      expect(otherDelete.status).toBe(403)
+      expect(otherDelete.status).toBe(404)
       expect(draftDocs).toHaveLength(1)
     })
   })

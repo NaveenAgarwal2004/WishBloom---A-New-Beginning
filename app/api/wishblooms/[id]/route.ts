@@ -1,18 +1,15 @@
 import { getServerSession } from 'next-auth/next'
-import { nanoid } from 'nanoid'
 import { authOptions } from '@/lib/auth'
 import dbConnect from '@/lib/mongodb'
 import WishBloom from '@/models/WishBloom'
 import { PatchWishBloomSchema } from '@/schemas/wishbloom.schema'
 import { withRateLimit, rateLimiters } from '@/lib/rate-limit'
 import { moderatePartialWishBloomContent } from '@/lib/moderation'
-import { DEFAULT_VALUES } from '@/config/constants'
 import { jsonNoStore, verifySameOrigin } from '@/lib/http-security'
 import {
   buildIdentifierFilter,
   buildVerifiedOwnerFilter,
-  normalizeContributorsAndItems,
-  resolveAuthenticatedOwner,
+  resolveSessionOwnershipState,
 } from '@/lib/ownership'
 import { serializePublicWishBloom } from '@/lib/wishbloom-serializer'
 import { logger } from '@/lib/logger'
@@ -70,7 +67,8 @@ export async function GET(_request: Request, { params }: RouteParams) {
   }
 }
 
-// PATCH - Update allowlisted editable fields on an owned WishBloom
+// PATCH - Update strictly allowlisted top-level metadata on an owned WishBloom
+// Preserves createdBy, contributors, memories, and messages attribution untouched.
 export async function PATCH(request: Request, { params }: RouteParams) {
   const originCheck = verifySameOrigin(request)
   if (!originCheck.ok) {
@@ -82,14 +80,19 @@ export async function PATCH(request: Request, { params }: RouteParams) {
     async () => {
       try {
         const session = await getServerSession(authOptions)
-        const owner = resolveAuthenticatedOwner(session)
-        if (!owner) {
+        const authState = resolveSessionOwnershipState(session)
+        if (authState.status !== 'authenticated') {
           return jsonNoStore(
-            { success: false, error: 'Authentication required' },
+            {
+              success: false,
+              ...(authState.status === 'ambiguous' ? { code: 'SESSION_RENEWAL_REQUIRED' } : {}),
+              error: 'Authentication required',
+            },
             { status: 401, varyAuth: true }
           )
         }
 
+        const owner = authState.owner
         const idFilter = buildIdentifierFilter(params.id)
         if (!idFilter) {
           return jsonNoStore(
@@ -130,8 +133,6 @@ export async function PATCH(request: Request, { params }: RouteParams) {
         const moderationResult = moderatePartialWishBloomContent({
           recipientName: patch.recipientName,
           introMessage: patch.introMessage,
-          memories: patch.memories,
-          messages: patch.messages,
           celebrationWishPhrases: patch.celebrationWishPhrases,
         })
 
@@ -151,7 +152,7 @@ export async function PATCH(request: Request, { params }: RouteParams) {
           )
         }
 
-        // Build explicit $set allowlist — never pass raw client objects into $set
+        // Build explicit $set allowlist — never pass raw client objects or partial item arrays into $set
         const safeUpdates: Record<string, unknown> = {}
 
         if (patch.recipientName !== undefined) {
@@ -168,31 +169,6 @@ export async function PATCH(request: Request, { params }: RouteParams) {
         }
         if (patch.celebrationWishPhrases !== undefined) {
           safeUpdates.celebrationWishPhrases = patch.celebrationWishPhrases
-        }
-
-        if (patch.memories !== undefined) {
-          const normalized = normalizeContributorsAndItems({
-            createdByName: owner.name || 'Creator',
-            memories: patch.memories,
-            messages: [],
-          })
-          safeUpdates.memories = normalized.memories.map((mem) => ({
-            ...mem,
-            id: mem.id || nanoid(8),
-            type: mem.type || DEFAULT_VALUES.MEMORY_TYPE,
-          }))
-        }
-
-        if (patch.messages !== undefined) {
-          const normalized = normalizeContributorsAndItems({
-            createdByName: owner.name || 'Creator',
-            memories: [],
-            messages: patch.messages,
-          })
-          safeUpdates.messages = normalized.messages.map((msg) => ({
-            ...msg,
-            id: msg.id || nanoid(8),
-          }))
         }
 
         await dbConnect()
@@ -248,14 +224,19 @@ export async function DELETE(request: Request, { params }: RouteParams) {
     async () => {
       try {
         const session = await getServerSession(authOptions)
-        const owner = resolveAuthenticatedOwner(session)
-        if (!owner) {
+        const authState = resolveSessionOwnershipState(session)
+        if (authState.status !== 'authenticated') {
           return jsonNoStore(
-            { success: false, error: 'Authentication required' },
+            {
+              success: false,
+              ...(authState.status === 'ambiguous' ? { code: 'SESSION_RENEWAL_REQUIRED' } : {}),
+              error: 'Authentication required',
+            },
             { status: 401, varyAuth: true }
           )
         }
 
+        const owner = authState.owner
         const idFilter = buildIdentifierFilter(params.id)
         if (!idFilter) {
           return jsonNoStore(

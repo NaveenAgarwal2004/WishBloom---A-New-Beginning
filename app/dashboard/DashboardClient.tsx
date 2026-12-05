@@ -41,19 +41,22 @@ interface DashboardClientProps {
   blooms: DashboardBloom[]
   userName: string
   userEmail: string
+  isBlogAdmin?: boolean
 }
 
 /**
  * ✅ Part 4: Dashboard Client Component
  * Displays user's created WishBlooms with actions
  */
-export default function DashboardClient({ blooms, userName, userEmail }: DashboardClientProps) {
+export default function DashboardClient({
+  blooms,
+  userName,
+  userEmail,
+  isBlogAdmin = false,
+}: DashboardClientProps) {
   const { toast } = useToast()
   const [copiedId, setCopiedId] = useState<string | null>(null)
   const [downloadingId, setDownloadingId] = useState<string | null>(null)
-
-  // Check if current user is the blog admin
-  const isBlogAdmin = userEmail === 'agarwalnaveen9001@gmail.com'
 
   // Copy link to clipboard
   const handleCopyLink = (uniqueUrl: string, id: string) => {

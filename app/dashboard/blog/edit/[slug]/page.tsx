@@ -1,17 +1,23 @@
 import { redirect, notFound } from 'next/navigation'
 import dbConnect from '@/lib/mongodb'
 import BlogPost from '@/models/BlogPost'
-import { requireBlogAdmin } from '@/lib/blogAdmin'
+import { authorizeBlogAdmin } from '@/lib/blogAdmin'
 import BlogEditorForm from '@/components/blog/BlogEditorForm'
 
+export const dynamic = 'force-dynamic'
+export const revalidate = 0
+
 export default async function EditBlogPostPage({ params }: { params: { slug: string } }) {
-  const session = await requireBlogAdmin()
-  if (!session) {
-    redirect(`/api/auth/signin?callbackUrl=/dashboard/blog/edit/${params.slug}`)
+  const authResult = await authorizeBlogAdmin()
+  if (!authResult.authorized) {
+    if (authResult.status === 401) {
+      redirect(`/api/auth/signin?callbackUrl=/dashboard/blog/edit/${encodeURIComponent(params.slug)}`)
+    }
+    redirect('/dashboard')
   }
 
   await dbConnect()
-  const post = await BlogPost.findOne({ slug: params.slug }).lean().exec()
+  const post = await BlogPost.findOne({ slug: params.slug }).select('-author.email').lean().exec()
 
   if (!post) {
     notFound()

@@ -7,6 +7,7 @@ import { jsonNoStore, verifySameOrigin } from '@/lib/http-security'
 import {
   buildVerifiedDraftOwnerFilter,
   resolveSessionOwnershipState,
+  verifyExpectedAccountContext,
 } from '@/lib/ownership'
 
 const DraftPayloadSchema = z.object({
@@ -40,6 +41,11 @@ export async function POST(request: Request) {
         },
         { status: 401, varyAuth: true }
       )
+    }
+
+    const contextCheck = verifyExpectedAccountContext(request, authState)
+    if (!contextCheck.ok) {
+      return contextCheck.response
     }
 
     const owner = authState.owner
@@ -137,7 +143,7 @@ export async function POST(request: Request) {
   }
 }
 
-export async function GET() {
+export async function GET(request: Request) {
   try {
     const session = await getServerSession(authOptions)
     const authState = resolveSessionOwnershipState(session)
@@ -151,6 +157,11 @@ export async function GET() {
         },
         { status: 401, varyAuth: true }
       )
+    }
+
+    const contextCheck = verifyExpectedAccountContext(request, authState)
+    if (!contextCheck.ok) {
+      return contextCheck.response
     }
 
     await dbConnect()

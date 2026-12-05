@@ -5,6 +5,11 @@ export const LEGACY_DRAFT_KEY = 'wishbloom-draft'
 
 export const SCOPED_STORAGE_PREFIX = 'wishbloom-storage'
 export const SCOPED_DRAFT_PREFIX = 'wishbloom-draft'
+export const ANONYMOUS_HANDOFF_SESSION_KEY = 'wishbloom-pending-auth-transfer'
+export const ACCOUNT_SCOPE_HEADER = 'x-wishbloom-account-scope'
+
+const OPAQUE_CONTRIBUTOR_ID_REGEX = /^contrib_[a-f0-9]{16}$/
+const CROSS_TAB_CHANNEL_NAME = 'wishbloom-auth-sync'
 
 export type AuthProviderNamespace = 'google' | 'credentials'
 export type SessionAuthStatus = 'loading' | 'authenticated' | 'unauthenticated'
@@ -45,6 +50,48 @@ function mix32(seed: number, input: string): number {
 }
 
 /**
+ * Generate a random non-PII per-draft salt used to map client contributor IDs
+ * into stable opaque draft-presentation IDs without persisting auth IDs.
+ */
+export function createDraftPresentationSalt(): string {
+  const cryptoObj = typeof globalThis !== 'undefined' ? globalThis.crypto : undefined
+  if (cryptoObj && typeof cryptoObj.getRandomValues === 'function') {
+    const bytes = new Uint8Array(12)
+    cryptoObj.getRandomValues(bytes)
+    return Array.from(bytes, (b) => b.toString(16).padStart(2, '0')).join('')
+  }
+  const t = Date.now().toString(16)
+  const r1 = mix32(0x811c9dc5, `${t}:${Math.random()}`).toString(16).padStart(8, '0')
+  const r2 = mix32(0x9e3779b9, `${r1}:${Math.random()}`).toString(16).padStart(8, '0')
+  return `${r1}${r2}`.slice(0, 24)
+}
+
+/**
+ * Derive a deterministic, non-PII, draft-scoped presentation contributor ID.
+ * Preserves grouping among memories/messages sharing the same raw contributor ID
+ * without persisting session user IDs or email addresses, and stays idempotent
+ * once already encoded (`contrib_<16hex>`).
+ */
+export function toOpaqueDraftContributorId(
+  rawId: unknown,
+  presentationSalt: string
+): string | undefined {
+  if (typeof rawId !== 'string') return undefined
+  const trimmed = rawId.trim()
+  if (!trimmed) return undefined
+
+  if (OPAQUE_CONTRIBUTOR_ID_REGEX.test(trimmed)) {
+    return trimmed
+  }
+
+  const salt = presentationSalt.trim() || 'default-salt'
+  const canonical = `${salt.length}:${salt}:${trimmed.length}:${trimmed}`
+  const h1 = mix32(0x517cc1b7, canonical).toString(16).padStart(8, '0')
+  const h2 = mix32(0x27220a95, `${canonical}:c2`).toString(16).padStart(8, '0')
+  return `contrib_${h1}${h2}`
+}
+
+/**
  * Derive an opaque, deterministic, non-PII storage scope token from a server-verified
  * `(provider, accountId)` pair. Never derives identity from unverified email addresses
  * and never embeds raw account IDs or email addresses in localStorage keys.
@@ -63,13 +110,6 @@ export function hashAccountScope(
 
 /**
  * Resolve the browser-local draft partition from a NextAuth session + status.
- *
- * Fail-closed rules:
- * - While `status === 'loading'`, return `'loading'` (never read or write storage).
- * - If authenticated with missing `id` or unknown/missing `provider`, return `'ambiguous'`
- *   (never fall back to `'anonymous'`, never trust `email` as ownership proof).
- * - When clearly unauthenticated (`status !== 'authenticated'` and `!session?.user`),
- *   return `'anonymous'`.
  */
 export function resolveSessionStorageScope(
   session: SessionScopeInput | null | undefined,
@@ -111,7 +151,9 @@ export function getScopedDraftKey(scope: StorageScope): string | null {
   return null
 }
 
-export function isBrowserStorageAvailable(storage?: Pick<Storage, 'setItem' | 'removeItem'>): boolean {
+export function isBrowserStorageAvailable(
+  storage?: Pick<Storage, 'setItem' | 'removeItem'>
+): boolean {
   if (typeof window === 'undefined' && !storage) return false
   const target = storage ?? window.localStorage
   try {
@@ -124,11 +166,18 @@ export function isBrowserStorageAvailable(storage?: Pick<Storage, 'setItem' | 'r
   }
 }
 
-function stripPiiFromContributor(contributor: unknown): Record<string, unknown> | undefined {
+function stripPiiFromContributor(
+  contributor: unknown,
+  presentationSalt: string
+): Record<string, unknown> | undefined {
   if (!contributor || typeof contributor !== 'object') return undefined
   const source = contributor as Record<string, unknown>
   const sanitized: Record<string, unknown> = {}
 
+  const opaqueId = toOpaqueDraftContributorId(source.id, presentationSalt)
+  if (opaqueId) {
+    sanitized.id = opaqueId
+  }
   if (typeof source.name === 'string') {
     sanitized.name = source.name
   }
@@ -140,8 +189,8 @@ function stripPiiFromContributor(contributor: unknown): Record<string, unknown> 
 }
 
 /**
- * Strip unnecessary personal data (emails and raw persistent user IDs) before
- * persisting draft/store snapshots into browser localStorage.
+ * Strip unnecessary personal data (emails and raw auth user IDs) before persisting
+ * draft/store snapshots while preserving stable draft-specific opaque contributor IDs.
  */
 export function sanitizeDraftForLocalStorage<T>(input: T): T {
   if (!input || typeof input !== 'object') {
@@ -150,9 +199,14 @@ export function sanitizeDraftForLocalStorage<T>(input: T): T {
 
   const raw = input as Record<string, unknown>
   const clone: Record<string, unknown> = { ...raw }
+  const existingSalt =
+    typeof raw.presentationSalt === 'string' && raw.presentationSalt.trim()
+      ? raw.presentationSalt.trim()
+      : createDraftPresentationSalt()
+  clone.presentationSalt = existingSalt
 
   if ('createdBy' in raw && raw.createdBy && typeof raw.createdBy === 'object') {
-    clone.createdBy = stripPiiFromContributor(raw.createdBy) ?? {
+    clone.createdBy = stripPiiFromContributor(raw.createdBy, existingSalt) ?? {
       name: '',
       contributionCount: 1,
     }
@@ -165,7 +219,7 @@ export function sanitizeDraftForLocalStorage<T>(input: T): T {
       if (!mem.contributor || typeof mem.contributor !== 'object') return mem
       return {
         ...mem,
-        contributor: stripPiiFromContributor(mem.contributor) ?? {
+        contributor: stripPiiFromContributor(mem.contributor, existingSalt) ?? {
           name: '',
           contributionCount: 1,
         },
@@ -180,7 +234,7 @@ export function sanitizeDraftForLocalStorage<T>(input: T): T {
       if (!msg.contributor || typeof msg.contributor !== 'object') return msg
       return {
         ...msg,
-        contributor: stripPiiFromContributor(msg.contributor) ?? {
+        contributor: stripPiiFromContributor(msg.contributor, existingSalt) ?? {
           name: '',
           contributionCount: 1,
         },
@@ -206,6 +260,98 @@ function sanitizeSerializedZustandPayload(serializedValue: string): string {
   }
 }
 
+export interface DraftContentPresenceInput {
+  recipientName?: string
+  introMessage?: string
+  memories?: unknown[]
+  messages?: unknown[]
+  isDirtyForCloudSync?: boolean
+  localChangesPendingSync?: boolean
+}
+
+export function hasMeaningfulDraftContent(state: DraftContentPresenceInput): boolean {
+  return Boolean(
+    state.recipientName?.trim() ||
+      state.introMessage?.trim() ||
+      (Array.isArray(state.memories) && state.memories.length > 0) ||
+      (Array.isArray(state.messages) && state.messages.length > 0)
+  )
+}
+
+export function hasPendingUnsyncedWork(state: DraftContentPresenceInput): boolean {
+  return (
+    hasMeaningfulDraftContent(state) &&
+    Boolean(state.isDirtyForCloudSync || state.localChangesPendingSync)
+  )
+}
+
+/**
+ * Single-tab intentional anonymous-to-authenticated draft transfer helpers.
+ * Uses sessionStorage (never cross-tab or cross-session localStorage) and only when
+ * an anonymous creator explicitly chooses to bring in-progress work into sign-in.
+ */
+export function stageAnonymousDraftTransfer<T extends object>(
+  snapshot: T,
+  storage?: Pick<Storage, 'setItem'>
+): boolean {
+  const target =
+    storage ?? (typeof window !== 'undefined' ? window.sessionStorage : undefined)
+  if (!target) return false
+  try {
+    const sanitized = sanitizeDraftForLocalStorage(snapshot)
+    target.setItem(
+      ANONYMOUS_HANDOFF_SESSION_KEY,
+      JSON.stringify({
+        stagedAt: new Date().toISOString(),
+        data: sanitized,
+      })
+    )
+    return true
+  } catch {
+    return false
+  }
+}
+
+export function peekAnonymousDraftTransfer<T = Record<string, unknown>>(
+  storage?: Pick<Storage, 'getItem'>
+): { stagedAt: string; data: T } | null {
+  const target =
+    storage ?? (typeof window !== 'undefined' ? window.sessionStorage : undefined)
+  if (!target) return null
+  try {
+    const raw = target.getItem(ANONYMOUS_HANDOFF_SESSION_KEY)
+    if (!raw) return null
+    const parsed = JSON.parse(raw) as { stagedAt?: string; data?: T }
+    if (!parsed || typeof parsed !== 'object' || !parsed.data || typeof parsed.stagedAt !== 'string') {
+      return null
+    }
+    return { stagedAt: parsed.stagedAt, data: parsed.data }
+  } catch {
+    return null
+  }
+}
+
+export function clearAnonymousDraftTransfer(
+  storage?: Pick<Storage, 'removeItem'>
+): void {
+  const target =
+    storage ?? (typeof window !== 'undefined' ? window.sessionStorage : undefined)
+  if (!target) return
+  try {
+    target.removeItem(ANONYMOUS_HANDOFF_SESSION_KEY)
+  } catch {
+    // Ignore storage errors
+  }
+}
+
+export function consumeAnonymousDraftTransfer<T = Record<string, unknown>>(
+  storage?: Pick<Storage, 'getItem' | 'removeItem'>
+): { stagedAt: string; data: T } | null {
+  const item = peekAnonymousDraftTransfer<T>(storage)
+  clearAnonymousDraftTransfer(storage)
+  return item
+}
+
 /**
  * Check without parsing/exposing contents whether pre-R2 unscoped keys exist on this browser.
  */
@@ -222,12 +368,13 @@ export function hasLegacyUnscopedDraft(storage?: Pick<Storage, 'getItem'>): bool
 
 /**
  * Purge all browser-local draft & persisted wizard storage entries on explicit sign-out
- * (including anonymous, account-scoped, and legacy unscoped keys) so another user on a
- * shared browser cannot inspect or restore prior local draft content.
+ * (including anonymous, account-scoped, and legacy unscoped keys, plus sessionStorage handoff).
  */
 export function clearLocalDraftsOnSignOut(
   storage?: Pick<Storage, 'length' | 'key' | 'removeItem'>
 ): string[] {
+  clearAnonymousDraftTransfer()
+
   const target =
     storage ?? (typeof window !== 'undefined' ? window.localStorage : undefined)
   if (!target) return []
@@ -262,13 +409,103 @@ export function clearLocalDraftsOnSignOut(
 let activeStorageScope: StorageScope = 'loading'
 let hydratedScope: StorageScope | null = null
 let scopeRevision = 0
+let transitionInProgress = false
 const scopeListeners = new Set<() => void>()
+const activeAbortControllers = new Set<AbortController>()
+const crossTabListeners = new Set<(eventType: string) => void>()
 
 function emitScopeChange(): void {
   scopeRevision += 1
   for (const listener of scopeListeners) {
     listener()
   }
+}
+
+export function broadcastScopeInvalidation(eventType: 'sign-out' | 'account-switch'): void {
+  if (typeof globalThis === 'undefined' || !('BroadcastChannel' in globalThis)) {
+    return
+  }
+  try {
+    const channel = new globalThis.BroadcastChannel(CROSS_TAB_CHANNEL_NAME)
+    channel.postMessage({ type: eventType, ts: Date.now() })
+    channel.close()
+  } catch {
+    // BroadcastChannel unavailable
+  }
+}
+
+export function subscribeCrossTabScopeInvalidation(
+  listener: (eventType: string) => void
+): () => void {
+  crossTabListeners.add(listener)
+
+  let channel: BroadcastChannel | null = null
+  const onChannelMessage = (ev: MessageEvent) => {
+    const payload = ev.data as { type?: string } | null | undefined
+    if (payload?.type) {
+      listener(payload.type)
+    }
+  }
+
+  const onStorageChange = (ev: StorageEvent) => {
+    if (
+      ev.key === null ||
+      ev.key === LEGACY_STORAGE_KEY ||
+      ev.key === LEGACY_DRAFT_KEY ||
+      ev.key.startsWith(`${SCOPED_STORAGE_PREFIX}::`) ||
+      ev.key.startsWith(`${SCOPED_DRAFT_PREFIX}::`)
+    ) {
+      if (ev.newValue === null) {
+        listener('storage-cleared')
+      }
+    }
+  }
+
+  if (typeof globalThis !== 'undefined' && 'BroadcastChannel' in globalThis) {
+    try {
+      channel = new globalThis.BroadcastChannel(CROSS_TAB_CHANNEL_NAME)
+      channel.addEventListener('message', onChannelMessage)
+    } catch {
+      channel = null
+    }
+  }
+
+  if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
+    window.addEventListener('storage', onStorageChange)
+  }
+
+  return () => {
+    crossTabListeners.delete(listener)
+    if (channel) {
+      try {
+        channel.removeEventListener('message', onChannelMessage)
+        channel.close()
+      } catch {
+        // ignore
+      }
+    }
+    if (typeof window !== 'undefined' && typeof window.removeEventListener === 'function') {
+      window.removeEventListener('storage', onStorageChange)
+    }
+  }
+}
+
+export function registerActiveRequestAbort(controller: AbortController): () => void {
+  activeAbortControllers.add(controller)
+  return () => {
+    activeAbortControllers.delete(controller)
+  }
+}
+
+export function abortRegisteredDraftRequests(): void {
+  for (const controller of activeAbortControllers) {
+    try {
+      controller.abort()
+    } catch {
+      // ignore
+    }
+  }
+  activeAbortControllers.clear()
 }
 
 export function getActiveStorageScope(): StorageScope {
@@ -281,6 +518,19 @@ export function getHydratedStorageScope(): StorageScope | null {
 
 export function getStorageScopeRevision(): number {
   return scopeRevision
+}
+
+export function isScopeTransitionInProgress(): boolean {
+  return transitionInProgress
+}
+
+export function isHydratedScopeReady(expectedScope: StorageScope): boolean {
+  return (
+    !transitionInProgress &&
+    isWritableScope(expectedScope) &&
+    activeStorageScope === expectedScope &&
+    hydratedScope === expectedScope
+  )
 }
 
 export function setActiveStorageScope(nextScope: StorageScope): void {
@@ -305,9 +555,10 @@ export interface SyncClientDraftScopeOptions {
 }
 
 /**
- * Safely transition client-side Zustand state between auth/account scopes without:
- * 1) leaking Account A's in-memory state into Account B, anonymous, or ambiguous sessions;
- * 2) overwriting Account A's stored localStorage partition with blank reset state.
+ * Safely transition client-side Zustand state between auth/account scopes:
+ * 1) Aborts all in-flight draft/publish requests via AbortController;
+ * 2) Suspends storage writes and clears in-memory state cleanly;
+ * 3) Switches active scope and rehydrates strictly from the target partition.
  */
 export async function syncClientDraftScope({
   nextScope,
@@ -318,50 +569,71 @@ export async function syncClientDraftScope({
     return { transitioned: false, scope: activeStorageScope }
   }
 
-  if (activeStorageScope === nextScope && hydratedScope === nextScope) {
+  if (activeStorageScope === nextScope && hydratedScope === nextScope && !transitionInProgress) {
     return { transitioned: false, scope: nextScope }
   }
 
-  // Suspend storage writes first so resetting in-memory store does NOT overwrite
-  // either the previous account's partition or the target account's partition.
-  activeStorageScope = 'loading'
-  hydratedScope = null
-  resetInMemoryStore()
+  transitionInProgress = true
+  abortRegisteredDraftRequests()
 
-  activeStorageScope = nextScope
-  if (isWritableScope(nextScope) && rehydrateStore) {
-    hydratedScope = nextScope
-    await rehydrateStore()
-  } else {
-    hydratedScope = nextScope
+  try {
+    activeStorageScope = 'loading'
+    hydratedScope = null
+    resetInMemoryStore()
+
+    activeStorageScope = nextScope
+    if (isWritableScope(nextScope) && rehydrateStore) {
+      await rehydrateStore()
+      if (activeStorageScope === nextScope) {
+        hydratedScope = nextScope
+      }
+    } else {
+      hydratedScope = nextScope
+    }
+  } finally {
+    transitionInProgress = false
+    emitScopeChange()
   }
 
-  emitScopeChange()
   return { transitioned: true, scope: nextScope }
 }
 
 /**
- * Execute an explicit sign-out reset cleanly without wiping persisted data via persist side-effects
- * before removing all local draft partitions.
+ * Execute an explicit sign-out reset cleanly, aborting in-flight requests,
+ * purging all local draft partitions + sessionStorage handoffs, and notifying tabs.
  */
 export function resetClientDraftsForSignOut(resetInMemoryStore: () => void): string[] {
-  activeStorageScope = 'loading'
-  hydratedScope = null
-  resetInMemoryStore()
+  transitionInProgress = true
+  abortRegisteredDraftRequests()
 
-  const removed = clearLocalDraftsOnSignOut()
-  activeStorageScope = 'anonymous'
-  hydratedScope = 'anonymous'
-  emitScopeChange()
+  let removed: string[] = []
+  try {
+    activeStorageScope = 'loading'
+    hydratedScope = null
+    resetInMemoryStore()
+
+    removed = clearLocalDraftsOnSignOut()
+    activeStorageScope = 'anonymous'
+    hydratedScope = 'anonymous'
+    broadcastScopeInvalidation('sign-out')
+  } finally {
+    transitionInProgress = false
+    emitScopeChange()
+  }
+
   return removed
 }
 
 /**
- * Test-only / cleanup helper to reset module-level scope pointers between isolated unit tests.
+ * Test-only helper to reset module-level coordinator pointers cleanly.
  */
-export function resetStorageScopeCoordinatorForTesting(initialScope: StorageScope = 'loading'): void {
+export function resetStorageScopeCoordinatorForTesting(
+  initialScope: StorageScope = 'loading'
+): void {
+  abortRegisteredDraftRequests()
+  transitionInProgress = false
   activeStorageScope = initialScope
-  hydratedScope = null
+  hydratedScope = initialScope === 'loading' ? null : initialScope
   scopeRevision = 0
 }
 

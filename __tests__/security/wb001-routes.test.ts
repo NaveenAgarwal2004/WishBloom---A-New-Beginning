@@ -1309,7 +1309,7 @@ describe('WB-001 Security Route Suite', () => {
       )
       expect(csrfPost.status).toBe(403)
 
-      const listRes = await listDrafts()
+      const listRes = await listDrafts(makeRequest('/api/drafts'))
       expect(listRes.status).toBe(200)
       expect(listRes.headers.get('cache-control')).toContain('no-store')
       expect(listRes.headers.get('vary')).toContain('Cookie')

@@ -13,6 +13,7 @@ import {
   buildVerifiedDraftOwnerFilter,
   isValidObjectId,
   resolveSessionOwnershipState,
+  verifyExpectedAccountContext,
 } from '@/lib/ownership'
 import { logger } from '@/lib/logger'
 
@@ -41,6 +42,11 @@ export async function POST(
             },
             { status: 401, varyAuth: true }
           )
+        }
+
+        const contextCheck = verifyExpectedAccountContext(request, authState)
+        if (!contextCheck.ok) {
+          return contextCheck.response
         }
 
         const owner = authState.owner

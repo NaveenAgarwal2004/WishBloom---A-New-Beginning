@@ -15,9 +15,29 @@ import { Button } from '@/components/ui/button'
 import Link from 'next/link'
 import { useState, useSyncExternalStore } from 'react'
 import {
+  clearAnonymousDraftTransfer,
+  consumeAnonymousDraftTransfer,
+  getScopedDraftKey,
+  getScopedStorageKey,
   getStorageScopeRevision,
+  isHydratedScopeReady,
+  peekAnonymousDraftTransfer,
   subscribeActiveStorageScope,
 } from '@/lib/local-draft-storage'
+import type { IMemory, IMessage } from '@/models/WishBloom'
+
+interface StagedTransferDraftData {
+  currentStep?: number
+  recipientName?: string
+  age?: number | null
+  creativeAgeDescription?: string
+  introMessage?: string
+  presentationSalt?: string
+  createdBy?: { id?: string; name?: string; contributionCount?: number }
+  memories?: IMemory[]
+  messages?: IMessage[]
+  celebrationWishPhrases?: string[]
+}
 
 export default function CreatePage() {
   const currentStep = useWishBloomStore((state) => state.currentStep)
@@ -30,10 +50,74 @@ export default function CreatePage() {
 
   // Use initial state instead of useEffect to avoid cascading renders
   const [isMounted] = useState(true)
+  const [transferDismissed, setTransferDismissed] = useState(false)
   const isMobileView = useMobile()
 
   // Auto-save hook
   const { isAutoSaving, lastSaved, storageScope } = useAutoSave()
+
+  const pendingTransfer =
+    storageScope.startsWith('acct_') && isHydratedScopeReady(storageScope) && !transferDismissed
+      ? peekAnonymousDraftTransfer<StagedTransferDraftData>()
+      : null
+
+  const clearAnonPartitions = () => {
+    if (typeof window === 'undefined') return
+    try {
+      const anonDraft = getScopedDraftKey('anonymous')
+      const anonStorage = getScopedStorageKey('anonymous')
+      if (anonDraft) window.localStorage.removeItem(anonDraft)
+      if (anonStorage) window.localStorage.removeItem(anonStorage)
+    } catch {
+      // ignore storage errors
+    }
+  }
+
+  const handleImportAnonymousTransfer = () => {
+    if (!storageScope.startsWith('acct_') || !isHydratedScopeReady(storageScope)) return
+    const transfer = consumeAnonymousDraftTransfer<StagedTransferDraftData>()
+    clearAnonPartitions()
+    setTransferDismissed(true)
+    if (!transfer?.data) return
+
+    const store = useWishBloomStore.getState()
+    store.resetStore()
+    if (transfer.data.presentationSalt) {
+      store.setPresentationSalt(transfer.data.presentationSalt)
+    }
+    if (transfer.data.recipientName) store.setRecipientName(transfer.data.recipientName)
+    if (transfer.data.age !== undefined) store.setAge(transfer.data.age)
+    if (transfer.data.creativeAgeDescription) {
+      store.setCreativeAgeDescription(transfer.data.creativeAgeDescription)
+    }
+    if (transfer.data.introMessage) store.setIntroMessage(transfer.data.introMessage)
+    if (transfer.data.createdBy) {
+      store.setCreatedBy({
+        id: transfer.data.createdBy.id || undefined,
+        name: transfer.data.createdBy.name || '',
+        contributionCount: transfer.data.createdBy.contributionCount || 1,
+      })
+    }
+    if (Array.isArray(transfer.data.memories)) {
+      transfer.data.memories.forEach((m) => store.addMemory(m))
+    }
+    if (Array.isArray(transfer.data.messages)) {
+      transfer.data.messages.forEach((m) => store.addMessage(m))
+    }
+    if (Array.isArray(transfer.data.celebrationWishPhrases)) {
+      store.setCelebrationWishPhrases(transfer.data.celebrationWishPhrases)
+    }
+    if (typeof transfer.data.currentStep === 'number' && transfer.data.currentStep <= 5) {
+      store.setCurrentStep(transfer.data.currentStep)
+    }
+    store.bumpDraftGeneration()
+  }
+
+  const handleDiscardAnonymousTransfer = () => {
+    clearAnonymousDraftTransfer()
+    clearAnonPartitions()
+    setTransferDismissed(true)
+  }
 
   const steps = [
     { step: 1, label: 'Info', component: Step1Info },
@@ -115,6 +199,36 @@ export default function CreatePage() {
                 sign in again
               </Link>
               .
+            </div>
+          )}
+          {pendingTransfer && (
+            <div
+              data-testid="anonymous-transfer-prompt"
+              className="mb-6 rounded-xl border border-fadedGold/50 bg-fadedGold/10 px-4 py-3 text-body-sm text-sepiaInk space-y-2"
+            >
+              <p>
+                Import your staged guest draft
+                {pendingTransfer.data.recipientName ? ` for "${pendingTransfer.data.recipientName}"` : ''} into
+                your signed-in account?
+              </p>
+              <div className="flex flex-wrap gap-2">
+                <Button
+                  size="sm"
+                  onClick={handleImportAnonymousTransfer}
+                  data-testid="confirm-anonymous-transfer-btn"
+                  className="bg-fadedGold text-white hover:bg-fadedGold/90"
+                >
+                  Import Into My Account
+                </Button>
+                <Button
+                  size="sm"
+                  variant="outline"
+                  onClick={handleDiscardAnonymousTransfer}
+                  data-testid="discard-anonymous-transfer-btn"
+                >
+                  Discard Guest Draft
+                </Button>
+              </div>
             </div>
           )}
           <AnimatePresence mode="wait">
@@ -201,6 +315,36 @@ export default function CreatePage() {
             sign in again
           </Link>
           .
+        </div>
+      )}
+      {pendingTransfer && (
+        <div
+          data-testid="anonymous-transfer-prompt"
+          className="max-w-3xl mx-auto mb-8 rounded-xl border border-fadedGold/50 bg-fadedGold/10 px-5 py-4 text-body-sm text-sepiaInk flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3"
+        >
+          <p>
+            Import your staged guest draft
+            {pendingTransfer.data.recipientName ? ` for "${pendingTransfer.data.recipientName}"` : ''} into
+            your signed-in account?
+          </p>
+          <div className="flex flex-wrap gap-2 shrink-0">
+            <Button
+              size="sm"
+              onClick={handleImportAnonymousTransfer}
+              data-testid="confirm-anonymous-transfer-btn"
+              className="bg-fadedGold text-white hover:bg-fadedGold/90"
+            >
+              Import Into My Account
+            </Button>
+            <Button
+              size="sm"
+              variant="outline"
+              onClick={handleDiscardAnonymousTransfer}
+              data-testid="discard-anonymous-transfer-btn"
+            >
+              Discard Guest Draft
+            </Button>
+          </div>
         </div>
       )}
 

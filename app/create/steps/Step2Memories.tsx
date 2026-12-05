@@ -119,6 +119,7 @@ export default function Step2Memories() {
     setValue('imageUrl', memory.imageUrl)
     setValue('type', memory.type)
     setValue('tags', (memory.tags || []) as MemoryTag[]) // Ensure it's an array
+    setValue('contributor.id', memory.contributor.id)
     setValue('contributor.name', memory.contributor.name)
     setValue('contributor.email', memory.contributor.email || '')
     setValue('contributor.contributionCount', memory.contributor.contributionCount)

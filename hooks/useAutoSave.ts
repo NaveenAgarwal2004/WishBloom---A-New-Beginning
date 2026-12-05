@@ -1,12 +1,11 @@
 /**
  * 🌸 WishBloom Auto-Save Hook
- * WB-001-R2 Privacy Hardening:
+ * WB-001-R2 & R3 Privacy & Race-Condition Hardening:
  * - Partitions browser-local drafts strictly by opaque server-verified account scope
  *   (`acct_<hash>` derived from verified provider + user ID) or `anonymous`.
- * - Fails closed on `'loading'` and `'ambiguous'` sessions without falling back to
- *   `'anonymous'` or unverified emails.
- * - Never auto-loads or auto-promotes historical unscoped keys (`wishbloom-draft` / `wishbloom-storage`).
- * - Strips email / raw account ID PII before writing to browser storage.
+ * - Preserves stable, opaque, draft-scoped contributor IDs without storing auth IDs or emails.
+ * - Uses AbortController to cancel in-flight autosave requests on scope change / unmount,
+ *   sends X-WishBloom-Account-Scope preconditions, and clears dirty flags only after confirmed sync.
  */
 
 import { useEffect, useState, useRef, useCallback } from 'react'
@@ -16,13 +15,17 @@ import { useToast } from '@/hooks/use-toast'
 import { useShallow } from 'zustand/shallow'
 import type { IMemory, IMessage } from '@/models/WishBloom'
 import {
+  ACCOUNT_SCOPE_HEADER,
   LOCAL_DRAFT_RECOVERY_NOTICE,
   StorageScope,
   type SessionScopeInput,
   getActiveStorageScope,
   getScopedDraftKey,
   hasLegacyUnscopedDraft,
+  isHydratedScopeReady,
+  isScopeTransitionInProgress,
   isWritableScope,
+  registerActiveRequestAbort,
   resolveSessionStorageScope,
   sanitizeDraftForLocalStorage,
   syncClientDraftScope,
@@ -52,6 +55,7 @@ interface DraftData {
   age: number | null
   creativeAgeDescription: string
   introMessage: string
+  presentationSalt?: string
   createdBy: DraftCreatedBy
   memories: IMemory[]
   messages: IMessage[]
@@ -61,6 +65,15 @@ interface DraftData {
 
 const AUTO_SAVE_DEBOUNCE = 2000 // 2 seconds
 
+function isAbortError(error: unknown): boolean {
+  return Boolean(
+    error &&
+      typeof error === 'object' &&
+      'name' in error &&
+      (error as { name?: string }).name === 'AbortError'
+  )
+}
+
 export function useAutoSave(): UseAutoSaveReturn {
   const { data: session, status } = useSession()
   const sessionData = session as SessionScopeInput | null | undefined
@@ -68,7 +81,6 @@ export function useAutoSave(): UseAutoSaveReturn {
   const storageScope = resolveSessionStorageScope(sessionData, effectiveStatus)
 
   // Key transient UI states by storageScope so scope transitions reset them immediately
-  // without needing synchronous setState inside effects.
   const [autoSavingScope, setAutoSavingScope] = useState<StorageScope | null>(null)
   const [lastSavedEntry, setLastSavedEntry] = useState<{
     scope: StorageScope
@@ -90,6 +102,7 @@ export function useAutoSave(): UseAutoSaveReturn {
 
   const saveTimeoutRef = useRef<ReturnType<typeof setTimeout> | undefined>(undefined)
   const syncStatusTimeoutRef = useRef<ReturnType<typeof setTimeout> | undefined>(undefined)
+  const saveAbortControllerRef = useRef<AbortController | null>(null)
   const activeScopeRef = useRef<StorageScope>(storageScope)
   const offeredForScopeRef = useRef<StorageScope | null>(null)
 
@@ -101,6 +114,7 @@ export function useAutoSave(): UseAutoSaveReturn {
       age: state.age,
       creativeAgeDescription: state.creativeAgeDescription,
       introMessage: state.introMessage,
+      presentationSalt: state.presentationSalt,
       createdBy: state.createdBy,
       memories: state.memories,
       messages: state.messages,
@@ -112,7 +126,7 @@ export function useAutoSave(): UseAutoSaveReturn {
   const restoreDraft = useCallback(() => {
     try {
       const currentScope = activeScopeRef.current
-      if (!isWritableScope(currentScope)) return
+      if (!isHydratedScopeReady(currentScope) || isScopeTransitionInProgress()) return
 
       const draftKey = getScopedDraftKey(currentScope)
       if (!draftKey) return
@@ -127,11 +141,15 @@ export function useAutoSave(): UseAutoSaveReturn {
       // Reset before restoring so memories/messages/step never blend with stale state.
       storeActions.resetStore()
 
+      if (draft.data.presentationSalt) {
+        storeActions.setPresentationSalt(draft.data.presentationSalt)
+      }
       storeActions.setRecipientName(draft.data.recipientName || '')
       storeActions.setAge(draft.data.age ?? null)
       storeActions.setCreativeAgeDescription(draft.data.creativeAgeDescription || '')
       storeActions.setIntroMessage(draft.data.introMessage || '')
       storeActions.setCreatedBy({
+        id: draft.data.createdBy?.id || undefined,
         name: draft.data.createdBy?.name || '',
         contributionCount: draft.data.createdBy?.contributionCount || 1,
       })
@@ -181,6 +199,10 @@ export function useAutoSave(): UseAutoSaveReturn {
     if (syncStatusTimeoutRef.current) {
       clearTimeout(syncStatusTimeoutRef.current)
       syncStatusTimeoutRef.current = undefined
+    }
+    if (saveAbortControllerRef.current) {
+      saveAbortControllerRef.current.abort()
+      saveAbortControllerRef.current = null
     }
 
     if (storageScope === 'loading') {
@@ -242,7 +264,7 @@ export function useAutoSave(): UseAutoSaveReturn {
     }
   }, [storageScope, toast])
 
-  // Auto-save on state change (debounced and isolated per verified account scope)
+  // Auto-save on state change (debounced, abortable, and isolated per verified account scope)
   useEffect(() => {
     activeScopeRef.current = storageScope
     if (typeof window === 'undefined') return
@@ -250,6 +272,10 @@ export function useAutoSave(): UseAutoSaveReturn {
     if (saveTimeoutRef.current) {
       clearTimeout(saveTimeoutRef.current)
       saveTimeoutRef.current = undefined
+    }
+    if (saveAbortControllerRef.current) {
+      saveAbortControllerRef.current.abort()
+      saveAbortControllerRef.current = null
     }
 
     if (!isWritableScope(storageScope)) {
@@ -268,11 +294,15 @@ export function useAutoSave(): UseAutoSaveReturn {
     })
 
     saveTimeoutRef.current = setTimeout(async () => {
+      let abortController: AbortController | null = null
+      let unregisterAbort: (() => void) | null = null
+
       try {
         if (
           activeScopeRef.current !== scheduledScope ||
           getActiveStorageScope() !== scheduledScope ||
-          !isWritableScope(scheduledScope)
+          !isHydratedScopeReady(scheduledScope) ||
+          isScopeTransitionInProgress()
         ) {
           return
         }
@@ -291,6 +321,10 @@ export function useAutoSave(): UseAutoSaveReturn {
         if (scheduledScope.startsWith('acct_') && session?.user) {
           setSyncState({ scope: scheduledScope, status: 'syncing' })
 
+          abortController = new AbortController()
+          saveAbortControllerRef.current = abortController
+          unregisterAbort = registerActiveRequestAbort(abortController)
+
           const totalSteps = 6
           const completedItems = [
             storeState.recipientName ? 1 : 0,
@@ -302,7 +336,11 @@ export function useAutoSave(): UseAutoSaveReturn {
 
           const response = await fetch('/api/drafts', {
             method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
+            signal: abortController.signal,
+            headers: {
+              'Content-Type': 'application/json',
+              [ACCOUNT_SCOPE_HEADER]: scheduledScope,
+            },
             body: JSON.stringify({
               step: storeState.currentStep,
               progress,
@@ -311,11 +349,16 @@ export function useAutoSave(): UseAutoSaveReturn {
           })
 
           // Discard stale response if user switched accounts or signed out mid-flight
-          if (activeScopeRef.current !== scheduledScope) {
+          if (
+            abortController.signal.aborted ||
+            activeScopeRef.current !== scheduledScope ||
+            !isHydratedScopeReady(scheduledScope)
+          ) {
             return
           }
 
           if (response.ok) {
+            useWishBloomStore.getState().markCloudSynced()
             setSyncState({ scope: scheduledScope, status: 'synced' })
             syncStatusTimeoutRef.current = setTimeout(() => {
               if (activeScopeRef.current === scheduledScope) {
@@ -333,10 +376,18 @@ export function useAutoSave(): UseAutoSaveReturn {
           setAutoSavingScope(null)
         }
       } catch (error) {
+        if (isAbortError(error)) {
+          return
+        }
         console.error('Error auto-saving draft:', error)
         if (activeScopeRef.current === scheduledScope) {
           setSyncState({ scope: scheduledScope, status: 'error' })
           setAutoSavingScope(null)
+        }
+      } finally {
+        if (unregisterAbort) unregisterAbort()
+        if (saveAbortControllerRef.current === abortController) {
+          saveAbortControllerRef.current = null
         }
       }
     }, AUTO_SAVE_DEBOUNCE)
@@ -347,6 +398,10 @@ export function useAutoSave(): UseAutoSaveReturn {
         clearTimeout(saveTimeoutRef.current)
         saveTimeoutRef.current = undefined
       }
+      if (saveAbortControllerRef.current) {
+        saveAbortControllerRef.current.abort()
+        saveAbortControllerRef.current = null
+      }
     }
   }, [storeState, storageScope, session])
 
@@ -354,7 +409,9 @@ export function useAutoSave(): UseAutoSaveReturn {
     try {
       const currentScope = activeScopeRef.current
       const draftKey = getScopedDraftKey(currentScope)
-      if (!draftKey || !isWritableScope(currentScope)) return
+      if (!draftKey || !isHydratedScopeReady(currentScope) || isScopeTransitionInProgress()) {
+        return
+      }
       window.localStorage.removeItem(draftKey)
       setDraftFoundScope(null)
     } catch (error) {

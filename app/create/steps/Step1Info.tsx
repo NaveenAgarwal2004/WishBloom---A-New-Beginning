@@ -92,7 +92,7 @@ export default function Step1Info() {
     // ✅ Set createdBy with session user ID if logged in
     const sessionUser = session?.user as SessionUser | undefined
     store.setCreatedBy({
-      id: sessionUser?.id || undefined,
+      id: store.createdBy.id || sessionUser?.id || undefined,
       name: data.createdByName || sessionUser?.name || '',
       email: data.createdByEmail || sessionUser?.email || '',
     })

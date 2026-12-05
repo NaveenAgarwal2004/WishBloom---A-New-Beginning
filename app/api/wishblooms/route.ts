@@ -12,6 +12,7 @@ import {
   buildServerPublicationData,
   buildVerifiedOwnerFilter,
   resolveSessionOwnershipState,
+  verifyExpectedAccountContext,
 } from '@/lib/ownership'
 import { logger } from '@/lib/logger'
 
@@ -38,6 +39,11 @@ export async function POST(request: Request) {
       },
       { status: 401, varyAuth: true }
     )
+  }
+
+  const contextCheck = verifyExpectedAccountContext(request, authState)
+  if (!contextCheck.ok) {
+    return contextCheck.response
   }
 
   const owner = authState.status === 'authenticated' ? authState.owner : null
@@ -181,6 +187,11 @@ export async function GET(request: Request) {
       { success: false, error: 'Authentication required' },
       { status: 401, varyAuth: true }
     )
+  }
+
+  const contextCheck = verifyExpectedAccountContext(request, authState)
+  if (!contextCheck.ok) {
+    return contextCheck.response
   }
 
   return withRateLimit(

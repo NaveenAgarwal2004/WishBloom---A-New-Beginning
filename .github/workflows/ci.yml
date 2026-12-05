@@ -2,9 +2,10 @@ name: CI/CD Pipeline
 
 on:
   push:
-    branches: [main, develop]
+    branches: [main, develop, fix/wb-001-security]
   pull_request:
     branches: [main, develop]
+  workflow_dispatch:
 
 jobs:
   # ---------------- Lint & Type Check ----------------
@@ -132,6 +133,15 @@ jobs:
           ALLOWED_ORIGINS: http://localhost:3000
           NODE_ENV: production
 
+      - name: Verify clean-checkout PWA service worker generation
+        run: |
+          test -f public/sw.js
+          ls public/workbox-*.js | head -n 1
+          ls public/worker-*.js | head -n 1
+          grep -q "NetworkOnly" public/sw.js
+          grep -q "worker-" public/sw.js
+          grep -q "CLEAR_SENSITIVE_CACHES" public/worker-*.js
+
       - name: Check bundle size
         run: |
           if [ -f ".next/analyze/client.html" ]; then
@@ -177,6 +187,7 @@ jobs:
       - name: Run Playwright E2E tests
         run: npm run test:e2e -- --project=chromium
         env:
+          WISHBLOOM_E2E_ISOLATED: 'true'
           MONGODB_URI: mongodb://127.0.0.1:27017/wishbloom_ci_e2e
           DB_NAME: wishbloom_ci_e2e
           CLOUDINARY_CLOUD_NAME: ci-e2e-cloud
@@ -243,6 +254,7 @@ jobs:
       - name: Run Playwright Accessibility tests
         run: npm run test:a11y -- --project=chromium
         env:
+          WISHBLOOM_E2E_ISOLATED: 'true'
           MONGODB_URI: mongodb://127.0.0.1:27017/wishbloom_ci_a11y
           DB_NAME: wishbloom_ci_a11y
           CLOUDINARY_CLOUD_NAME: ci-a11y-cloud
@@ -300,6 +312,7 @@ jobs:
           npm install -g @lhci/cli@0.13.x
           lhci autorun
         env:
+          WISHBLOOM_E2E_ISOLATED: 'true'
           MONGODB_URI: mongodb://127.0.0.1:27017/wishbloom_ci_lhci
           DB_NAME: wishbloom_ci_lhci
           CLOUDINARY_CLOUD_NAME: ci-lhci-cloud

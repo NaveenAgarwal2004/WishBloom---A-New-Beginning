@@ -787,7 +787,7 @@ describe('WB-001-R1 Remediation Verification Suite', () => {
       })
 
       // Google user lists drafts -> sees ONLY their own verified draft (not legacy draft)
-      const googleList = await (await listDrafts()).json()
+      const googleList = await (await listDrafts(makeRequest('/api/drafts'))).json()
       expect(googleList.drafts).toHaveLength(1)
       expect(googleList.drafts[0].id).toBe(googleDraftId)
 
@@ -799,7 +799,7 @@ describe('WB-001-R1 Remediation Verification Suite', () => {
         provider: 'credentials',
       })
 
-      const credList = await (await listDrafts()).json()
+      const credList = await (await listDrafts(makeRequest('/api/drafts'))).json()
       expect(credList.drafts).toHaveLength(0)
 
       expect(

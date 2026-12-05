@@ -4,6 +4,8 @@ import type { Session } from 'next-auth'
 import type { IOwnership, IWishBloom } from '@/models/WishBloom'
 import type { CreateWishBloomInput, Contributor, Memory, Message } from '@/schemas/wishbloom.schema'
 import { DEFAULT_VALUES } from '@/config/constants'
+import { ACCOUNT_SCOPE_HEADER, hashAccountScope } from './local-draft-storage'
+import { jsonNoStore } from './http-security'
 
 export type AuthProvider = 'google' | 'credentials'
 
@@ -120,6 +122,74 @@ export function resolveAuthenticatedOwner(
 ): VerifiedOwner | null {
   const resolved = resolveSessionOwnershipState(session)
   return resolved.status === 'authenticated' ? resolved.owner : null
+}
+
+const VALID_EXPECTED_SCOPE_REGEX = /^(anonymous|acct_[a-f0-9]{32})$/
+
+/**
+ * Validate an optional client-declared expected account scope precondition against
+ * the server-verified session ownership state. Never grants authorization on its own;
+ * only rejects stale-tab or account-transition mismatches with 409 Conflict.
+ */
+export function verifyExpectedAccountContext(
+  request: Request | undefined,
+  authState: SessionOwnershipState
+): { ok: true } | { ok: false; response: Response } {
+  if (!request) return { ok: true }
+
+  const rawExpected = request.headers.get(ACCOUNT_SCOPE_HEADER)
+  if (!rawExpected) return { ok: true }
+
+  const expectedScope = rawExpected.trim()
+  if (!VALID_EXPECTED_SCOPE_REGEX.test(expectedScope)) {
+    return {
+      ok: false,
+      response: jsonNoStore(
+        {
+          success: false,
+          code: 'ACCOUNT_CONTEXT_MISMATCH',
+          error: 'Invalid client account context. Please reload and try again.',
+        },
+        { status: 409, varyAuth: true }
+      ),
+    }
+  }
+
+  if (authState.status === 'ambiguous') {
+    return {
+      ok: false,
+      response: jsonNoStore(
+        {
+          success: false,
+          code: 'SESSION_RENEWAL_REQUIRED',
+          error: 'Session verification required',
+        },
+        { status: 401, varyAuth: true }
+      ),
+    }
+  }
+
+  const serverScope =
+    authState.status === 'authenticated'
+      ? hashAccountScope(authState.owner.provider, authState.owner.accountId)
+      : 'anonymous'
+
+  if (expectedScope !== serverScope) {
+    return {
+      ok: false,
+      response: jsonNoStore(
+        {
+          success: false,
+          code: 'ACCOUNT_CONTEXT_MISMATCH',
+          error:
+            'Your active account session changed. Please reload before continuing so drafts and publications never cross accounts.',
+        },
+        { status: 409, varyAuth: true }
+      ),
+    }
+  }
+
+  return { ok: true }
 }
 
 /**

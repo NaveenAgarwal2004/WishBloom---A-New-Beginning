@@ -62,7 +62,9 @@ export default defineConfig({
   webServer: {
     command: 'npm run dev',
     url: process.env.NEXT_PUBLIC_BASE_URL || 'http://localhost:3000',
-    reuseExistingServer: !process.env.CI,
+    // Always spawn a fresh isolated server; never reuse an existing local dev server
+    // that could be connected to developer .env.local or production resources.
+    reuseExistingServer: false,
     timeout: 120 * 1000,
   },
 })

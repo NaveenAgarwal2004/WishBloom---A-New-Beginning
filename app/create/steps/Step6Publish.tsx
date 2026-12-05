@@ -1,17 +1,43 @@
 'use client'
 
-import { useState, useEffect } from 'react'
+import { useState, useEffect, useRef } from 'react'
 import { useRouter } from 'next/navigation'
 import { useSession } from 'next-auth/react'
 import { motion } from 'framer-motion'
 import { Loader2, Sparkles } from 'lucide-react'
 import useWishBloomStore from '@/store/useWishBloomStore'
 import FloralLoader from '@/components/FloralLoader'
+import {
+  ACCOUNT_SCOPE_HEADER,
+  isHydratedScopeReady,
+  isScopeTransitionInProgress,
+  registerActiveRequestAbort,
+  resolveSessionStorageScope,
+  type SessionScopeInput,
+} from '@/lib/local-draft-storage'
 
 export default function Step6Publish() {
   const router = useRouter()
   const store = useWishBloomStore()
-  const { data: session } = useSession()
+  const { data: session, status } = useSession()
+  const sessionData = session as SessionScopeInput | null | undefined
+  const effectiveStatus = status ?? (sessionData?.user ? 'authenticated' : 'unauthenticated')
+  const storageScope = resolveSessionStorageScope(sessionData, effectiveStatus)
+  const publishAbortRef = useRef<AbortController | null>(null)
+  const activeScopeRef = useRef(storageScope)
+
+  useEffect(() => {
+    activeScopeRef.current = storageScope
+  }, [storageScope])
+
+  useEffect(() => {
+    return () => {
+      if (publishAbortRef.current) {
+        publishAbortRef.current.abort()
+        publishAbortRef.current = null
+      }
+    }
+  }, [])
 
   const [publishing, setPublishing] = useState(false)
   const [publishError, setPublishError] = useState<{ message: string; details?: { field: string; message: string }[] } | null>(null)
@@ -25,13 +51,38 @@ export default function Step6Publish() {
   const [emailSent, setEmailSent] = useState(false)
 
   const handlePublish = async () => {
+    if (
+      storageScope === 'loading' ||
+      storageScope === 'ambiguous' ||
+      !isHydratedScopeReady(storageScope) ||
+      isScopeTransitionInProgress()
+    ) {
+      setPublishError({
+        message:
+          'Your account session changed or still needs verification. Please reload or sign in again before publishing.',
+      })
+      return
+    }
+
+    if (publishAbortRef.current) {
+      publishAbortRef.current.abort()
+    }
+    const controller = new AbortController()
+    publishAbortRef.current = controller
+    const unregister = registerActiveRequestAbort(controller)
+    const scheduledScope = storageScope
+
     setPublishing(true)
     setPublishError(null)
 
     try {
       const response = await fetch('/api/wishblooms', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        signal: controller.signal,
+        headers: {
+          'Content-Type': 'application/json',
+          [ACCOUNT_SCOPE_HEADER]: scheduledScope,
+        },
         body: JSON.stringify({
           recipientName: store.recipientName,
           age: store.age ?? undefined, // null → undefined: Zod .optional() accepts undefined, not null
@@ -43,6 +94,10 @@ export default function Step6Publish() {
           celebrationWishPhrases: store.celebrationWishPhrases,
         }),
       })
+
+      if (controller.signal.aborted || activeScopeRef.current !== scheduledScope) {
+        return
+      }
 
       let data: (Record<string, unknown> & { success?: boolean; wishbloom?: { uniqueUrl?: string }; error?: string; message?: string; details?: unknown }) | null = null
       try {
@@ -56,6 +111,7 @@ export default function Step6Publish() {
         // Clear the session flag now that publish is done.
         // If the user navigates back to /create later, Step6 will show the
         // "go back to preview" screen instead of silently republishing.
+        store.markCloudSynced()
         store.setSessionPublishInitiated(false)
         setPublishedUrl(fullUrl)
       } else {
@@ -71,9 +127,21 @@ export default function Step6Publish() {
         setPublishError({ message: errorMsg, details })
       }
     } catch (error) {
+      if (
+        error &&
+        typeof error === 'object' &&
+        'name' in error &&
+        (error as { name?: string }).name === 'AbortError'
+      ) {
+        return
+      }
       setPublishError({ message: error instanceof Error ? error.message : 'Failed to publish. Please try again.' })
       console.error('Publish error:', error)
     } finally {
+      unregister()
+      if (publishAbortRef.current === controller) {
+        publishAbortRef.current = null
+      }
       setPublishing(false)
     }
   }

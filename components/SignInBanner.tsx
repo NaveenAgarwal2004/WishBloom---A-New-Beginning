@@ -5,6 +5,7 @@ import { X, Info } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import { useSession } from 'next-auth/react'
 import { useRouter } from 'next/navigation'
+import { requestIntentionalAnonymousSignIn } from '@/components/DraftTransitionModals'
 
 /**
  * Banner encouraging anonymous users to sign in to save their WishBlooms
@@ -17,6 +18,14 @@ export default function SignInBanner() {
   // Don't show if user is logged in or banner is dismissed
   if (session?.user || dismissed) {
     return null
+  }
+
+  const navigateWithTransferCheck = (targetUrl: string) => {
+    const go = () => router.push(targetUrl)
+    if (requestIntentionalAnonymousSignIn(go)) {
+      return
+    }
+    go()
   }
 
   return (
@@ -46,7 +55,7 @@ export default function SignInBanner() {
           <div className="flex flex-wrap gap-3">
             <Button
               size="sm"
-              onClick={() => router.push('/api/auth/signin?callbackUrl=/create')}
+              onClick={() => navigateWithTransferCheck('/api/auth/signin?callbackUrl=/create')}
               className="bg-fadedGold hover:bg-fadedGold/90 text-white font-heading font-semibold"
             >
               Sign In
@@ -54,7 +63,7 @@ export default function SignInBanner() {
             <Button
               size="sm"
               variant="outline"
-              onClick={() => router.push('/auth/signup')}
+              onClick={() => navigateWithTransferCheck('/auth/signup')}
               className="font-heading font-semibold border-fadedGold text-fadedGold hover:bg-fadedGold/10"
             >
               Create Account

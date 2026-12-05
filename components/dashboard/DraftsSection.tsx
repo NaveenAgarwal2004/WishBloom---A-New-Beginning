@@ -1,20 +1,32 @@
 'use client'
 
-import { useState, useEffect } from 'react'
+import { useState, useEffect, useRef, useCallback } from 'react'
 import { motion } from 'framer-motion'
 import { Edit3, Trash2, Clock, FileText } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card'
 import { useToast } from '@/hooks/use-toast'
 import { useRouter } from 'next/navigation'
+import { useSession } from 'next-auth/react'
 import useWishBloomStore from '@/store/useWishBloomStore'
 import type { IMemory, IMessage } from '@/models/WishBloom'
+import {
+  ACCOUNT_SCOPE_HEADER,
+  type SessionScopeInput,
+  getActiveStorageScope,
+  isHydratedScopeReady,
+  isScopeTransitionInProgress,
+  registerActiveRequestAbort,
+  resolveSessionStorageScope,
+  syncClientDraftScope,
+} from '@/lib/local-draft-storage'
 
 interface DraftPayload {
   recipientName?: string
   age?: number | null
   creativeAgeDescription?: string
   introMessage?: string
+  presentationSalt?: string
   createdBy?: {
     id?: string
     name: string
@@ -44,30 +56,92 @@ export default function DraftsSection() {
   const { toast } = useToast()
   const router = useRouter()
   const store = useWishBloomStore()
+  const { data: session, status } = useSession()
+  const sessionData = session as SessionScopeInput | null | undefined
+  const effectiveStatus = status ?? (sessionData?.user ? 'authenticated' : 'unauthenticated')
+  const storageScope = resolveSessionStorageScope(sessionData, effectiveStatus)
+  const activeScopeRef = useRef(storageScope)
 
   useEffect(() => {
-    fetchDrafts()
-  }, [])
+    activeScopeRef.current = storageScope
+  }, [storageScope])
 
-  const fetchDrafts = async () => {
+  const fetchDrafts = useCallback(async (signal?: AbortSignal) => {
+    if (!storageScope.startsWith('acct_')) {
+      setLoading(false)
+      return
+    }
+
     try {
-      const response = await fetch('/api/drafts')
+      await syncClientDraftScope({
+        nextScope: storageScope,
+        resetInMemoryStore: () => useWishBloomStore.getState().resetStore(),
+        rehydrateStore: () => useWishBloomStore.persist.rehydrate(),
+      })
+
+      if (signal?.aborted || activeScopeRef.current !== storageScope) return
+
+      const response = await fetch('/api/drafts', {
+        signal,
+        headers: {
+          [ACCOUNT_SCOPE_HEADER]: storageScope,
+        },
+      })
       const data = await response.json()
+
+      if (signal?.aborted || activeScopeRef.current !== storageScope) return
 
       if (data.success) {
         setDrafts(data.drafts)
       }
     } catch (error) {
+      if (
+        error &&
+        typeof error === 'object' &&
+        'name' in error &&
+        (error as { name?: string }).name === 'AbortError'
+      ) {
+        return
+      }
       console.error('Error fetching drafts:', error)
     } finally {
-      setLoading(false)
+      if (!signal?.aborted) {
+        setLoading(false)
+      }
     }
-  }
+  }, [storageScope])
+
+  useEffect(() => {
+    if (storageScope === 'loading') return
+    const controller = new AbortController()
+    const unregister = registerActiveRequestAbort(controller)
+    void fetchDrafts(controller.signal)
+    return () => {
+      controller.abort()
+      unregister()
+    }
+  }, [storageScope, fetchDrafts])
 
   const handleResumeDraft = async (draft: Draft) => {
     try {
+      if (
+        !storageScope.startsWith('acct_') ||
+        !isHydratedScopeReady(storageScope) ||
+        isScopeTransitionInProgress() ||
+        getActiveStorageScope() !== storageScope
+      ) {
+        toast({
+          title: 'Session Updated',
+          description: 'Please wait for your active account session to finish syncing before resuming.',
+        })
+        return
+      }
+
       store.resetStore()
-      
+
+      if (draft.payload.presentationSalt) {
+        store.setPresentationSalt(draft.payload.presentationSalt)
+      }
       if (draft.payload.recipientName) {
         store.setRecipientName(draft.payload.recipientName)
       }
@@ -81,7 +155,11 @@ export default function DraftsSection() {
         store.setIntroMessage(draft.payload.introMessage)
       }
       if (draft.payload.createdBy) {
-        store.setCreatedBy(draft.payload.createdBy)
+        store.setCreatedBy({
+          id: draft.payload.createdBy.id || undefined,
+          name: draft.payload.createdBy.name || '',
+          contributionCount: draft.payload.createdBy.contributionCount || 1,
+        })
       }
       if (draft.payload.memories && Array.isArray(draft.payload.memories)) {
         draft.payload.memories.forEach((memory: IMemory) => store.addMemory(memory))
@@ -95,6 +173,14 @@ export default function DraftsSection() {
       
       if (draft.step) {
         store.setCurrentStep(draft.step)
+      }
+
+      store.markCloudSynced()
+      store.bumpDraftGeneration()
+
+      if (activeScopeRef.current !== storageScope || !isHydratedScopeReady(storageScope)) {
+        store.resetStore()
+        return
       }
 
       toast({
@@ -117,10 +203,21 @@ export default function DraftsSection() {
       return
     }
 
+    if (!storageScope.startsWith('acct_') || !isHydratedScopeReady(storageScope)) {
+      return
+    }
+
+    const controller = new AbortController()
+    const unregister = registerActiveRequestAbort(controller)
+
     try {
       setDeleting(draftId)
       const response = await fetch(`/api/drafts/${draftId}`, {
         method: 'DELETE',
+        signal: controller.signal,
+        headers: {
+          [ACCOUNT_SCOPE_HEADER]: storageScope,
+        },
       })
 
       const data = await response.json()
@@ -135,12 +232,21 @@ export default function DraftsSection() {
         throw new Error(data.error)
       }
     } catch (error) {
+      if (
+        error &&
+        typeof error === 'object' &&
+        'name' in error &&
+        (error as { name?: string }).name === 'AbortError'
+      ) {
+        return
+      }
       console.error('Error deleting draft:', error)
       toast({
         title: 'Error',
         description: 'Could not delete draft. Please try again.',
       })
     } finally {
+      unregister()
       setDeleting(null)
     }
   }

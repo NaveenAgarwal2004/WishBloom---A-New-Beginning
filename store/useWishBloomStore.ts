@@ -4,6 +4,7 @@ import { nanoid } from 'nanoid'
 import type { IContributor, IMemory, IMessage } from '@/models/WishBloom'
 import {
   LEGACY_STORAGE_KEY,
+  createDraftPresentationSalt,
   createScopedZustandStorage,
   sanitizeDraftForLocalStorage,
 } from '@/lib/local-draft-storage'
@@ -26,6 +27,9 @@ interface WishBloomStore {
   memories: IMemory[]
   messages: IMessage[]
   celebrationWishPhrases: string[]
+  presentationSalt: string
+  localChangesPendingSync: boolean
+  isDirtyForCloudSync: boolean
   
   // Validation state
   validationState: ValidationState
@@ -73,6 +77,8 @@ interface WishBloomStore {
   // Session-only counter bumped when store resets/restores so form inputs resync cleanly
   draftGeneration: number
   bumpDraftGeneration: () => void
+  setPresentationSalt: (salt: string) => void
+  markCloudSynced: () => void
 
   // Reset
   resetStore: () => void
@@ -106,6 +112,9 @@ const useWishBloomStore = create<WishBloomStore>()(
       memories: [],
       messages: [],
       celebrationWishPhrases: [...defaultPhrases],
+      presentationSalt: createDraftPresentationSalt(),
+      localChangesPendingSync: false,
+      isDirtyForCloudSync: false,
       
       validationState: {
         step1Valid: false,
@@ -176,72 +185,117 @@ const useWishBloomStore = create<WishBloomStore>()(
       previousStep: () => set((state) => ({ currentStep: Math.max(state.currentStep - 1, 1) })),
       
       // Form actions
-      setRecipientName: (name) => set({ recipientName: name }),
-      setAge: (age) => set({ age }),
-      setCreativeAgeDescription: (desc) => set({ creativeAgeDescription: desc }),
-      setIntroMessage: (msg) => set({ introMessage: msg }),
-      setCreatedBy: (creator) => set({ 
-        createdBy: { 
-          ...creator, 
-          id: creator.id || nanoid(8),
-          name: creator.name || '',
-          contributionCount: creator.contributionCount || 1
-        } as IContributor
-      }),
-      
+      setRecipientName: (name) =>
+        set({ recipientName: name, localChangesPendingSync: true, isDirtyForCloudSync: true }),
+      setAge: (age) =>
+        set({ age, localChangesPendingSync: true, isDirtyForCloudSync: true }),
+      setCreativeAgeDescription: (desc) =>
+        set({
+          creativeAgeDescription: desc,
+          localChangesPendingSync: true,
+          isDirtyForCloudSync: true,
+        }),
+      setIntroMessage: (msg) =>
+        set({ introMessage: msg, localChangesPendingSync: true, isDirtyForCloudSync: true }),
+      setCreatedBy: (creator) =>
+        set((state) => ({
+          createdBy: {
+            ...creator,
+            id: creator.id || state.createdBy.id || nanoid(8),
+            name: creator.name || '',
+            contributionCount: creator.contributionCount || 1,
+          } as IContributor,
+          localChangesPendingSync: true,
+          isDirtyForCloudSync: true,
+        })),
+
       // Memory actions
       addMemory: (memory) => {
         set((state) => ({
-          memories: [...state.memories, { ...memory, id: memory.id || nanoid(8) }]
+          memories: [...state.memories, { ...memory, id: memory.id || nanoid(8) }],
+          localChangesPendingSync: true,
+          isDirtyForCloudSync: true,
         }))
         setTimeout(() => get().validateStep2(), 0)
       },
-      
-      updateMemory: (id, updates) => set((state) => ({
-        memories: state.memories.map(mem => mem.id === id ? { ...mem, ...updates } : mem)
-      })),
-      
+
+      updateMemory: (id, updates) =>
+        set((state) => ({
+          memories: state.memories.map((mem) => (mem.id === id ? { ...mem, ...updates } : mem)),
+          localChangesPendingSync: true,
+          isDirtyForCloudSync: true,
+        })),
+
       deleteMemory: (id) => {
         set((state) => ({
-          memories: state.memories.filter(mem => mem.id !== id)
+          memories: state.memories.filter((mem) => mem.id !== id),
+          localChangesPendingSync: true,
+          isDirtyForCloudSync: true,
         }))
         setTimeout(() => get().validateStep2(), 0)
       },
-      
+
       // Message actions
       addMessage: (message) => {
         set((state) => ({
-          messages: [...state.messages, { ...message, id: message.id || nanoid(8) }]
+          messages: [...state.messages, { ...message, id: message.id || nanoid(8) }],
+          localChangesPendingSync: true,
+          isDirtyForCloudSync: true,
         }))
         setTimeout(() => get().validateStep3(), 0)
       },
-      
-      updateMessage: (id, updates) => set((state) => ({
-        messages: state.messages.map(msg => msg.id === id ? { ...msg, ...updates } : msg)
-      })),
-      
+
+      updateMessage: (id, updates) =>
+        set((state) => ({
+          messages: state.messages.map((msg) => (msg.id === id ? { ...msg, ...updates } : msg)),
+          localChangesPendingSync: true,
+          isDirtyForCloudSync: true,
+        })),
+
       deleteMessage: (id) => {
         set((state) => ({
-          messages: state.messages.filter(msg => msg.id !== id)
+          messages: state.messages.filter((msg) => msg.id !== id),
+          localChangesPendingSync: true,
+          isDirtyForCloudSync: true,
         }))
         setTimeout(() => get().validateStep3(), 0)
       },
-      
+
       // Celebration phrases actions
-      setCelebrationWishPhrases: (phrases) => set({ celebrationWishPhrases: phrases }),
-      addWishPhrase: (phrase) => set((state) => ({
-        celebrationWishPhrases: [...state.celebrationWishPhrases, phrase]
-      })),
-      removeWishPhrase: (index) => set((state) => ({
-        celebrationWishPhrases: state.celebrationWishPhrases.filter((_, i) => i !== index)
-      })),
-      updateWishPhrase: (index, phrase) => set((state) => ({
-        celebrationWishPhrases: state.celebrationWishPhrases.map((p, i) => i === index ? phrase : p)
-      })),
-      
+      setCelebrationWishPhrases: (phrases) =>
+        set({
+          celebrationWishPhrases: phrases,
+          localChangesPendingSync: true,
+          isDirtyForCloudSync: true,
+        }),
+      addWishPhrase: (phrase) =>
+        set((state) => ({
+          celebrationWishPhrases: [...state.celebrationWishPhrases, phrase],
+          localChangesPendingSync: true,
+          isDirtyForCloudSync: true,
+        })),
+      removeWishPhrase: (index) =>
+        set((state) => ({
+          celebrationWishPhrases: state.celebrationWishPhrases.filter((_, i) => i !== index),
+          localChangesPendingSync: true,
+          isDirtyForCloudSync: true,
+        })),
+      updateWishPhrase: (index, phrase) =>
+        set((state) => ({
+          celebrationWishPhrases: state.celebrationWishPhrases.map((p, i) =>
+            i === index ? phrase : p
+          ),
+          localChangesPendingSync: true,
+          isDirtyForCloudSync: true,
+        })),
+
       setSessionPublishInitiated: (value) => set({ sessionPublishInitiated: value }),
       bumpDraftGeneration: () =>
         set((state) => ({ draftGeneration: state.draftGeneration + 1 })),
+      setPresentationSalt: (salt) =>
+        set({ presentationSalt: salt || createDraftPresentationSalt() }),
+      markCloudSynced: () =>
+        set({ localChangesPendingSync: false, isDirtyForCloudSync: false }),
 
       // Reset — clears everything including the session flag
       resetStore: () =>
@@ -255,6 +309,9 @@ const useWishBloomStore = create<WishBloomStore>()(
           memories: [],
           messages: [],
           celebrationWishPhrases: [...defaultPhrases],
+          presentationSalt: createDraftPresentationSalt(),
+          localChangesPendingSync: false,
+          isDirtyForCloudSync: false,
           validationState: {
             step1Valid: false,
             step2Valid: false,
@@ -270,10 +327,11 @@ const useWishBloomStore = create<WishBloomStore>()(
       storage: createJSONStorage(() => createScopedZustandStorage()),
       // Defer hydration until DraftScopeSynchronizer/useAutoSave resolves the active verified scope.
       skipHydration: true,
-      // Explicitly list what IS persisted — sessionPublishInitiated and draftGeneration are excluded,
-      // and PII (email / raw user IDs) is stripped before persisting to browser storage.
+      // Explicitly list what IS persisted — sessionPublishInitiated, draftGeneration, and isDirtyForCloudSync
+      // are excluded, and PII (email / raw user IDs) is converted into stable opaque presentation IDs.
       partialize: (state) => {
         const sanitized = sanitizeDraftForLocalStorage({
+          presentationSalt: state.presentationSalt,
           createdBy: state.createdBy,
           memories: state.memories,
           messages: state.messages,
@@ -284,6 +342,8 @@ const useWishBloomStore = create<WishBloomStore>()(
           age: state.age,
           creativeAgeDescription: state.creativeAgeDescription,
           introMessage: state.introMessage,
+          presentationSalt: sanitized.presentationSalt,
+          localChangesPendingSync: state.localChangesPendingSync,
           createdBy: sanitized.createdBy,
           memories: sanitized.memories,
           messages: sanitized.messages,

@@ -9,6 +9,10 @@ import { LayoutDashboard, Plus, LogIn, LogOut, User, Home } from 'lucide-react'
 import { clearSensitiveBrowserCaches } from '@/lib/cache-cleanup'
 import { resetClientDraftsForSignOut } from '@/lib/local-draft-storage'
 import useWishBloomStore from '@/store/useWishBloomStore'
+import DraftTransitionModals, {
+  requestIntentionalAnonymousSignIn,
+  requestProtectedSignOut,
+} from '@/components/DraftTransitionModals'
 
 /**
  * Navigation Header Component
@@ -20,10 +24,31 @@ export default function Navigation() {
   const isLoading = status === 'loading'
   const pathname = usePathname()
 
-  const handleSignOut = async () => {
+  const performCleanSignOut = async () => {
     resetClientDraftsForSignOut(() => useWishBloomStore.getState().resetStore())
     await clearSensitiveBrowserCaches()
     await signOut({ callbackUrl: '/' })
+  }
+
+  const handleSignOut = async () => {
+    const handledByDialog = requestProtectedSignOut(performCleanSignOut)
+    if (handledByDialog) {
+      return
+    }
+    await performCleanSignOut()
+  }
+
+  const handleSignIn = () => {
+    const startSignIn = () => {
+      void signIn(undefined, {
+        callbackUrl: pathname === '/create' ? '/create' : '/dashboard',
+      })
+    }
+
+    if (requestIntentionalAnonymousSignIn(startSignIn)) {
+      return
+    }
+    startSignIn()
   }
 
   return (
@@ -112,7 +137,7 @@ export default function Navigation() {
                       <Button
                         variant="outline"
                         size="sm"
-                        onClick={() => signIn()}
+                        onClick={handleSignIn}
                         className="gap-2 font-heading"
                         data-testid="nav-signin-btn"
                       >
@@ -200,7 +225,7 @@ export default function Navigation() {
                 </Link>
               ) : (
                 <button
-                  onClick={() => signIn()}
+                  onClick={handleSignIn}
                   className="flex flex-col items-center justify-center gap-1 py-3 px-4 rounded-xl text-warmCream-600 hover:bg-warmCream-200/50 transition-all"
                   data-testid="bottom-nav-signin"
                 >
@@ -212,6 +237,7 @@ export default function Navigation() {
           )}
         </div>
       </nav>
+      <DraftTransitionModals />
     </>
   )
 }

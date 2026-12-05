@@ -6,11 +6,12 @@ import {
   buildVerifiedDraftOwnerFilter,
   isValidObjectId,
   resolveSessionOwnershipState,
+  verifyExpectedAccountContext,
 } from '@/lib/ownership'
 import { jsonNoStore, verifySameOrigin } from '@/lib/http-security'
 
 export async function GET(
-  _request: Request,
+  request: Request,
   { params }: { params: { id: string } }
 ) {
   try {
@@ -26,6 +27,11 @@ export async function GET(
         },
         { status: 401, varyAuth: true }
       )
+    }
+
+    const contextCheck = verifyExpectedAccountContext(request, authState)
+    if (!contextCheck.ok) {
+      return contextCheck.response
     }
 
     const draftId = params.id
@@ -96,6 +102,11 @@ export async function DELETE(
         },
         { status: 401, varyAuth: true }
       )
+    }
+
+    const contextCheck = verifyExpectedAccountContext(request, authState)
+    if (!contextCheck.ok) {
+      return contextCheck.response
     }
 
     const draftId = params.id

@@ -623,6 +623,7 @@ test.describe('Draft Integrity & Dashboard Lifecycle Regressions', () => {
     expect(signupRes.status()).toBe(201)
 
     await page.goto('/auth/signin?callbackUrl=/dashboard', { waitUntil: 'domcontentloaded' })
+    await expect(page.locator('form[data-ready="true"]')).toBeVisible({ timeout: 20000 })
     await page.locator('input#email').fill(email)
     await page.locator('input#password').fill(password)
     await Promise.all([
@@ -682,6 +683,7 @@ test.describe('Draft Integrity & Dashboard Lifecycle Regressions', () => {
     await page.getByTestId('nav-signin-btn').click()
     await page.getByTestId('signin-transfer-draft-btn').click()
     await page.waitForURL((u) => u.pathname.startsWith('/auth/signin'), { timeout: 15000 })
+    await expect(page.locator('form[data-ready="true"]')).toBeVisible({ timeout: 20000 })
     await page.locator('input#email').fill(email)
     await page.locator('input#password').fill(password)
     await Promise.all([

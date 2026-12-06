@@ -40,6 +40,56 @@ function isMongoDuplicateKeyError(error: unknown): boolean {
   return cause?.code === 11000
 }
 
+function canonicalizeForComparison(value: unknown): unknown {
+  if (value instanceof Date) {
+    return value.toISOString()
+  }
+  if (Array.isArray(value)) {
+    return value.map((item) => canonicalizeForComparison(item))
+  }
+  if (value && typeof value === 'object') {
+    const record = value as Record<string, unknown>
+    const sorted: Record<string, unknown> = {}
+    for (const key of Object.keys(record).sort()) {
+      const entry = record[key]
+      if (entry !== undefined) {
+        sorted[key] = canonicalizeForComparison(entry)
+      }
+    }
+    return sorted
+  }
+  return value
+}
+
+function areDraftSnapshotsEquivalent(
+  existingDraft: {
+    step?: number
+    progress?: number
+    payload?: Record<string, unknown>
+  },
+  incoming: {
+    step?: number
+    progress?: number
+    payload: Record<string, unknown>
+  }
+): boolean {
+  const existingStep = typeof existingDraft.step === 'number' ? existingDraft.step : 1
+  const incomingStep = typeof incoming.step === 'number' ? incoming.step : 1
+  const existingProgress =
+    typeof existingDraft.progress === 'number' ? existingDraft.progress : 0
+  const incomingProgress =
+    typeof incoming.progress === 'number' ? incoming.progress : 0
+
+  if (existingStep !== incomingStep || existingProgress !== incomingProgress) {
+    return false
+  }
+
+  return (
+    JSON.stringify(canonicalizeForComparison(existingDraft.payload ?? {})) ===
+    JSON.stringify(canonicalizeForComparison(incoming.payload ?? {}))
+  )
+}
+
 function serializeDraftMeta(draft: {
   _id: unknown
   creationId?: string
@@ -70,6 +120,7 @@ async function applyVerifiedDraftUpdate(params: {
     payload?: Record<string, unknown>
     lastUpdated?: Date
   }
+  viaExplicitDraftId: boolean
   ownerKey: string
   ownerFilter: Record<string, unknown>
   verifiedOwnership: IDraftOwnership
@@ -80,11 +131,16 @@ async function applyVerifiedDraftUpdate(params: {
   payload: Record<string, unknown>
   expiresAt: Date
 }): Promise<
-  | { ok: true; draft: NonNullable<Awaited<ReturnType<typeof Draft.findOneAndUpdate>>> }
+  | {
+      ok: true
+      draft: NonNullable<Awaited<ReturnType<typeof Draft.findOneAndUpdate>>>
+      idempotentReplay?: boolean
+    }
   | { ok: false; response: Response }
 > {
   const {
     existingDraft,
+    viaExplicitDraftId,
     ownerKey,
     ownerFilter,
     verifiedOwnership,
@@ -110,12 +166,48 @@ async function applyVerifiedDraftUpdate(params: {
     }
   }
 
-  const currentRevision = typeof existingDraft.revision === 'number' ? existingDraft.revision : 1
-  if (
-    typeof expectedRevision === 'number' &&
-    expectedRevision > 0 &&
-    expectedRevision !== currentRevision
-  ) {
+  const hasNumericRevision =
+    typeof existingDraft.revision === 'number' && Number.isFinite(existingDraft.revision)
+  const currentRevision = hasNumericRevision ? (existingDraft.revision as number) : 1
+
+  // Protect existing documents against stale initial creation retries (expectedRevision === 0 / omitted creation replay):
+  // - Only return 200 idempotently when the existing draft is still at revision 1 AND snapshot matches identically.
+  // - Any edited draft (revision > 1) or divergent initial creation payload MUST fail closed with 409 DRAFT_CONFLICT.
+  if (!viaExplicitDraftId && (expectedRevision === undefined || expectedRevision === 0)) {
+    if (
+      hasNumericRevision &&
+      currentRevision === 1 &&
+      areDraftSnapshotsEquivalent(existingDraft, { step, progress, payload })
+    ) {
+      return {
+        ok: true,
+        idempotentReplay: true,
+        draft: existingDraft as unknown as NonNullable<
+          Awaited<ReturnType<typeof Draft.findOneAndUpdate>>
+        >,
+      }
+    }
+
+    return {
+      ok: false,
+      response: jsonNoStore(
+        {
+          success: false,
+          code: 'DRAFT_CONFLICT',
+          error: 'This draft already exists with newer or divergent content. Your local edits remain preserved.',
+          currentDraft: {
+            id: String(existingDraft._id),
+            creationId: existingDraft.creationId ?? null,
+            revision: currentRevision,
+            lastUpdated: existingDraft.lastUpdated,
+          },
+        },
+        { status: 409, varyAuth: true }
+      ),
+    }
+  }
+
+  if (typeof expectedRevision === 'number' && expectedRevision !== currentRevision) {
     return {
       ok: false,
       response: jsonNoStore(
@@ -140,7 +232,9 @@ async function applyVerifiedDraftUpdate(params: {
   const updateFilter: Record<string, unknown> = {
     _id: existingDraft._id,
     ...ownerFilter,
-    ...(typeof existingDraft.revision === 'number' ? { revision: currentRevision } : {}),
+    ...(hasNumericRevision
+      ? { revision: currentRevision }
+      : { $or: [{ revision: { $exists: false } }, { revision: null }] }),
   }
 
   const updated = await Draft.findOneAndUpdate(
@@ -305,6 +399,7 @@ export async function POST(request: Request) {
           payload?: Record<string, unknown>
           lastUpdated?: Date
         },
+        viaExplicitDraftId: true,
         ownerKey: owner.ownerKey,
         ownerFilter,
         verifiedOwnership,
@@ -358,6 +453,7 @@ export async function POST(request: Request) {
             payload?: Record<string, unknown>
             lastUpdated?: Date
           },
+          viaExplicitDraftId: false,
           ownerKey: owner.ownerKey,
           ownerFilter,
           verifiedOwnership,
@@ -376,6 +472,7 @@ export async function POST(request: Request) {
         return jsonNoStore(
           {
             success: true,
+            ...(updateResult.idempotentReplay ? { idempotentReplay: true } : {}),
             draft: serializeDraftMeta(
               updateResult.draft as unknown as {
                 _id: unknown
@@ -391,6 +488,17 @@ export async function POST(request: Request) {
           { status: 200, varyAuth: true }
         )
       }
+    }
+
+    if (typeof expectedRevision === 'number' && expectedRevision > 0) {
+      return jsonNoStore(
+        {
+          success: false,
+          code: 'DRAFT_CONFLICT',
+          error: 'Expected draft revision could not be matched. Your local edits remain preserved.',
+        },
+        { status: 409, varyAuth: true }
+      )
     }
 
     const effectiveCreationId = creationId || `cr_${nanoid(16)}`
@@ -424,6 +532,7 @@ export async function POST(request: Request) {
               payload?: Record<string, unknown>
               lastUpdated?: Date
             },
+            viaExplicitDraftId: false,
             ownerKey: owner.ownerKey,
             ownerFilter,
             verifiedOwnership,
@@ -442,6 +551,7 @@ export async function POST(request: Request) {
           return jsonNoStore(
             {
               success: true,
+              ...(raceUpdate.idempotentReplay ? { idempotentReplay: true } : {}),
               draft: serializeDraftMeta(
                 raceUpdate.draft as unknown as {
                   _id: unknown

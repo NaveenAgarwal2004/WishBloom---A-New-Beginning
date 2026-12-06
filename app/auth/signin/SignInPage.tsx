@@ -1,13 +1,15 @@
 'use client'
 
-import { signIn } from 'next-auth/react'
-import { useState } from 'react'
+import { signIn, useSession } from 'next-auth/react'
+import { useState, useSyncExternalStore } from 'react'
 import { useSearchParams } from 'next/navigation'
 import { motion } from 'framer-motion'
 import Link from 'next/link'
 import Image from 'next/image'
 import { Mail, Lock, Sparkles, ArrowRight } from 'lucide-react'
 import { APP_CONFIG } from '@/config/constants'
+
+const subscribeNoop = () => () => {}
 
 /**
  * 🌸 WishBloom Custom Sign-In Page
@@ -18,15 +20,26 @@ export default function SignInPage() {
   const searchParams = useSearchParams()
   const callbackUrl = searchParams.get('callbackUrl') || '/dashboard'
   const error = searchParams.get('error')
+  const sessionHook = useSession()
+  const sessionStatus = sessionHook?.status ?? 'unauthenticated'
 
+  const isHydrated = useSyncExternalStore(
+    subscribeNoop,
+    () => true,
+    () => false
+  )
   const [email, setEmail] = useState('')
   const [password, setPassword] = useState('')
   const [isLoading, setIsLoading] = useState(false)
   const [localError, setLocalError] = useState('')
 
+  // Prevent pre-hydration form submission and wait until initial SessionProvider CSRF bootstrap settles
+  const isFormReady = isHydrated && sessionStatus !== 'loading'
+
   // Handle credentials sign-in
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault()
+    if (!isFormReady) return
     setIsLoading(true)
     setLocalError('')
 
@@ -50,6 +63,7 @@ export default function SignInPage() {
 
   // Handle Google OAuth sign-in
   const handleGoogleSignIn = () => {
+    if (!isFormReady) return
     signIn('google', { callbackUrl })
   }
 
@@ -162,7 +176,12 @@ export default function SignInPage() {
             </div>
 
             {/* Email/Password Form */}
-            <form onSubmit={handleSubmit} className="space-y-5">
+            <form
+              onSubmit={handleSubmit}
+              data-testid="signin-form"
+              data-ready={isFormReady ? 'true' : 'false'}
+              className="space-y-5"
+            >
               {/* Email Field */}
               <div>
                 <label htmlFor="email" className="block text-body-sm font-heading font-semibold text-sepiaInk mb-2">
@@ -216,14 +235,13 @@ export default function SignInPage() {
                 whileHover={{ scale: 1.02 }}
                 whileTap={{ scale: 0.98 }}
                 type="submit"
-                disabled={isLoading}
-                className="w-full mt-6 p-4 bg-gradient-to-r from-fadedGold to-fadedGold/90
+                disabled={!isFormReady || isLoading}
+                className={`w-full mt-6 p-4 bg-gradient-to-r from-fadedGold to-fadedGold/90
                          hover:from-fadedGold/90 hover:to-fadedGold
                          text-white font-heading font-bold rounded-xl
                          shadow-lg hover:shadow-xl
-                         disabled:opacity-50 disabled:cursor-not-allowed
                          transition-all duration-300
-                         flex items-center justify-center gap-2"
+                         flex items-center justify-center gap-2 ${isLoading ? 'opacity-50 cursor-not-allowed' : ''}`}
               >
                 {isLoading ? (
                   <>

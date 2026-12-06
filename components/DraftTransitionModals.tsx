@@ -181,6 +181,13 @@ export default function DraftTransitionModals() {
             : scheduledRevision + 1,
         syncedEditSeq: scheduledEditSeq,
       })
+
+      if (useWishBloomStore.getState().isDirtyForCloudSync) {
+        setSaveError('Newer edits were made while saving. Please review and try signing out again.')
+        setSavingBeforeLogout(false)
+        return
+      }
+
       const pending = signOutReq
       setSignOutReq(null)
       await pending.onConfirmLogout()

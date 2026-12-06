@@ -57,6 +57,8 @@ function rerenderCurrent<T>(fn?: () => T): T | undefined {
 type DocRecord = Record<string, unknown>
 const draftDocs: DocRecord[] = []
 let simulateDuplicateKeyRaceOnce = false
+let simulatedDuplicateRacePayload: Record<string, unknown> | null = null
+let simulateServerSnapshot = false
 let serverSession: Session | null = null
 let clientSessionState: {
   data: Session | null
@@ -80,8 +82,23 @@ function getByPath(obj: unknown, dotPath: string): unknown {
 
 function matchesFilter(doc: DocRecord, filter: Record<string, unknown>): boolean {
   return Object.entries(filter).every(([k, v]) => {
+    if (k === '$or' && Array.isArray(v)) {
+      return v.some((subFilter) =>
+        matchesFilter(doc, subFilter as Record<string, unknown>)
+      )
+    }
     const actual = k === '_id' ? String(doc._id) : getByPath(doc, k)
+    if (v && typeof v === 'object' && !Array.isArray(v) && !(v instanceof mongoose.Types.ObjectId)) {
+      const ops = v as Record<string, unknown>
+      if ('$exists' in ops) {
+        const exists = actual !== undefined
+        return ops.$exists ? exists : !exists
+      }
+    }
     const expected = k === '_id' ? String(v) : v
+    if (expected === null) {
+      return actual === null || actual === undefined
+    }
     return actual === expected
   })
 }
@@ -127,6 +144,11 @@ jest.mock('react', () => {
         pendingEffects.push({ index: idx, create })
       }
     },
+    useSyncExternalStore: <T>(
+      _subscribe: () => () => void,
+      getSnapshot: () => T,
+      getServerSnapshot?: () => T
+    ) => (simulateServerSnapshot && getServerSnapshot ? getServerSnapshot() : getSnapshot()),
   }
 })
 
@@ -141,7 +163,28 @@ jest.mock('framer-motion', () => ({
       delete clean.exit
       return React.createElement('div', clean, children)
     },
+    button: ({ children, ...props }: { children?: React.ReactNode; [key: string]: unknown }) => {
+      const clean = { ...props }
+      delete clean.whileHover
+      delete clean.whileTap
+      delete clean.initial
+      delete clean.animate
+      delete clean.transition
+      return React.createElement('button', clean, children)
+    },
   },
+}))
+
+jest.mock('next/link', () => ({
+  __esModule: true,
+  default: ({ href, children, ...props }: { href: string; children?: React.ReactNode; [key: string]: unknown }) =>
+    React.createElement('a', { href, ...props }, children),
+}))
+
+jest.mock('next/image', () => ({
+  __esModule: true,
+  default: ({ alt, src, ...props }: { alt?: string; src?: string; [key: string]: unknown }) =>
+    React.createElement('img', { alt, src, ...props }),
 }))
 
 jest.mock('@/components/ui/dialog', () => ({
@@ -181,6 +224,7 @@ jest.mock('next/navigation', () => ({
   __esModule: true,
   useRouter: () => ({ push: mockPush, refresh: jest.fn() }),
   usePathname: () => '/dashboard',
+  useSearchParams: () => new URLSearchParams('callbackUrl=/dashboard'),
 }))
 
 jest.mock('@/hooks/use-toast', () => ({
@@ -269,8 +313,11 @@ jest.mock('@/models/Draft', () => {
       create: jest.fn(async (doc: DocRecord) => {
         if (simulateDuplicateKeyRaceOnce) {
           simulateDuplicateKeyRaceOnce = false
+          const winningPayload = simulatedDuplicateRacePayload ?? (doc.payload as Record<string, unknown>)
+          simulatedDuplicateRacePayload = null
           draftDocs.push({
             ...doc,
+            payload: winningPayload,
             _id: new mongoose.Types.ObjectId(),
             revision: 1,
             lastUpdated: new Date(),
@@ -391,6 +438,7 @@ import {
   syncClientDraftScope,
 } from '@/lib/local-draft-storage'
 import { POST as saveDraftApi, GET as listDraftsApi } from '@/app/api/drafts/route'
+import SignInPage from '@/app/auth/signin/SignInPage'
 
 describe('WB-001 Draft Integrity, Idempotency & Dashboard Lifecycle Regressions', () => {
   let localMem: Storage
@@ -401,6 +449,8 @@ describe('WB-001 Draft Integrity, Idempotency & Dashboard Lifecycle Regressions'
     resetReactHarness()
     draftDocs.length = 0
     simulateDuplicateKeyRaceOnce = false
+    simulatedDuplicateRacePayload = null
+    simulateServerSnapshot = false
     serverSession = null
     clientSessionState = { data: null, status: 'unauthenticated' }
     mockToast.mockClear()
@@ -553,7 +603,7 @@ describe('WB-001 Draft Integrity, Idempotency & Dashboard Lifecycle Regressions'
       expect(firstBody.draft.id).not.toBe(existingId.toHexString())
       expect(draftDocs).toHaveLength(2)
 
-      // Retry after simulated lost response (draftId still null, same creationId) -> zero duplicate
+      // Equivalent replay after simulated lost response (draftId still null, same creationId & identical payload) -> 200 idempotent replay, zero duplicate
       const retryImport = await saveDraftApi(
         makeHttpRequest('/api/drafts', {
           method: 'POST',
@@ -563,19 +613,43 @@ describe('WB-001 Draft Integrity, Idempotency & Dashboard Lifecycle Regressions'
             expectedRevision: 0,
             step: 2,
             progress: 33,
-            payload: { recipientName: 'Imported Guest Draft Retry' },
+            payload: { recipientName: 'Imported Guest Draft' },
           },
         })
       )
       expect(retryImport.status).toBe(200)
       const retryBody = await retryImport.json()
       expect(retryBody.draft.id).toBe(firstBody.draft.id)
+      expect(retryBody.idempotentReplay).toBe(true)
+      expect(retryBody.draft.revision).toBe(1)
       expect(draftDocs).toHaveLength(2)
+
+      // Divergent retry at expectedRevision 0 against same creationId -> explicit 409 DRAFT_CONFLICT without overwriting
+      const divergentRetry = await saveDraftApi(
+        makeHttpRequest('/api/drafts', {
+          method: 'POST',
+          body: {
+            draftId: null,
+            creationId: importCreationId,
+            expectedRevision: 0,
+            step: 2,
+            progress: 33,
+            payload: { recipientName: 'Imported Guest Draft Divergent' },
+          },
+        })
+      )
+      expect(divergentRetry.status).toBe(409)
+      const divergentBody = await divergentRetry.json()
+      expect(divergentBody.code).toBe('DRAFT_CONFLICT')
+      expect(divergentBody.currentDraft?.id).toBe(firstBody.draft.id)
+      expect((draftDocs[1].payload as Record<string, unknown>).recipientName).toBe(
+        'Imported Guest Draft'
+      )
       expect((draftDocs[0].payload as Record<string, unknown>).recipientName).toBe(
         'Existing Cloud Work'
       )
 
-      // Concurrent initial creation race (E11000 duplicate key recovery) -> 1 record
+      // Concurrent initial creation race (E11000 duplicate key recovery with matching payload) -> 1 record
       const raceCreationId = createDraftCreationId()
       simulateDuplicateKeyRaceOnce = true
       const raceRes = await saveDraftApi(
@@ -594,6 +668,155 @@ describe('WB-001 Draft Integrity, Idempotency & Dashboard Lifecycle Regressions'
       expect(raceRes.status).toBe(200)
       expect(draftDocs).toHaveLength(3)
       expect(draftDocs.filter((d) => d.creationId === raceCreationId)).toHaveLength(1)
+    })
+
+    it('rejects stale expectedRevision: 0 creation replays after later edits, divergent E11000 races, and concurrent legacy unversioned updates', async () => {
+      const authSession = makeSession({ id: 'stale-guard-user', provider: 'credentials' })
+      serverSession = authSession
+
+      const cid = createDraftCreationId()
+      const createRes = await saveDraftApi(
+        makeHttpRequest('/api/drafts', {
+          method: 'POST',
+          body: {
+            draftId: null,
+            creationId: cid,
+            expectedRevision: 0,
+            step: 1,
+            progress: 20,
+            payload: { recipientName: 'Payload A' },
+          },
+        })
+      )
+      expect(createRes.status).toBe(200)
+      const createdId = (await createRes.json()).draft.id as string
+
+      // Advance draft to revision 2 with Payload B
+      const editRes = await saveDraftApi(
+        makeHttpRequest('/api/drafts', {
+          method: 'POST',
+          body: {
+            draftId: createdId,
+            creationId: cid,
+            expectedRevision: 1,
+            step: 2,
+            progress: 40,
+            payload: { recipientName: 'Payload B Newer' },
+          },
+        })
+      )
+      expect(editRes.status).toBe(200)
+      expect((await editRes.json()).draft.revision).toBe(2)
+
+      // Replay original initial creation request (expectedRevision: 0, Payload A) -> MUST NOT overwrite Payload B!
+      const staleReplayViaNullId = await saveDraftApi(
+        makeHttpRequest('/api/drafts', {
+          method: 'POST',
+          body: {
+            draftId: null,
+            creationId: cid,
+            expectedRevision: 0,
+            step: 1,
+            progress: 20,
+            payload: { recipientName: 'Payload A' },
+          },
+        })
+      )
+      expect(staleReplayViaNullId.status).toBe(409)
+      expect((await staleReplayViaNullId.json()).code).toBe('DRAFT_CONFLICT')
+
+      const staleReplayViaDraftId = await saveDraftApi(
+        makeHttpRequest('/api/drafts', {
+          method: 'POST',
+          body: {
+            draftId: createdId,
+            creationId: cid,
+            expectedRevision: 0,
+            step: 1,
+            progress: 20,
+            payload: { recipientName: 'Payload A' },
+          },
+        })
+      )
+      expect(staleReplayViaDraftId.status).toBe(409)
+      expect((await staleReplayViaDraftId.json()).code).toBe('DRAFT_CONFLICT')
+      expect((draftDocs.find((d) => String(d._id) === createdId)?.payload as Record<string, unknown>).recipientName).toBe(
+        'Payload B Newer'
+      )
+
+      // Divergent E11000 race: winning row holds "Concurrent Race Winner", loser sends different payload -> 409 conflict
+      const raceDivergentCid = createDraftCreationId()
+      simulateDuplicateKeyRaceOnce = true
+      simulatedDuplicateRacePayload = { recipientName: 'Concurrent Race Winner' }
+      const divergentRaceRes = await saveDraftApi(
+        makeHttpRequest('/api/drafts', {
+          method: 'POST',
+          body: {
+            draftId: null,
+            creationId: raceDivergentCid,
+            expectedRevision: 0,
+            step: 1,
+            progress: 17,
+            payload: { recipientName: 'Concurrent Race Loser Divergent' },
+          },
+        })
+      )
+      expect(divergentRaceRes.status).toBe(409)
+      expect((await divergentRaceRes.json()).code).toBe('DRAFT_CONFLICT')
+      expect(
+        (draftDocs.find((d) => d.creationId === raceDivergentCid)?.payload as Record<string, unknown>).recipientName
+      ).toBe('Concurrent Race Winner')
+
+      // Legacy verified-owner draft with absent revision: only first updater initializes revision: 2; second loses atomically
+      const legacyId = new mongoose.Types.ObjectId('675000000000000000000888')
+      draftDocs.push({
+        _id: legacyId,
+        userId: 'credentials:stale-guard-user',
+        ownership: {
+          type: 'authenticated',
+          ownerKey: 'credentials:stale-guard-user',
+          provider: 'credentials',
+          accountId: 'stale-guard-user',
+          verifiedAt: new Date(),
+        },
+        step: 2,
+        progress: 40,
+        payload: { recipientName: 'Legacy Verified Draft' },
+        updatedAt: new Date(),
+      })
+
+      const legacyWinner = await saveDraftApi(
+        makeHttpRequest('/api/drafts', {
+          method: 'POST',
+          body: {
+            draftId: legacyId.toHexString(),
+            expectedRevision: 1,
+            step: 2,
+            progress: 45,
+            payload: { recipientName: 'Legacy First Update' },
+          },
+        })
+      )
+      expect(legacyWinner.status).toBe(200)
+      expect((await legacyWinner.json()).draft.revision).toBe(2)
+
+      const legacyLoser = await saveDraftApi(
+        makeHttpRequest('/api/drafts', {
+          method: 'POST',
+          body: {
+            draftId: legacyId.toHexString(),
+            expectedRevision: 1,
+            step: 2,
+            progress: 50,
+            payload: { recipientName: 'Legacy Second Conflicting Update' },
+          },
+        })
+      )
+      expect(legacyLoser.status).toBe(409)
+      expect((await legacyLoser.json()).code).toBe('DRAFT_CONFLICT')
+      expect(
+        (draftDocs.find((d) => String(d._id) === legacyId.toHexString())?.payload as Record<string, unknown>).recipientName
+      ).toBe('Legacy First Update')
     })
 
     it('rejects invalid, deleted, cross-account, identity-mismatched, and stale-revision draftId writes without fallback', async () => {
@@ -1114,6 +1337,124 @@ describe('WB-001 Draft Integrity, Idempotency & Dashboard Lifecycle Regressions'
           value: prevBC,
         })
       }
+    })
+
+    it('keeps newer local edits dirty when server returns 409 currentDraft metadata or 200 idempotent replay mid-edit', async () => {
+      const authSession = makeSession({ id: 'user-race-client', provider: 'credentials', name: 'Eva' })
+      clientSessionState = { status: 'authenticated', data: authSession }
+
+      let callNum = 0
+      let resolveSecondFetch!: (res: Response) => void
+      globalThis.fetch = jest.fn(() => {
+        callNum += 1
+        if (callNum === 1) {
+          return Promise.resolve(
+            new Response(
+              JSON.stringify({
+                success: false,
+                code: 'DRAFT_CONFLICT',
+                error: 'Conflict with existing creation.',
+                currentDraft: {
+                  id: '675000000000000000000901',
+                  creationId: 'cr_client_race_1',
+                  revision: 2,
+                },
+              }),
+              { status: 409 }
+            )
+          )
+        }
+        return new Promise<Response>((resolve) => {
+          resolveSecondFetch = resolve
+        })
+      }) as unknown as typeof fetch
+
+      const flushHook = async () => {
+        rerenderCurrent(() => useAutoSave())
+        await jest.advanceTimersByTimeAsync(0)
+        for (let i = 0; i < 6; i += 1) await Promise.resolve()
+        return rerenderCurrent(() => useAutoSave())!
+      }
+
+      await flushHook()
+      useWishBloomStore.getState().loadDraftSnapshot({
+        draftId: null,
+        creationId: 'cr_client_race_1',
+        cloudRevision: 0,
+        recipientName: 'Divergent Initial Edit',
+        markDirty: true,
+      })
+
+      rerenderCurrent(() => useAutoSave())
+      await jest.advanceTimersByTimeAsync(2100)
+      for (let i = 0; i < 6; i += 1) await Promise.resolve()
+
+      const conflictHook = rerenderCurrent(() => useAutoSave())!
+      expect(conflictHook.syncStatus).toBe('conflict')
+      expect(useWishBloomStore.getState().draftId).toBeNull()
+      expect(useWishBloomStore.getState().isDirtyForCloudSync).toBe(true)
+      expect(useWishBloomStore.getState().localChangesPendingSync).toBe(true)
+      expect(useWishBloomStore.getState().recipientName).toBe('Divergent Initial Edit')
+
+      // Now simulate detach -> new initial creation -> newer edit before response arrives -> 200 idempotent response
+      conflictHook.saveAsNewDraft()
+      const freshCid = useWishBloomStore.getState().creationId
+      rerenderCurrent(() => useAutoSave())
+      await jest.advanceTimersByTimeAsync(2100)
+      expect(callNum).toBe(2)
+
+      // Bump syncEditSeq on the SAME draft without triggering abort (direct edit marker check)
+      const beforeEditState = useWishBloomStore.getState()
+      useWishBloomStore.setState({
+        recipientName: 'Unsynced Newer Edit Mid-Flight',
+        syncEditSeq: beforeEditState.syncEditSeq + 1,
+        isDirtyForCloudSync: true,
+        localChangesPendingSync: true,
+      })
+
+      resolveSecondFetch({
+        ok: true,
+        status: 200,
+        json: async () => ({
+          success: true,
+          idempotentReplay: true,
+          draft: {
+            id: '675000000000000000000902',
+            creationId: freshCid,
+            revision: 1,
+          },
+        }),
+      } as unknown as Response)
+      await jest.advanceTimersByTimeAsync(0)
+      for (let i = 0; i < 8; i += 1) await Promise.resolve()
+
+      const postReplayHook = rerenderCurrent(() => useAutoSave())!
+      expect(useWishBloomStore.getState().draftId).toBe('675000000000000000000902')
+      expect(useWishBloomStore.getState().isDirtyForCloudSync).toBe(true)
+      expect(useWishBloomStore.getState().localChangesPendingSync).toBe(true)
+      expect(postReplayHook.syncStatus).not.toBe('synced')
+    })
+
+    it('keeps SignInPage submit disabled before hydration and while NextAuth session status is loading', () => {
+      // Pre-hydration SSR snapshot keeps data-ready="false" even when session isn't loading
+      simulateServerSnapshot = true
+      clientSessionState = { status: 'unauthenticated', data: null }
+      const ssrTree = SignInPage() as React.ReactElement
+      const ssrHtml = renderToStaticMarkup(ssrTree)
+      expect(ssrHtml).toContain('data-ready="false"')
+      expect(findTestIdProps(ssrTree, 'signin-form')?.['data-ready']).toBe('false')
+
+      // Hydrated client while session is still loading -> remains not ready
+      simulateServerSnapshot = false
+      clientSessionState = { status: 'loading', data: null }
+      resetReactHarness()
+      const loadingTree = rerenderCurrent(() => SignInPage()) as React.ReactElement
+      expect(findTestIdProps(loadingTree, 'signin-form')?.['data-ready']).toBe('false')
+
+      // Transition session to unauthenticated -> ready flips true cleanly
+      clientSessionState = { status: 'unauthenticated', data: null }
+      const readyTree = rerenderCurrent(() => SignInPage()) as React.ReactElement
+      expect(findTestIdProps(readyTree, 'signin-form')?.['data-ready']).toBe('true')
     })
   })
 })

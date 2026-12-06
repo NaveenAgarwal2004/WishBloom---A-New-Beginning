@@ -469,12 +469,17 @@ export function useAutoSave(): UseAutoSaveReturn {
             }
             window.localStorage.setItem(draftKey, JSON.stringify(updatedLocalSnapshot))
 
-            setSyncState({ scope: scheduledScope, status: 'synced', error: null })
-            syncStatusTimeoutRef.current = setTimeout(() => {
-              if (activeScopeRef.current === scheduledScope) {
-                setSyncState({ scope: scheduledScope, status: 'idle', error: null })
-              }
-            }, 2000)
+            const stillDirtyAfterSync = useWishBloomStore.getState().isDirtyForCloudSync
+            if (!stillDirtyAfterSync) {
+              setSyncState({ scope: scheduledScope, status: 'synced', error: null })
+              syncStatusTimeoutRef.current = setTimeout(() => {
+                if (activeScopeRef.current === scheduledScope) {
+                  setSyncState({ scope: scheduledScope, status: 'idle', error: null })
+                }
+              }, 2000)
+            } else {
+              setSyncState({ scope: scheduledScope, status: 'idle', error: null })
+            }
           } else {
             const isConflictOrMissing =
               response.status === 404 ||
@@ -494,7 +499,9 @@ export function useAutoSave(): UseAutoSaveReturn {
         }
 
         if (activeScopeRef.current === scheduledScope) {
-          setLastSavedEntry({ scope: scheduledScope, date: new Date() })
+          if (!scheduledScope.startsWith('acct_') || !useWishBloomStore.getState().isDirtyForCloudSync) {
+            setLastSavedEntry({ scope: scheduledScope, date: new Date() })
+          }
           setAutoSavingScope(null)
         }
       } catch (error) {

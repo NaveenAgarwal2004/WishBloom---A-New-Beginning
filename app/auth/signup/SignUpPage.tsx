@@ -1,18 +1,27 @@
 'use client'
 
-import { signIn } from 'next-auth/react'
-import { useState } from 'react'
+import { signIn, useSession } from 'next-auth/react'
+import { useState, useSyncExternalStore } from 'react'
 import { motion } from 'framer-motion'
 import Link from 'next/link'
 import Image from 'next/image'
 import { Mail, Lock, User, Sparkles, ArrowRight, CheckCircle } from 'lucide-react'
 import { APP_CONFIG } from '@/config/constants'
 
+const subscribeNoop = () => () => {}
+
 /**
  * 🌸 WishBloom Sign-Up Page
  * Beautiful registration experience with email/password
  */
 export default function SignUpPage() {
+  const sessionHook = useSession()
+  const sessionStatus = sessionHook?.status ?? 'unauthenticated'
+  const isHydrated = useSyncExternalStore(
+    subscribeNoop,
+    () => true,
+    () => false
+  )
   const [name, setName] = useState('')
   const [email, setEmail] = useState('')
   const [password, setPassword] = useState('')
@@ -20,9 +29,12 @@ export default function SignUpPage() {
   const [error, setError] = useState('')
   const [success, setSuccess] = useState(false)
 
+  const isFormReady = isHydrated && sessionStatus !== 'loading'
+
   // Handle sign-up submission
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault()
+    if (!isFormReady) return
     setIsLoading(true)
     setError('')
 
@@ -61,6 +73,7 @@ export default function SignUpPage() {
 
   // Handle Google OAuth sign-up
   const handleGoogleSignUp = () => {
+    if (!isFormReady) return
     signIn('google', { callbackUrl: '/dashboard' })
   }
 
@@ -186,7 +199,12 @@ export default function SignUpPage() {
             </div>
 
             {/* Email/Password Form */}
-            <form onSubmit={handleSubmit} className="space-y-5">
+            <form
+              onSubmit={handleSubmit}
+              data-testid="signup-form"
+              data-ready={isFormReady ? 'true' : 'false'}
+              className="space-y-5"
+            >
               {/* Name Field */}
               <div>
                 <label htmlFor="name" className="block text-body-sm font-heading font-semibold text-sepiaInk mb-2">
@@ -268,14 +286,13 @@ export default function SignUpPage() {
                 whileHover={{ scale: 1.02 }}
                 whileTap={{ scale: 0.98 }}
                 type="submit"
-                disabled={isLoading}
-                className="w-full mt-6 p-4 bg-gradient-to-r from-fadedGold to-fadedGold/90
+                disabled={!isFormReady || isLoading}
+                className={`w-full mt-6 p-4 bg-gradient-to-r from-fadedGold to-fadedGold/90
                          hover:from-fadedGold/90 hover:to-fadedGold
                          text-white font-heading font-bold rounded-xl
                          shadow-lg hover:shadow-xl
-                         disabled:opacity-50 disabled:cursor-not-allowed
                          transition-all duration-300
-                         flex items-center justify-center gap-2"
+                         flex items-center justify-center gap-2 ${isLoading ? 'opacity-50 cursor-not-allowed' : ''}`}
               >
                 {isLoading ? (
                   <>

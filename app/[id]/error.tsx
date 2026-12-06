@@ -13,7 +13,7 @@ export default function Error({ error, reset }: ErrorProps) {
   }, [error])
 
   return (
-    <main className="min-h-screen bg-warmCream-100 flex items-center justify-center px-4">
+    <main id="main-content" tabIndex={-1} className="min-h-screen bg-warmCream-100 flex items-center justify-center px-4 focus:outline-none">
       <div className="text-center max-w-md">
         <h1 className="text-h2 font-heading font-bold text-sepiaInk mb-4">
           Oops! Something went wrong

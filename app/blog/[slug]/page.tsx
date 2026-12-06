@@ -195,7 +195,7 @@ export default async function BlogPostPage({ params }: { params: { slug: string 
           <ellipse cx="50" cy="100" rx="45" ry="25" fill="#7A5C47" opacity="0.8" />
         </svg>
 
-        <main className="relative z-10 pt-20 pb-16 pb-bottom-nav md:pb-16 px-4 sm:px-6 lg:px-8">
+        <main id="main-content" tabIndex={-1} className="relative z-10 pt-20 pb-16 pb-bottom-nav md:pb-16 px-4 sm:px-6 lg:px-8 focus:outline-none">
           <div className="max-w-3xl mx-auto">
             {/* Elegant Back Button */}
             <Link
@@ -218,7 +218,7 @@ export default async function BlogPostPage({ params }: { params: { slug: string 
                   <path d="M 5 8 Q 50 4, 100 6 T 195 8" stroke="#D4A373" strokeWidth="3" fill="none" strokeLinecap="round" />
                 </svg>
                 
-                <div className="flex flex-col sm:flex-row items-center justify-center gap-4 sm:gap-8 text-body-sm font-body text-warmCream-600 relative z-10">
+                <div className="flex flex-col sm:flex-row items-center justify-center gap-4 sm:gap-8 text-body-sm font-body text-warmCream-700 relative z-10">
                   <div className="flex items-center gap-3 bg-white/50 backdrop-blur-sm px-4 py-2 rounded-full border border-warmCream-200">
                     <div className="w-8 h-8 rounded-full bg-gradient-to-br from-fadedGold to-burntSienna text-white flex items-center justify-center font-heading font-bold text-sm shadow-soft">
                       {post.author?.name ? post.author.name.charAt(0) : 'W'}

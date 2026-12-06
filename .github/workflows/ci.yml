@@ -78,19 +78,28 @@ jobs:
           name: codecov-umbrella
           fail_ci_if_error: false
 
-      # Security Audit — generates advisory report without failing CI on transitive advisories
-      - name: Security Audit
+      # Security Audit — captures full + production-only dependency reports for triage
+      # Production vulnerabilities require a scheduled upgrade track (Next 16 / Mongoose 9 / Auth.js)
+      - name: Security Audit Report
         run: |
-          npm audit --audit-level=high --json > audit.json || true
-          npm audit --audit-level=high || true
-        continue-on-error: true
+          npm audit --omit=dev --json > audit-prod.json || true
+          npm audit --json > audit-full.json || true
+          node -e '
+            const fs = require("fs");
+            const prod = JSON.parse(fs.readFileSync("audit-prod.json", "utf8"));
+            const full = JSON.parse(fs.readFileSync("audit-full.json", "utf8"));
+            console.log("Production advisories:", JSON.stringify(prod.metadata?.vulnerabilities || {}));
+            console.log("Total (prod+dev) advisories:", JSON.stringify(full.metadata?.vulnerabilities || {}));
+          '
 
       - name: Upload audit report
         uses: actions/upload-artifact@v4
         if: always()
         with:
           name: npm-audit-report
-          path: audit.json
+          path: |
+            audit-prod.json
+            audit-full.json
           retention-days: 30
 
   # ---------------- Build (Synthetic Non-Production Env Only) ----------------
@@ -307,10 +316,8 @@ jobs:
           echo "Isolated MongoDB container did not become ready in time"
           exit 1
 
-      - name: Build & Run Lighthouse CI
-        run: |
-          npm install -g @lhci/cli@0.13.x
-          lhci autorun
+      - name: Build application for Lighthouse
+        run: npm run build
         env:
           WISHBLOOM_E2E_ISOLATED: 'true'
           MONGODB_URI: mongodb://127.0.0.1:27017/wishbloom_ci_lhci
@@ -332,4 +339,72 @@ jobs:
           NEXT_PUBLIC_BASE_URL: http://localhost:3000
           ALLOWED_ORIGINS: http://localhost:3000
           NODE_ENV: production
-          LHCI_GITHUB_APP_TOKEN: ${{ secrets.LHCI_GITHUB_APP_TOKEN }}
+
+      - name: Verify prebuilt server HTTP readiness
+        run: |
+          npx --no-install next start -H 127.0.0.1 -p 3000 > /tmp/lhci-next-preflight.log 2>&1 &
+          SERVER_PID=$!
+          trap 'kill $SERVER_PID 2>/dev/null || true' EXIT
+          for i in $(seq 1 30); do
+            if curl -fsS http://127.0.0.1:3000 >/dev/null && curl -fsS http://127.0.0.1:3000/create >/dev/null; then
+              echo "Prebuilt Next.js server responded on / and /create"
+              exit 0
+            fi
+            sleep 1
+          done
+          cat /tmp/lhci-next-preflight.log
+          echo "Prebuilt Next.js server failed HTTP readiness check within 30s"
+          exit 1
+        env:
+          WISHBLOOM_E2E_ISOLATED: 'true'
+          MONGODB_URI: mongodb://127.0.0.1:27017/wishbloom_ci_lhci
+          DB_NAME: wishbloom_ci_lhci
+          CLOUDINARY_CLOUD_NAME: ci-lhci-cloud
+          CLOUDINARY_API_KEY: ci-lhci-key
+          CLOUDINARY_API_SECRET: ci-lhci-secret
+          BREVO_API_KEY: ci-lhci-brevo-key
+          BREVO_SENDER_EMAIL: noreply@ci-lhci.invalid
+          BREVO_SENDER_NAME: WishBloom CI
+          GEMINI_API_KEY: ''
+          UPSTASH_REDIS_REST_URL: ''
+          UPSTASH_REDIS_REST_TOKEN: ''
+          GOOGLE_CLIENT_ID: ''
+          GOOGLE_CLIENT_SECRET: ''
+          ADMIN_OWNER_KEYS: ''
+          NEXTAUTH_SECRET: ci-only-lhci-test-secret-minimum-32-characters-long
+          NEXTAUTH_URL: http://localhost:3000
+          NEXT_PUBLIC_BASE_URL: http://localhost:3000
+          ALLOWED_ORIGINS: http://localhost:3000
+          NODE_ENV: production
+
+      - name: Run Lighthouse CI
+        run: npx --no-install lhci autorun
+        env:
+          WISHBLOOM_E2E_ISOLATED: 'true'
+          MONGODB_URI: mongodb://127.0.0.1:27017/wishbloom_ci_lhci
+          DB_NAME: wishbloom_ci_lhci
+          CLOUDINARY_CLOUD_NAME: ci-lhci-cloud
+          CLOUDINARY_API_KEY: ci-lhci-key
+          CLOUDINARY_API_SECRET: ci-lhci-secret
+          BREVO_API_KEY: ci-lhci-brevo-key
+          BREVO_SENDER_EMAIL: noreply@ci-lhci.invalid
+          BREVO_SENDER_NAME: WishBloom CI
+          GEMINI_API_KEY: ''
+          UPSTASH_REDIS_REST_URL: ''
+          UPSTASH_REDIS_REST_TOKEN: ''
+          GOOGLE_CLIENT_ID: ''
+          GOOGLE_CLIENT_SECRET: ''
+          ADMIN_OWNER_KEYS: ''
+          NEXTAUTH_SECRET: ci-only-lhci-test-secret-minimum-32-characters-long
+          NEXTAUTH_URL: http://localhost:3000
+          NEXT_PUBLIC_BASE_URL: http://localhost:3000
+          ALLOWED_ORIGINS: http://localhost:3000
+          NODE_ENV: production
+
+      - name: Upload Lighthouse CI reports
+        uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: lighthouse-report
+          path: .lighthouseci/
+          retention-days: 30

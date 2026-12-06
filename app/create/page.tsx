@@ -2,18 +2,20 @@
 
 import { motion, AnimatePresence } from 'framer-motion'
 import { Check, ChevronLeft } from 'lucide-react'
+import dynamic from 'next/dynamic'
 import useWishBloomStore from '@/store/useWishBloomStore'
 import Step1Info from './steps/Step1Info'
-import Step2Memories from './steps/Step2Memories'
-import Step3Messages from './steps/Step3Messages'
-import Step4Wishes from './steps/Step4Wishes'
-import Step5Preview from './steps/Step5Preview'
-import Step6Publish from './steps/Step6Publish'
 import { useMobile } from '@/hooks/use-mobile'
 import { useAutoSave } from '@/hooks/useAutoSave'
 import { Button } from '@/components/ui/button'
 import Link from 'next/link'
 import { useState, useSyncExternalStore } from 'react'
+
+const Step2Memories = dynamic(() => import('./steps/Step2Memories'))
+const Step3Messages = dynamic(() => import('./steps/Step3Messages'))
+const Step4Wishes = dynamic(() => import('./steps/Step4Wishes'))
+const Step5Preview = dynamic(() => import('./steps/Step5Preview'))
+const Step6Publish = dynamic(() => import('./steps/Step6Publish'))
 import {
   clearAnonymousDraftTransfer,
   consumeAnonymousDraftTransfer,
@@ -132,7 +134,18 @@ export default function CreatePage() {
   const stepInstanceKey = `${currentStep}:${storageScope}:${scopeRevision}:${draftGeneration}`
 
   if (!isMounted || storageScope === 'loading') {
-    return <div className="min-h-screen bg-warmCream-50" />
+    return (
+      <main id="main-content" tabIndex={-1} className="min-h-screen bg-warmCream-50 py-16 px-4 md:px-8 focus:outline-none">
+        <div className="text-center mb-12">
+          <h1 className="text-h1 md:text-display font-heading font-bold text-sepiaInk mb-4">
+            Create a WishBloom
+          </h1>
+          <p className="text-body-lg font-body text-warmCream-700">
+            Preserve memories, one bloom at a time
+          </p>
+        </div>
+      </main>
+    )
   }
 
   // 📱 MOBILE LAYOUT: Standard Flow (Sticky Header)
@@ -143,17 +156,19 @@ export default function CreatePage() {
         {/* 1. Sticky Header */}
         <header className="sticky top-0 z-50 bg-white/90 backdrop-blur-md border-b border-warmCream-200 px-4 py-3 pt-safe">
           <div className="flex items-center justify-between">
-            <Link href="/">
-              <Button variant="ghost" size="icon" className="-ml-2 text-sepiaInk">
-                <ChevronLeft className="h-6 w-6" />
-              </Button>
+            <Link
+              href="/"
+              aria-label="Back to home"
+              className="inline-flex h-10 w-10 items-center justify-center rounded-md -ml-2 text-sepiaInk hover:bg-warmCream-200/50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-burntSienna"
+            >
+              <ChevronLeft className="h-6 w-6" aria-hidden="true" />
             </Link>
             <div className="flex flex-col items-center">
-              <span className="font-heading font-bold text-lg text-sepiaInk leading-none">
+              <h1 className="font-heading font-bold text-lg text-sepiaInk leading-none">
                 Create
-              </span>
+              </h1>
               <div className="flex items-center gap-2 mt-1">
-                <span className="text-[10px] text-warmCream-600 uppercase tracking-widest">
+                <span className="text-[10px] text-warmCream-700 uppercase tracking-widest">
                   Step {currentStep} of 6
                 </span>
                 {/*  Auto-save indicator */}
@@ -163,7 +178,7 @@ export default function CreatePage() {
                   </span>
                 )}
                 {isAutoSaving && (
-                  <span className="text-[9px] text-fadedGold font-mono animate-pulse">
+                  <span className="text-[9px] text-burntSienna font-mono animate-pulse">
                     • Saving...
                   </span>
                 )}
@@ -185,10 +200,9 @@ export default function CreatePage() {
 
         {/* 2. Content Area
             - flex-1: Pushes footer down if content is short
-            - pb-32: Adds huge padding at the bottom so you can always scroll 
-              past the keyboard to see the "Next" button.
+            - pb-60: Adds bottom clearance above mobile nav & consent banner
         */}
-        <main className="flex-1 px-5 py-6 pb-40">
+        <main id="main-content" tabIndex={-1} className="flex-1 px-5 py-6 pb-60 focus:outline-none">
           {storageScope === 'ambiguous' && (
             <div
               data-testid="ambiguous-session-draft-banner"
@@ -216,7 +230,7 @@ export default function CreatePage() {
                   size="sm"
                   onClick={handleImportAnonymousTransfer}
                   data-testid="confirm-anonymous-transfer-btn"
-                  className="bg-fadedGold text-white hover:bg-fadedGold/90"
+                  className="bg-fadedGold text-warmCream-900 hover:bg-fadedGold/90"
                 >
                   Import Into My Account
                 </Button>
@@ -247,9 +261,9 @@ export default function CreatePage() {
     )
   }
 
-  // 💻 DESKTOP LAYOUT (Unchanged)
+  // 💻 DESKTOP LAYOUT
   return (
-    <main className="min-h-screen bg-gradient-to-b from-warmCream-100 to-rosePetal/10 py-16 px-4 md:px-8">
+    <main id="main-content" tabIndex={-1} className="min-h-screen bg-gradient-to-b from-warmCream-100 to-rosePetal/10 py-16 pb-40 px-4 md:px-8 focus:outline-none">
       <div className="text-center mb-12">
         <h1 className="text-h1 md:text-display font-heading font-bold text-sepiaInk mb-4">
           Create a WishBloom
@@ -265,7 +279,7 @@ export default function CreatePage() {
             </p>
           )}
           {isAutoSaving && (
-            <p className="text-caption font-mono text-fadedGold animate-pulse">
+            <p className="text-caption font-mono text-burntSienna animate-pulse">
               Saving...
             </p>
           )}
@@ -281,10 +295,10 @@ export default function CreatePage() {
                 <div className="flex flex-col items-center">
                   <div
                     className={`w-12 h-12 md:w-16 md:h-16 rounded-full flex items-center justify-center font-heading font-bold text-h6 transition-all ${currentStep === item.step
-                        ? 'bg-fadedGold text-white scale-110'
+                        ? 'bg-fadedGold text-warmCream-900 scale-110'
                         : currentStep > item.step
                           ? 'bg-mossGreen text-white'
-                          : 'bg-warmCream-300 text-warmCream-600'
+                          : 'bg-warmCream-300 text-warmCream-800'
                       }`}
                   >
                     {currentStep > item.step ? <Check size={24} /> : item.step}
@@ -332,7 +346,7 @@ export default function CreatePage() {
               size="sm"
               onClick={handleImportAnonymousTransfer}
               data-testid="confirm-anonymous-transfer-btn"
-              className="bg-fadedGold text-white hover:bg-fadedGold/90"
+              className="bg-fadedGold text-warmCream-900 hover:bg-fadedGold/90"
             >
               Import Into My Account
             </Button>

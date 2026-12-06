@@ -67,22 +67,22 @@ export default function CookieConsent() {
       role="region"
       aria-label="Cookie preferences"
       data-testid="cookie-consent-banner"
-      className="fixed bottom-20 left-3 right-3 md:bottom-5 md:left-auto md:right-5 md:max-w-md z-40 rounded-2xl bg-warmCream-50/95 backdrop-blur-md border border-warmCream-300 shadow-medium p-4 sm:p-5 text-warmCream-900"
+      className="fixed bottom-20 left-3 right-3 md:bottom-4 md:left-4 md:right-auto md:max-w-xs z-40 rounded-2xl bg-warmCream-50/95 backdrop-blur-md border border-warmCream-300 shadow-medium p-3.5 sm:p-4 text-warmCream-900"
     >
-      <div className="flex items-start gap-3">
+      <div className="flex items-start gap-2.5">
         <div
-          className="mt-0.5 rounded-full bg-fadedGold/15 p-2 text-sepiaInk flex-shrink-0"
+          className="mt-0.5 rounded-full bg-fadedGold/15 p-1.5 text-sepiaInk flex-shrink-0"
           aria-hidden="true"
         >
           <ShieldCheck className="w-4 h-4" />
         </div>
 
-        <div className="space-y-2.5 flex-1">
+        <div className="space-y-2 flex-1">
           <h2 className="text-body-sm font-heading font-bold text-sepiaInk leading-snug">
             Cookie &amp; Privacy Preferences
           </h2>
 
-          <p className="text-caption font-body text-warmCream-700 leading-relaxed">
+          <p className="text-caption font-body text-warmCream-700 leading-snug">
             WishBloom uses essential cookies for sign-in sessions and optional analytics to improve page performance.{' '}
             <Link
               href="/privacy"
@@ -92,7 +92,7 @@ export default function CookieConsent() {
             </Link>
           </p>
 
-          <div className="flex flex-wrap items-center gap-2 pt-1">
+          <div className="flex flex-wrap items-center gap-2 pt-0.5">
             <button
               type="button"
               onClick={() => handleChoice('essential')}

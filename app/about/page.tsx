@@ -42,27 +42,28 @@ export const metadata: Metadata = {
 
 export default function AboutPage() {
   return (
-    <main className="min-h-screen bg-warmCream-50 pt-20 pb-12 pb-bottom-nav md:pb-12 px-4 sm:px-6 lg:px-8">
-      <div className="max-w-3xl mx-auto">
-        <Link
-          href="/"
-          className="inline-flex items-center gap-2 text-body font-body text-warmCream-700 hover:text-sepiaInk transition-colors mb-8"
-        >
-          <ArrowLeft size={18} />
-          <span>Back to Home</span>
-        </Link>
+    <>
+      <main id="main-content" tabIndex={-1} className="min-h-screen bg-warmCream-50 pt-20 pb-12 pb-bottom-nav md:pb-12 px-4 sm:px-6 lg:px-8 focus:outline-none">
+        <div className="max-w-3xl mx-auto">
+          <Link
+            href="/"
+            className="inline-flex items-center gap-2 text-body font-body text-warmCream-700 hover:text-sepiaInk transition-colors mb-8"
+          >
+            <ArrowLeft size={18} />
+            <span>Back to Home</span>
+          </Link>
 
-        <article className="space-y-10">
+          <article className="space-y-10">
 
-          {/* Page Header */}
-          <header className="text-center pb-8 border-b border-warmCream-200">
-            <h1 className="text-h2 md:text-h1 font-heading font-bold text-sepiaInk mb-3">
-              About WishBloom
-            </h1>
-            <p className="text-body font-body text-warmCream-600 italic">
-              A birthday gift that actually means something.
-            </p>
-          </header>
+            {/* Page Header */}
+            <header className="text-center pb-8 border-b border-warmCream-200">
+              <h1 className="text-h2 md:text-h1 font-heading font-bold text-sepiaInk mb-3">
+                About WishBloom
+              </h1>
+              <p className="text-body font-body text-warmCream-700 italic">
+                A birthday gift that actually means something.
+              </p>
+            </header>
 
           {/* Section 1: What WishBloom Does */}
           <section className="bg-white/60 backdrop-blur-sm rounded-2xl p-8 border border-warmCream-200 shadow-soft">
@@ -177,7 +178,8 @@ export default function AboutPage() {
 
         </article>
       </div>
+      </main>
       <Footer />
-    </main>
+    </>
   )
 }

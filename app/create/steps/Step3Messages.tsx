@@ -135,10 +135,10 @@ export default function Step3Messages() {
       {/* Message Form */}
       <form onSubmit={handleSubmit(onSubmit)} className="bg-warmCream-50 rounded-xl p-8 border-2 border-warmCream-300 mb-8">
         <div className="space-y-6">
-          <div>
-            <label className="text-body-sm font-body font-semibold text-sepiaInk mb-2 block">
+          <fieldset>
+            <legend className="text-body-sm font-body font-semibold text-sepiaInk mb-2 block">
               Message Type
-            </label>
+            </legend>
             <div className="flex gap-4">
               {MESSAGE_TYPES.map((type) => (
                 <label key={type} className="flex items-center gap-2 cursor-pointer">
@@ -152,17 +152,18 @@ export default function Step3Messages() {
                 </label>
               ))}
             </div>
-          </div>
+          </fieldset>
 
           {messageType === 'letter' && (
             <div>
-              <label className="text-body-sm font-body font-semibold text-sepiaInk mb-2 block">
+              <label htmlFor="message-greeting" className="text-body-sm font-body font-semibold text-sepiaInk mb-2 block">
                 Greeting
               </label>
               <input
                 {...register('greeting')}
+                id="message-greeting"
                 type="text"
-                className="w-full bg-white border-2 border-warmCream-300 focus:border-fadedGold rounded-lg px-4 py-3 text-body font-body outline-none"
+                className="w-full bg-white border-2 border-warmCream-300 focus:border-fadedGold rounded-lg px-4 py-3 text-body font-body outline-none scroll-mb-56 scroll-mt-24"
                 placeholder="Dear Emma,"
               />
             </div>
@@ -170,13 +171,14 @@ export default function Step3Messages() {
 
           {messageType === 'poem' && (
             <div>
-              <label className="text-body-sm font-body font-semibold text-sepiaInk mb-2 block">
+              <label htmlFor="poem-title" className="text-body-sm font-body font-semibold text-sepiaInk mb-2 block">
                 Poem Title (optional)
               </label>
               <input
                 {...register('title')}
+                id="poem-title"
                 type="text"
-                className="w-full bg-white border-2 border-warmCream-300 focus:border-fadedGold rounded-lg px-4 py-3 text-body font-body outline-none"
+                className="w-full bg-white border-2 border-warmCream-300 focus:border-fadedGold rounded-lg px-4 py-3 text-body font-body outline-none scroll-mb-56 scroll-mt-24"
                 placeholder="For Emma on Her 25th"
               />
             </div>
@@ -184,14 +186,14 @@ export default function Step3Messages() {
 
           <div>
             <div className="flex items-center justify-between mb-2">
-              <label className="text-body-sm font-body font-semibold text-sepiaInk">
+              <label htmlFor="message-content" className="text-body-sm font-body font-semibold text-sepiaInk">
                 {messageType === 'letter' ? 'Message *' : 'Poem *'}
               </label>
               {/* Phase 5: AI Writer Button */}
               <button
                 type="button"
                 onClick={() => setIsAIModalOpen(true)}
-                className="px-3 py-1.5 bg-gradient-to-r from-lavenderPress to-rosePetal text-warmCream-50 rounded-lg text-caption font-body font-semibold hover:shadow-colored-purple transition-all flex items-center gap-1.5"
+                className="px-3 py-1.5 bg-deepPlum text-warmCream-50 rounded-lg text-caption font-body font-semibold hover:bg-deepPlum/90 transition-all flex items-center gap-1.5"
               >
                 <Sparkles className="w-4 h-4" />
                 AI Writer
@@ -199,13 +201,14 @@ export default function Step3Messages() {
             </div>
             <textarea
               {...register('content')}
+              id="message-content"
               maxLength={VALIDATION_LIMITS.MESSAGE_CONTENT_MAX}
               rows={10}
-              className="w-full bg-white border-2 border-warmCream-300 focus:border-fadedGold rounded-lg px-4 py-3 text-body font-body outline-none resize-none"
+              className="w-full bg-white border-2 border-warmCream-300 focus:border-fadedGold rounded-lg px-4 py-3 text-body font-body outline-none resize-none scroll-mb-56 scroll-mt-24"
               placeholder={messageType === 'letter' ? 'Write your heartfelt message...' : 'Write your poem (use line breaks)...'}
             />
             {errors.content && (
-              <p className="text-caption text-fadedRose mt-1">{errors.content.message}</p>
+              <p className="text-caption text-red-700 mt-1">{errors.content.message}</p>
             )}
           </div>
 
@@ -213,40 +216,43 @@ export default function Step3Messages() {
             <>
               <div className="grid md:grid-cols-2 gap-6">
                 <div>
-                  <label className="text-body-sm font-body font-semibold text-sepiaInk mb-2 block">
+                  <label htmlFor="message-closing" className="text-body-sm font-body font-semibold text-sepiaInk mb-2 block">
                     Closing
                   </label>
                   <input
                     {...register('closing')}
+                    id="message-closing"
                     type="text"
-                    className="w-full bg-white border-2 border-warmCream-300 focus:border-fadedGold rounded-lg px-4 py-3 text-body font-body outline-none"
+                    className="w-full bg-white border-2 border-warmCream-300 focus:border-fadedGold rounded-lg px-4 py-3 text-body font-body outline-none scroll-mb-56 scroll-mt-24"
                     placeholder="With love,"
                   />
                 </div>
                 <div>
-                  <label className="text-body-sm font-body font-semibold text-sepiaInk mb-2 block">
+                  <label htmlFor="message-signature" className="text-body-sm font-body font-semibold text-sepiaInk mb-2 block">
                     Signature *
                   </label>
                   <input
                     {...register('signature')}
+                    id="message-signature"
                     type="text"
-                    className="w-full bg-white border-2 border-warmCream-300 focus:border-fadedGold rounded-lg px-4 py-3 text-body font-body outline-none"
+                    className="w-full bg-white border-2 border-warmCream-300 focus:border-fadedGold rounded-lg px-4 py-3 text-body font-body outline-none scroll-mb-56 scroll-mt-24"
                     placeholder="Sarah"
                   />
                   {errors.signature && (
-                    <p className="text-caption text-fadedRose mt-1">{errors.signature.message}</p>
+                    <p className="text-caption text-red-700 mt-1">{errors.signature.message}</p>
                   )}
                 </div>
               </div>
 
               <div>
-                <label className="text-body-sm font-body font-semibold text-sepiaInk mb-2 block">
+                <label htmlFor="message-postscript" className="text-body-sm font-body font-semibold text-sepiaInk mb-2 block">
                   Postscript (optional)
                 </label>
                 <input
                   {...register('postscript')}
+                  id="message-postscript"
                   type="text"
-                  className="w-full bg-white border-2 border-warmCream-300 focus:border-fadedGold rounded-lg px-4 py-3 text-body font-body outline-none"
+                  className="w-full bg-white border-2 border-warmCream-300 focus:border-fadedGold rounded-lg px-4 py-3 text-body font-body outline-none scroll-mb-56 scroll-mt-24"
                   placeholder="P.S. - Can't wait to celebrate with you!"
                 />
               </div>
@@ -255,44 +261,47 @@ export default function Step3Messages() {
 
           {messageType === 'poem' && (
             <div>
-              <label className="text-body-sm font-body font-semibold text-sepiaInk mb-2 block">
+              <label htmlFor="message-signature-poem" className="text-body-sm font-body font-semibold text-sepiaInk mb-2 block">
                 Signature *
               </label>
               <input
                 {...register('signature')}
+                id="message-signature-poem"
                 type="text"
-                className="w-full bg-white border-2 border-warmCream-300 focus:border-fadedGold rounded-lg px-4 py-3 text-body font-body outline-none"
+                className="w-full bg-white border-2 border-warmCream-300 focus:border-fadedGold rounded-lg px-4 py-3 text-body font-body outline-none scroll-mb-56 scroll-mt-24"
                 placeholder="Sarah"
               />
               {errors.signature && (
-                <p className="text-caption text-fadedRose mt-1">{errors.signature.message}</p>
+                <p className="text-caption text-red-700 mt-1">{errors.signature.message}</p>
               )}
             </div>
           )}
 
           <div className="grid md:grid-cols-2 gap-6">
             <div>
-              <label className="text-body-sm font-body font-semibold text-sepiaInk mb-2 block">
+              <label htmlFor="message-contributor-name" className="text-body-sm font-body font-semibold text-sepiaInk mb-2 block">
                 Contributor Name *
               </label>
               <input
                 {...register('contributor.name')}
+                id="message-contributor-name"
                 type="text"
-                className="w-full bg-white border-2 border-warmCream-300 focus:border-fadedGold rounded-lg px-4 py-3 text-body font-body outline-none"
+                className="w-full bg-white border-2 border-warmCream-300 focus:border-fadedGold rounded-lg px-4 py-3 text-body font-body outline-none scroll-mb-56 scroll-mt-24"
                 placeholder="Your name"
               />
               {errors.contributor?.name && (
-                <p className="text-caption text-fadedRose mt-1">{errors.contributor.name.message}</p>
+                <p className="text-caption text-red-700 mt-1">{errors.contributor.name.message}</p>
               )}
             </div>
             <div>
-              <label className="text-body-sm font-body font-semibold text-sepiaInk mb-2 block">
+              <label htmlFor="message-contributor-email" className="text-body-sm font-body font-semibold text-sepiaInk mb-2 block">
                 Contributor Email (optional)
               </label>
               <input
                 {...register('contributor.email')}
+                id="message-contributor-email"
                 type="email"
-                className="w-full bg-white border-2 border-warmCream-300 focus:border-fadedGold rounded-lg px-4 py-3 text-body font-body outline-none"
+                className="w-full bg-white border-2 border-warmCream-300 focus:border-fadedGold rounded-lg px-4 py-3 text-body font-body outline-none scroll-mb-56 scroll-mt-24"
                 placeholder="email@example.com"
               />
             </div>
@@ -303,7 +312,7 @@ export default function Step3Messages() {
             <button
               type="button"
               onClick={() => setShowAudioRecorder(!showAudioRecorder)}
-              className="px-4 py-2 bg-lavenderPress/20 text-lavenderPress rounded-lg font-body text-body-sm font-semibold hover:bg-lavenderPress/30 transition-all flex items-center gap-2 mb-4"
+              className="px-4 py-2 bg-lavenderPress/20 text-deepPlum rounded-lg font-body text-body-sm font-semibold hover:bg-lavenderPress/30 transition-all flex items-center gap-2 mb-4"
             >
               <Mic className="w-4 h-4" />
               {showAudioRecorder ? 'Hide' : 'Add'} Voice Message (Optional)
@@ -320,7 +329,7 @@ export default function Step3Messages() {
 
           <button
             type="submit"
-            className="px-6 py-3 bg-mossGreen text-warmCream-50 rounded-lg font-body font-semibold hover:shadow-colored-green transition-all flex items-center gap-2"
+            className="px-6 py-3 bg-mossGreen text-warmCream-50 rounded-lg font-body font-semibold hover:shadow-colored-green transition-all flex items-center gap-2 scroll-mb-56 md:scroll-mb-40 scroll-mt-24"
           >
             <Plus size={20} /> Add Message
           </button>
@@ -343,13 +352,13 @@ export default function Step3Messages() {
                   <button
                     onClick={() => store.deleteMessage(message.id)}
                     type="button"
-                    className="px-3 py-1 bg-fadedRose/20 text-fadedRose rounded font-body text-caption font-semibold hover:bg-fadedRose/30 transition-colors flex items-center gap-1"
+                    className="px-3 py-1 bg-red-50 text-red-800 rounded font-body text-caption font-semibold hover:bg-red-100 transition-colors flex items-center gap-1"
                   >
                     <Trash2 size={14} /> Delete
                   </button>
                 </div>
                 <p className="text-body-sm text-warmCream-700 line-clamp-3 mb-2">{message.content}</p>
-                <p className="text-caption text-fadedGold font-accent italic">— {message.signature}</p>
+                <p className="text-caption text-burntSienna font-accent italic">— {message.signature}</p>
               </div>
             ))}
           </div>
@@ -357,7 +366,7 @@ export default function Step3Messages() {
       )}
 
       {!canProceed && (
-        <p className="text-body text-fadedRose mb-4">Please add at least 1 message to continue</p>
+        <p className="text-body text-red-700 mb-4">Please add at least 1 message to continue</p>
       )}
 
 
@@ -390,7 +399,7 @@ export default function Step3Messages() {
         <button
           onClick={() => store.previousStep()}
           type="button"
-          className="px-8 py-4 bg-warmCream-300 text-warmCream-800 rounded-xl text-h6 font-heading font-semibold hover:bg-warmCream-400 transition-all flex items-center gap-2"
+          className="px-8 py-4 bg-warmCream-300 text-warmCream-800 rounded-xl text-h6 font-heading font-semibold hover:bg-warmCream-400 transition-all flex items-center gap-2 scroll-mb-56 md:scroll-mb-40 scroll-mt-24"
         >
           <ArrowLeft size={20} /> Back
         </button>
@@ -398,7 +407,7 @@ export default function Step3Messages() {
           onClick={handleNext}
           disabled={!canProceed}
           type="button"
-          className="px-8 py-4 bg-burntSienna text-warmCream-50 rounded-xl text-h6 font-heading font-semibold disabled:opacity-50 disabled:cursor-not-allowed hover:shadow-colored-gold transition-all flex items-center gap-2"
+          className="px-8 py-4 bg-burntSienna text-warmCream-50 rounded-xl text-h6 font-heading font-semibold disabled:opacity-50 disabled:cursor-not-allowed hover:shadow-colored-gold transition-all flex items-center gap-2 scroll-mb-56 md:scroll-mb-40 scroll-mt-24"
         >
           Next <ArrowRight size={20} />
         </button>

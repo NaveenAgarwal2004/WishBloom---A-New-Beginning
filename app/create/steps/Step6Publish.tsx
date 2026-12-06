@@ -261,12 +261,12 @@ export default function Step6Publish() {
           </div>
         )}
 
-        <p className="text-body-sm font-body text-warmCream-500 mb-8">
+        <p className="text-body-sm font-body text-warmCream-700 mb-8">
           Your work is saved as a draft — go back to any step to review your content, then return here to publish.
         </p>
         <button
           onClick={handlePublish}
-          className="px-8 py-4 bg-burntSienna text-warmCream-50 rounded-xl text-h6 font-heading font-semibold hover:shadow-colored-gold transition-all"
+          className="px-8 py-4 bg-burntSienna text-warmCream-50 rounded-xl text-h6 font-heading font-semibold hover:shadow-colored-gold transition-all scroll-mb-56 md:scroll-mb-40 scroll-mt-24"
         >
           Try Again
         </button>
@@ -292,7 +292,7 @@ export default function Step6Publish() {
           <motion.div
             initial={{ opacity: 0, y: -20 }}
             animate={{ opacity: 1, y: 0 }}
-            className="bg-gradient-to-r from-fadedGold to-burntSienna text-white rounded-2xl p-8 mb-8 shadow-dramatic"
+            className="bg-gradient-to-r from-burntSienna to-deepPlum text-white rounded-2xl p-8 mb-8 shadow-dramatic"
           >
             <div className="flex items-start gap-4">
               <Sparkles size={32} className="flex-shrink-0 mt-1" />
@@ -306,7 +306,7 @@ export default function Step6Publish() {
                 <div className="flex flex-wrap gap-3">
                   <button
                     onClick={() => router.push('/auth/signup')}
-                    className="px-6 py-3 bg-white text-fadedGold rounded-lg font-heading font-bold hover:shadow-lg transition-all"
+                    className="px-6 py-3 bg-white text-burntSienna rounded-lg font-heading font-bold hover:shadow-lg transition-all"
                   >
                     Create Free Account
                   </button>
@@ -324,14 +324,16 @@ export default function Step6Publish() {
 
         {/* Published URL */}
         <div className="bg-warmCream-50 rounded-2xl p-8 border-4 border-fadedGold/60 shadow-dramatic mb-8">
-          <label className="text-body-sm font-body font-semibold text-sepiaInk mb-3 block">
+          <label htmlFor="published-wishbloom-url" className="text-body-sm font-body font-semibold text-sepiaInk mb-3 block">
             Your Unique WishBloom URL
           </label>
           <div className="flex gap-3">
             <input
+              id="published-wishbloom-url"
               type="text"
               value={publishedUrl}
               readOnly
+              data-testid="published-wishbloom-url"
               className="flex-1 bg-white border-2 border-warmCream-300 rounded-lg px-4 py-3 text-body font-mono outline-none"
             />
             <button
@@ -354,10 +356,11 @@ export default function Step6Publish() {
           {!emailSent ? (
             <div className="space-y-4">
               <div>
-                <label className="text-body-sm font-body font-semibold text-sepiaInk mb-2 block">
+                <label htmlFor="recipient-email-input" className="text-body-sm font-body font-semibold text-sepiaInk mb-2 block">
                   Recipient Email
                 </label>
                 <input
+                  id="recipient-email-input"
                   type="email"
                   value={emailForm.recipientEmail}
                   onChange={(e) =>
@@ -368,10 +371,11 @@ export default function Step6Publish() {
                 />
               </div>
               <div>
-                <label className="text-body-sm font-body font-semibold text-sepiaInk mb-2 block">
+                <label htmlFor="recipient-email-message" className="text-body-sm font-body font-semibold text-sepiaInk mb-2 block">
                   Personal Message (optional)
                 </label>
                 <textarea
+                  id="recipient-email-message"
                   value={emailForm.customMessage}
                   onChange={(e) =>
                     setEmailForm({ ...emailForm, customMessage: e.target.value })
@@ -405,7 +409,7 @@ export default function Step6Publish() {
         <div className="flex gap-4 justify-center">
           <button
             onClick={() => window.open(publishedUrl, '_blank')}
-            className="px-8 py-4 bg-gradient-to-r from-burntSienna to-fadedGold text-warmCream-50 rounded-xl text-h6 font-heading font-bold shadow-dramatic hover:shadow-colored-gold transition-all"
+            className="px-8 py-4 bg-burntSienna text-warmCream-50 rounded-xl text-h6 font-heading font-bold shadow-dramatic hover:bg-burntSienna/90 hover:shadow-colored-gold transition-all scroll-mb-56 md:scroll-mb-40 scroll-mt-24"
           >
             View WishBloom ✨
           </button>

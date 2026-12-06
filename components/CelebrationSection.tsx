@@ -1,6 +1,6 @@
 'use client'
 
-import { useState, useEffect, useRef } from 'react'
+import { useState } from 'react'
 import { motion, AnimatePresence } from 'framer-motion'
 import Link from 'next/link'
 import CakeComponent from './CakeComponent'
@@ -24,24 +24,6 @@ export default function CelebrationSection({
 }: CelebrationSectionProps) {
   const [step, setStep] = useState<CelebrationStep>('AWAITING_BLOW')
   const { playSound } = useAudio()
-  
-  // Preload audio on mount
-  const audioPreloadedRef = useRef(false)
-  
-  useEffect(() => {
-    if (!audioPreloadedRef.current) {
-      // Preload audio files for instant playback
-      const candleBlowAudio = new Audio('/audio/candle-blow.wav')
-      const confettiPopAudio = new Audio('/audio/confetti-pop.wav')
-      const successChimeAudio = new Audio('/audio/success-chime.mp3')
-      
-      candleBlowAudio.preload = 'auto'
-      confettiPopAudio.preload = 'auto'
-      successChimeAudio.preload = 'auto'
-      
-      audioPreloadedRef.current = true
-    }
-  }, [])
 
   // State machine transition handlers
   const handleBlow = () => {

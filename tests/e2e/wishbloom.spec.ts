@@ -69,129 +69,181 @@ test.describe('WishBloom Homepage', () => {
   })
 })
 
+test.describe('Cookie Consent & Layout Non-Obstruction', () => {
+  test('fresh visitor can interact with cookie consent cleanly and proceed through Step 1 on desktop and mobile', async ({ browser }) => {
+    for (const viewport of [
+      { name: 'desktop', width: 1280, height: 720 },
+      { name: 'mobile', width: 390, height: 844 },
+    ]) {
+      const context = await browser.newContext({
+        viewport: { width: viewport.width, height: viewport.height },
+      })
+      const page = await context.newPage()
+
+      try {
+        await page.goto('/create', { waitUntil: 'domcontentloaded' })
+
+        const consentBanner = page.getByTestId('cookie-consent-banner')
+        await expect(consentBanner).toBeVisible({ timeout: 10000 })
+
+        const essentialBtn = page.getByTestId('cookie-essential-btn')
+        const acceptBtn = page.getByTestId('cookie-accept-btn')
+        await expect(essentialBtn).toBeVisible()
+        await expect(acceptBtn).toBeVisible()
+
+        // Verify Step 1 controls are fillable even before consent dismissal
+        const recipientInput = page.getByTestId('recipient-name-input')
+        await recipientInput.fill(`Visitor ${viewport.name}`)
+        await recipientInput.blur()
+
+        const introTextarea = page.getByTestId('intro-message-textarea')
+        await introTextarea.fill('Warm wishes written before interacting with the cookie banner.')
+        await introTextarea.blur()
+
+        const nextButton = page.getByTestId('step1-next-button')
+        await expect(nextButton).toBeEnabled({ timeout: 10000 })
+
+        // Scroll Next into view and ensure the fixed banner does not intercept its clickable region
+        await nextButton.scrollIntoViewIfNeeded()
+        const [bannerBox, buttonBox] = await Promise.all([
+          consentBanner.boundingBox(),
+          nextButton.boundingBox(),
+        ])
+        expect(bannerBox).not.toBeNull()
+        expect(buttonBox).not.toBeNull()
+
+        const overlapsHorizontally =
+          buttonBox!.x < bannerBox!.x + bannerBox!.width &&
+          buttonBox!.x + buttonBox!.width > bannerBox!.x
+        const overlapsVertically =
+          buttonBox!.y < bannerBox!.y + bannerBox!.height &&
+          buttonBox!.y + buttonBox!.height > bannerBox!.y
+        expect(overlapsHorizontally && overlapsVertically).toBe(false)
+
+        // Fresh visitor selects Essential Only cleanly before proceeding
+        await essentialBtn.click()
+        await expect(consentBanner).toBeHidden()
+
+        const storedChoice = await page.evaluate(() =>
+          window.localStorage.getItem('wishbloom_cookie_consent')
+        )
+        expect(storedChoice).toBe('essential')
+
+        // Click Next normally (no force: true) and verify Step 2 loads
+        await nextButton.click()
+        await expect(page.locator('h2:has-text("Add Memories")')).toBeVisible({ timeout: 10000 })
+      } finally {
+        await context.close()
+      }
+    }
+  })
+})
+
 test.describe('WishBloom Creation Flow', () => {
   test('should complete basic creation flow', async ({ page }) => {
     await page.goto('/create', { waitUntil: 'domcontentloaded' })
-    
-    // Wait for page to be fully loaded
     await page.waitForLoadState('domcontentloaded')
-    await page.waitForTimeout(1000) // Give React time to render
-    
-    // Check if form is visible first
+
     const form = page.locator('h2:has-text("Recipient Information")')
     await expect(form).toBeVisible({ timeout: 10000 })
-    
-    // Now try to fill form
-    const recipientInput = page.locator('input[data-testid="recipient-name-input"]')
-    if (await recipientInput.count() === 0) {
-      // Form didn't render - check why
-      const pageContent = await page.content()
-      console.log('Page HTML:', pageContent.substring(0, 500))
-      throw new Error('Form inputs not found - check if Step1 component is rendering')
+
+    // Select essential-only cookies cleanly when banner is shown
+    const essentialBtn = page.getByTestId('cookie-essential-btn')
+    if (await essentialBtn.isVisible().catch(() => false)) {
+      await essentialBtn.click()
+      await expect(page.getByTestId('cookie-consent-banner')).toBeHidden()
     }
-    
+
+    const recipientInput = page.getByTestId('recipient-name-input')
     await recipientInput.fill('Test Recipient')
     await expect(recipientInput).toHaveValue('Test Recipient')
-    await recipientInput.blur() // ✅ STABILITY FIX: Force validation trigger
-    await page.waitForTimeout(500) // Wait for validation to complete
-    
-    const introTextarea = page.locator('textarea[data-testid="intro-message-textarea"]')
+    await recipientInput.blur()
+
+    const introTextarea = page.getByTestId('intro-message-textarea')
     const introMsg = 'This is a test intro message that is definitely long enough.'
     await introTextarea.fill(introMsg)
     await expect(introTextarea).toHaveValue(introMsg)
-    await introTextarea.blur() // ✅ STABILITY FIX: Force validation trigger
-    await page.waitForTimeout(500) // Wait for validation to complete
-    
-    const creatorInput = page.locator('input[placeholder="Sarah"]')
+    await introTextarea.blur()
+
+    const creatorInput = page.locator('#created-by-name')
     await creatorInput.fill('Test Creator')
     await expect(creatorInput).toHaveValue('Test Creator')
-    await creatorInput.blur() // ✅ STABILITY FIX: Force validation trigger
-    await page.waitForTimeout(500) // Wait for validation to complete
-    
-    // Wait for validation with explicit state check
-    const nextButton = page.locator('button[data-testid="step1-next-button"]')
+    await creatorInput.blur()
+
+    const nextButton = page.getByTestId('step1-next-button')
     await expect(nextButton).toBeEnabled({ timeout: 15000 })
     await nextButton.click()
-    
-    await page.waitForTimeout(1000)
-    await expect(page.locator('h2:has-text("Add Memories")')).toBeVisible()
-    
+
+    await expect(page.locator('h2:has-text("Add Memories")')).toBeVisible({ timeout: 10000 })
+
     // Step 2: Add memories (minimum 3)
     for (let i = 1; i <= 3; i++) {
-      // Wait for form to be ready
-      await page.waitForLoadState('domcontentloaded')
-      
-      await page.fill('input[placeholder*="Coffee Shop"]', `Memory ${i}`)
-      await page.fill('textarea[placeholder*="Tell the story"]', `Description for memory ${i} that is long enough to pass validation`)
-      await page.fill('input[type="date"]', '2024-01-01')
-      await page.fill('input[placeholder="Your name"]', 'Contributor')
-      
+      await page.locator('#memory-title').fill(`Memory ${i}`)
+      await page.locator('#memory-description').fill(`Description for memory ${i} that is long enough to pass validation`)
+      await page.locator('#memory-date').fill('2024-01-01')
+      await page.locator('#memory-contributor-name').fill('Contributor')
+
       await page.locator('button:has-text("Add Memory")').click()
-      await expect(page.locator(`text=Memory ${i}`).first()).toBeVisible({ timeout: 3000 })
+      await expect(page.locator(`h3:has-text("Added Memories (${i})")`)).toBeVisible({ timeout: 5000 })
+      await expect(page.locator(`text=Memory ${i}`).first()).toBeVisible({ timeout: 5000 })
     }
-    
+
     const nextButton2 = page.locator('button:has-text("Next")').last()
     await expect(nextButton2).toBeEnabled({ timeout: 5000 })
+    await nextButton2.click()
+    await expect(page.locator('h2:has-text("Add Messages")')).toBeVisible({ timeout: 10000 })
   })
 
   /**
    * 🚀 PHASE 3: CRITICAL PATH E2E TEST
    * "Zero to Publish" - Complete user journey covering all 6 steps
-   * This test ensures the entire WishBloom creation pipeline works end-to-end
    */
   test('CRITICAL PATH: Complete Zero-to-Publish Flow', async ({ page }) => {
-    // Unique identifiers for this test run
     const timestamp = Date.now()
     const recipientName = `E2E Test User ${timestamp}`
     const creatorName = `Test Creator ${timestamp}`
-    
-    console.log(`🎬 Starting Critical Path Test for: ${recipientName}`)
 
     // ========================================
     // STEP 1: RECIPIENT INFORMATION
     // ========================================
     await page.goto('/create', { waitUntil: 'domcontentloaded' })
     await page.waitForLoadState('domcontentloaded')
-    await page.waitForTimeout(1000)
 
     const step1Header = page.locator('h2:has-text("Recipient Information")')
     await expect(step1Header).toBeVisible({ timeout: 10000 })
-    console.log('✅ Step 1 loaded')
 
-    // Fill recipient information
-    const recipientInput = page.locator('input[data-testid="recipient-name-input"]')
+    // Select essential-only cookies cleanly before filling out the wizard
+    const essentialBtn = page.getByTestId('cookie-essential-btn')
+    if (await essentialBtn.isVisible().catch(() => false)) {
+      await essentialBtn.click()
+      await expect(page.getByTestId('cookie-consent-banner')).toBeHidden()
+    }
+
+    const recipientInput = page.getByTestId('recipient-name-input')
     await recipientInput.fill(recipientName)
     await expect(recipientInput).toHaveValue(recipientName)
-    await recipientInput.blur() // ✅ STABILITY FIX: Force validation trigger
-    await page.waitForTimeout(500) // Wait for validation to complete
-    
-    const introTextarea = page.locator('textarea[data-testid="intro-message-textarea"]')
+    await recipientInput.blur()
+
+    const introTextarea = page.getByTestId('intro-message-textarea')
     const introMessage = `Happy Birthday ${recipientName}! This is a special day filled with love and memories. We've created this WishBloom to celebrate you and all the joy you bring to our lives.`
     await introTextarea.fill(introMessage)
     await expect(introTextarea).toHaveValue(introMessage)
-    await introTextarea.blur() // ✅ STABILITY FIX: Force validation trigger
-    await page.waitForTimeout(500) // Wait for validation to complete
-    
-    const creatorInput = page.locator('input[placeholder="Sarah"]')
+    await introTextarea.blur()
+
+    const creatorInput = page.locator('#created-by-name')
     await creatorInput.fill(creatorName)
     await expect(creatorInput).toHaveValue(creatorName)
-    await creatorInput.blur() // ✅ STABILITY FIX: Force validation trigger
-    await page.waitForTimeout(500) // Wait for validation to complete
-    
-    const step1NextButton = page.locator('button[data-testid="step1-next-button"]')
-    await expect(step1NextButton).toBeEnabled({ timeout: 10000 })
+    await creatorInput.blur()
+
+    const step1NextButton = page.getByTestId('step1-next-button')
+    await expect(step1NextButton).toBeEnabled({ timeout: 15000 })
     await step1NextButton.click()
-    console.log('✅ Step 1 completed')
 
     // ========================================
     // STEP 2: ADD MEMORIES (Minimum 3)
     // ========================================
-    await page.waitForTimeout(1000)
-    const step2Header = page.locator('h2:has-text("Add Memories")')
-    await expect(step2Header).toBeVisible({ timeout: 10000 })
-    console.log('✅ Step 2 loaded')
+    await expect(page.locator('h2:has-text("Add Memories")')).toBeVisible({ timeout: 10000 })
 
-    // Add 3 memories
     const memories = [
       { title: 'Coffee Shop Moment', description: 'Remember when we laughed so hard at that coffee shop? Those were the days filled with joy and endless conversations about life and dreams.', date: '2024-01-15' },
       { title: 'Beach Adventure', description: 'The time we went to the beach and built sandcastles. The sunset was beautiful and we made memories that will last forever in our hearts.', date: '2024-03-20' },
@@ -199,187 +251,99 @@ test.describe('WishBloom Creation Flow', () => {
     ]
 
     for (let i = 0; i < memories.length; i++) {
-      await page.waitForLoadState('domcontentloaded')
-      await page.waitForTimeout(500)
-      
-      await page.fill('input[placeholder*="Coffee Shop"]', memories[i].title)
-      await page.fill('textarea[placeholder*="Tell the story"]', memories[i].description)
-      await page.fill('input[type="date"]', memories[i].date)
-      await page.fill('input[placeholder="Your name"]', `Friend ${i + 1}`)
-      
-      const addMemoryButton = page.locator('button:has-text("Add Memory")')
-      await addMemoryButton.click()
-      
-      // Verify memory was added
-      await expect(page.locator(`text=${memories[i].title}`).first()).toBeVisible({ timeout: 3000 })
-      console.log(`✅ Memory ${i + 1}/3 added: ${memories[i].title}`)
+      await page.locator('#memory-title').fill(memories[i].title)
+      await page.locator('#memory-description').fill(memories[i].description)
+      await page.locator('#memory-date').fill(memories[i].date)
+      await page.locator('#memory-contributor-name').fill(`Friend ${i + 1}`)
+
+      await page.locator('button:has-text("Add Memory")').click()
+      await expect(page.locator(`h3:has-text("Added Memories (${i + 1})")`)).toBeVisible({ timeout: 5000 })
+      await expect(page.locator(`text=${memories[i].title}`).first()).toBeVisible({ timeout: 5000 })
     }
 
     const step2NextButton = page.locator('button:has-text("Next")').last()
     await expect(step2NextButton).toBeEnabled({ timeout: 5000 })
     await step2NextButton.click()
-    console.log('✅ Step 2 completed')
 
     // ========================================
-    // STEP 3: WRITE MESSAGES (Minimum 1)
+    // STEP 3: ADD MESSAGES (Minimum 1)
     // ========================================
-    await page.waitForTimeout(1000)
-    const step3Header = page.locator('h2:has-text("Write Messages")')
-    await expect(step3Header).toBeVisible({ timeout: 10000 })
-    console.log('✅ Step 3 loaded')
+    await expect(page.locator('h2:has-text("Add Messages")')).toBeVisible({ timeout: 10000 })
 
-    // Select Letter type
-    const letterTypeButton = page.locator('button:has-text("Letter")').first()
-    await letterTypeButton.click()
-    await page.waitForTimeout(300)
+    // Select Letter radio option
+    await page.locator('input[type="radio"][value="letter"]').check()
 
-    // Fill message form
-    const greetingInput = page.locator('input[placeholder*="Dear"]')
-    if (await greetingInput.count() > 0) {
-      const greeting = `Dear ${recipientName},`
-      await greetingInput.fill(greeting)
-      await expect(greetingInput).toHaveValue(greeting)
-      await greetingInput.blur() // ✅ STABILITY FIX: Force validation trigger
-      await page.waitForTimeout(300)
-    }
+    const greetingInput = page.locator('#message-greeting')
+    const greeting = `Dear ${recipientName},`
+    await greetingInput.fill(greeting)
+    await expect(greetingInput).toHaveValue(greeting)
 
-    const messageContent = `I wanted to take a moment to tell you how much you mean to me. Your kindness, laughter, and spirit have touched so many lives. On this special day, I wish you all the happiness in the world. May this year bring you closer to your dreams and fill your days with love and joy. You deserve all the wonderful things life has to offer. Thank you for being such an amazing person and friend.`
-    const contentTextarea = page.locator('textarea[placeholder*="Share your thoughts"]')
+    const messageContent = `I wanted to take a moment to tell you how much you mean to me. Your kindness, laughter, and spirit have touched so many lives. On this special day, I wish you all the happiness in the world.`
+    const contentTextarea = page.locator('#message-content')
     await contentTextarea.fill(messageContent)
     await expect(contentTextarea).toHaveValue(messageContent)
-    await contentTextarea.blur() // ✅ STABILITY FIX: Force validation trigger
-    await page.waitForTimeout(500)
-    
-    const closingInput = page.locator('input[placeholder*="With love"]')
-    if (await closingInput.count() > 0) {
-      const closing = 'With all my love,'
-      await closingInput.fill(closing)
-      await expect(closingInput).toHaveValue(closing)
-      await closingInput.blur() // ✅ STABILITY FIX: Force validation trigger
-      await page.waitForTimeout(300)
-    }
 
-    const signatureInput = page.locator('input[placeholder*="Your name"]')
+    const closingInput = page.locator('#message-closing')
+    await closingInput.fill('With all my love,')
+
+    const signatureInput = page.locator('#message-signature')
     await signatureInput.fill(creatorName)
     await expect(signatureInput).toHaveValue(creatorName)
-    await signatureInput.blur() // ✅ STABILITY FIX: Force validation trigger
-    await page.waitForTimeout(500)
 
-    const addMessageButton = page.locator('button:has-text("Add Message")')
-    await addMessageButton.click()
-    
-    // Verify message was added
-    await expect(page.locator('text="Message added successfully"').or(page.locator('div[role="status"]'))).toBeVisible({ timeout: 5000 }).catch(() => {
-      console.log('Message confirmation not shown, but proceeding...')
-    })
-    console.log('✅ Message added')
+    const contributorNameInput = page.locator('#message-contributor-name')
+    await contributorNameInput.fill(creatorName)
+    await expect(contributorNameInput).toHaveValue(creatorName)
 
-    await page.waitForTimeout(1000)
+    await page.locator('button:has-text("Add Message")').click()
+    await expect(page.locator('h3:has-text("Added Messages (1)")')).toBeVisible({ timeout: 5000 })
+    await expect(page.locator(`text=${messageContent}`).first()).toBeVisible({ timeout: 5000 })
+
     const step3NextButton = page.locator('button:has-text("Next")').last()
     await expect(step3NextButton).toBeEnabled({ timeout: 5000 })
     await step3NextButton.click()
-    console.log('✅ Step 3 completed')
 
     // ========================================
-    // STEP 4: SELECT WISHES
+    // STEP 4: CELEBRATION WISHES
     // ========================================
-    await page.waitForTimeout(1000)
-    const step4Header = page.locator('h2:has-text("Choose Wishes")')
-    await expect(step4Header).toBeVisible({ timeout: 10000 })
-    console.log('✅ Step 4 loaded')
+    await expect(page.locator('h2:has-text("Celebration Wishes")')).toBeVisible({ timeout: 10000 })
 
-    // Select at least 3 wishes
-    const wishCheckboxes = page.locator('input[type="checkbox"]')
-    const wishCount = await wishCheckboxes.count()
-    
-    // Select first 3 wishes
-    for (let i = 0; i < Math.min(3, wishCount); i++) {
-      await wishCheckboxes.nth(i).check()
-      await page.waitForTimeout(200)
-    }
-    console.log('✅ Wishes selected')
+    const wishInputs = page.locator('input[placeholder="Add a wish..."]')
+    const wishCount = await wishInputs.count()
+    expect(wishCount).toBeGreaterThanOrEqual(3)
 
-    await page.waitForTimeout(500)
+    await wishInputs.first().fill('Happy Birthday & Endless Joy!')
+    await wishInputs.nth(1).fill('So proud of you!')
+
     const step4NextButton = page.locator('button:has-text("Next")').last()
     await expect(step4NextButton).toBeEnabled({ timeout: 5000 })
     await step4NextButton.click()
-    console.log('✅ Step 4 completed')
 
     // ========================================
     // STEP 5: PREVIEW
     // ========================================
-    await page.waitForTimeout(1500)
-    const step5Header = page.locator('h2:has-text("Preview")').or(page.locator('text="Preview Your WishBloom"'))
-    await expect(step5Header).toBeVisible({ timeout: 10000 })
-    console.log('✅ Step 5 (Preview) loaded')
+    await expect(page.locator('h2:has-text("Preview Your WishBloom")')).toBeVisible({ timeout: 10000 })
+    await expect(page.locator(`text=${recipientName}`).first()).toBeVisible({ timeout: 5000 })
+    await expect(page.locator(`text=${memories[0].title}`).first()).toBeVisible({ timeout: 5000 })
 
-    // Verify preview shows recipient name
-    await expect(page.locator(`text=${recipientName}`)).toBeVisible({ timeout: 5000 })
-    
-    await page.waitForTimeout(1000)
-    const step5NextButton = page.locator('button:has-text("Looks Great")').or(page.locator('button:has-text("Next")').last())
-    await step5NextButton.click()
-    console.log('✅ Step 5 (Preview) completed')
-
-    // ========================================
-    // STEP 6: PUBLISH
-    // ========================================
-    await page.waitForTimeout(1500)
-    
-    // The publish step may have different variations
-    const publishButton = page.locator('button:has-text("Publish")').or(
-      page.locator('button:has-text("Create WishBloom")')
-    ).or(
-      page.locator('button[type="submit"]').last()
-    )
-
-    await expect(publishButton).toBeVisible({ timeout: 10000 })
-    console.log('✅ Step 6 (Publish) loaded')
-
-    // Click publish
+    const publishButton = page.locator('button:has-text("Publish WishBloom")')
+    await expect(publishButton).toBeEnabled({ timeout: 5000 })
     await publishButton.click()
-    console.log('🚀 Publish button clicked')
 
     // ========================================
-    // VERIFY: Redirect to Dashboard or View Page
+    // STEP 6: PUBLISH & VERIFY CREATED URL
     // ========================================
-    // Wait for navigation after publish
-    await page.waitForTimeout(3000)
-    
-    const currentUrl = page.url()
-    console.log(`Current URL after publish: ${currentUrl}`)
+    await expect(page.locator('h2:has-text("WishBloom Created!")')).toBeVisible({ timeout: 25000 })
 
-    // Should redirect to either dashboard or the unique WishBloom URL
-    const isDashboard = currentUrl.includes('/dashboard')
-    const isWishBloomView = !currentUrl.includes('/create') && !currentUrl.includes('/dashboard')
-    
-    expect(isDashboard || isWishBloomView).toBeTruthy()
-    console.log(`✅ Redirected to: ${isDashboard ? 'Dashboard' : 'WishBloom View Page'}`)
+    const publishedUrlInput = page.getByTestId('published-wishbloom-url')
+    await expect(publishedUrlInput).toBeVisible({ timeout: 5000 })
+    const publishedUrl = await publishedUrlInput.inputValue()
+    expect(publishedUrl).toMatch(/^https?:\/\/.+\/[a-zA-Z0-9_-]+$/)
 
-    // ========================================
-    // VERIFY: View the Published WishBloom
-    // ========================================
-    if (isDashboard) {
-      // If on dashboard, find and click the newly created WishBloom
-      await page.waitForTimeout(1000)
-      const wishbloomCard = page.locator(`text=${recipientName}`).first()
-      await expect(wishbloomCard).toBeVisible({ timeout: 10000 })
-      
-      // Click to view
-      await wishbloomCard.click()
-      await page.waitForTimeout(2000)
-    }
-
-    // Now we should be on the view page
-    // Verify the WishBloom displays correctly
-    await expect(page.locator(`text=${recipientName}`)).toBeVisible({ timeout: 10000 })
-    console.log('✅ WishBloom view page loaded')
-
-    // Verify memories are visible
-    await expect(page.locator(`text=${memories[0].title}`)).toBeVisible({ timeout: 5000 })
-    console.log('✅ Memories displayed')
-
-    console.log('🎉 CRITICAL PATH TEST COMPLETED SUCCESSFULLY!')
+    // Navigate to the published recipient keepsake page
+    await page.goto(publishedUrl, { waitUntil: 'domcontentloaded' })
+    await expect(page.locator(`text=${recipientName}`).first()).toBeVisible({ timeout: 10000 })
+    await expect(page.locator(`text=${introMessage}`).first()).toBeVisible({ timeout: 5000 })
+    await expect(page.locator(`text=${memories[0].title}`).first()).toBeVisible({ timeout: 5000 })
   })
 
   test('should validate required fields', async ({ page }) => {

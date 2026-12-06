@@ -54,7 +54,7 @@ export default function Navigation() {
   return (
     <>
       {/* Top Navigation Bar (Desktop + Mobile) */}
-      <nav className="fixed top-0 left-0 right-0 z-50 bg-warmCream-50/95 backdrop-blur-sm border-b border-warmCream-200">
+      <nav aria-label="Primary navigation" className="fixed top-0 left-0 right-0 z-50 bg-warmCream-50/95 backdrop-blur-sm border-b border-warmCream-200">
         <div className="container mx-auto px-4 py-3">
           <div className="flex items-center justify-between">
             {/* Logo */}
@@ -123,7 +123,7 @@ export default function Navigation() {
                           variant="ghost"
                           size="sm"
                           onClick={handleSignOut}
-                          className="gap-2 font-heading text-warmCream-600 hover:text-sepiaInk"
+                          className="gap-2 font-heading text-warmCream-700 hover:text-sepiaInk"
                           data-testid="nav-signout-btn"
                         >
                           <LogOut size={18} />
@@ -160,7 +160,7 @@ export default function Navigation() {
                       <Link href="/create">
                         <Button
                           size="sm"
-                          className="gap-2 font-heading bg-fadedGold hover:bg-fadedGold/90 text-white"
+                          className="gap-2 font-heading bg-fadedGold hover:bg-fadedGold/90 text-warmCream-900"
                           data-testid="nav-create-btn"
                         >
                           <Plus size={18} />
@@ -177,14 +177,14 @@ export default function Navigation() {
       </nav>
 
       {/* Bottom Navigation Bar (Mobile Only) */}
-      <nav className="md:hidden fixed bottom-0 left-0 right-0 z-50 bg-warmCream-50/95 backdrop-blur-sm border-t border-warmCream-200 pb-safe">
+      <nav aria-label="Mobile navigation" className="md:hidden fixed bottom-0 left-0 right-0 z-50 bg-warmCream-50/95 backdrop-blur-sm border-t border-warmCream-200 pb-safe">
         <div className="grid grid-cols-3 gap-1 px-2 py-2">
           {/* Home */}
           <Link href="/">
             <button
               className={`flex flex-col items-center justify-center gap-1 py-3 px-4 rounded-xl transition-all ${pathname === '/'
                   ? 'bg-fadedGold/20 text-sepiaInk'
-                  : 'text-warmCream-600 hover:bg-warmCream-200/50'
+                  : 'text-warmCream-700 hover:bg-warmCream-200/50'
                 }`}
               data-testid="bottom-nav-home"
             >
@@ -198,7 +198,7 @@ export default function Navigation() {
             <button
               className={`flex flex-col items-center justify-center gap-1 py-3 px-4 rounded-xl transition-all ${pathname === '/create'
                   ? 'bg-fadedGold/20 text-sepiaInk'
-                  : 'text-warmCream-600 hover:bg-warmCream-200/50'
+                  : 'text-warmCream-700 hover:bg-warmCream-200/50'
                 }`}
               data-testid="bottom-nav-create"
             >
@@ -215,7 +215,7 @@ export default function Navigation() {
                   <button
                     className={`flex flex-col items-center justify-center gap-1 py-3 px-4 rounded-xl transition-all ${pathname === '/dashboard'
                         ? 'bg-fadedGold/20 text-sepiaInk'
-                        : 'text-warmCream-600 hover:bg-warmCream-200/50'
+                        : 'text-warmCream-700 hover:bg-warmCream-200/50'
                       }`}
                     data-testid="bottom-nav-dashboard"
                   >
@@ -226,7 +226,7 @@ export default function Navigation() {
               ) : (
                 <button
                   onClick={handleSignIn}
-                  className="flex flex-col items-center justify-center gap-1 py-3 px-4 rounded-xl text-warmCream-600 hover:bg-warmCream-200/50 transition-all"
+                  className="flex flex-col items-center justify-center gap-1 py-3 px-4 rounded-xl text-warmCream-700 hover:bg-warmCream-200/50 transition-all"
                   data-testid="bottom-nav-signin"
                 >
                   <LogIn size={22} strokeWidth={2} />

@@ -82,13 +82,15 @@ export default function Step4Wishes() {
               <div className="flex-1">
                 <input
                   {...register(`celebrationWishPhrases.${index}.value` as const)}
+                  id={`celebration-wish-${index}`}
+                  aria-label={`Celebration wish ${index + 1}`}
                   type="text"
                   maxLength={VALIDATION_LIMITS.CELEBRATION_PHRASE_MAX_LENGTH}
-                  className="w-full bg-warmCream-50 border-2 border-warmCream-300 focus:border-fadedGold rounded-lg px-4 py-3 text-body font-body outline-none"
+                  className="w-full bg-warmCream-50 border-2 border-warmCream-300 focus:border-fadedGold rounded-lg px-4 py-3 text-body font-body outline-none scroll-mb-56 scroll-mt-24"
                   placeholder="Add a wish..."
                 />
                 {errors.celebrationWishPhrases?.[index]?.value && (
-                  <p className="text-caption text-fadedRose mt-1">
+                  <p className="text-caption text-red-700 mt-1">
                     {errors.celebrationWishPhrases[index]?.value?.message}
                   </p>
                 )}
@@ -96,15 +98,16 @@ export default function Step4Wishes() {
               <button
                 type="button"
                 onClick={() => remove(index)}
-                className="p-3 bg-fadedRose/20 text-fadedRose rounded-lg hover:bg-fadedRose/30 transition-colors"
+                aria-label={`Remove wish ${index + 1}`}
+                className="p-3 bg-red-50 text-red-800 rounded-lg hover:bg-red-100 transition-colors"
               >
-                <Trash2 size={20} />
+                <Trash2 size={20} aria-hidden="true" />
               </button>
             </div>
           ))}
 
           {errors.celebrationWishPhrases?.root && (
-            <p className="text-caption text-fadedRose">
+            <p className="text-caption text-red-700">
               {errors.celebrationWishPhrases.root.message}
             </p>
           )}
@@ -114,7 +117,7 @@ export default function Step4Wishes() {
           type="button"
           onClick={handleAddWish}
           disabled={fields.length >= VALIDATION_LIMITS.CELEBRATION_PHRASES_MAX}
-          className="px-6 py-3 bg-mossGreen text-warmCream-50 rounded-lg font-body font-semibold hover:shadow-colored-green transition-all flex items-center gap-2 disabled:opacity-50 disabled:cursor-not-allowed mb-8"
+          className="px-6 py-3 bg-mossGreen text-warmCream-50 rounded-lg font-body font-semibold hover:shadow-colored-green transition-all flex items-center gap-2 disabled:opacity-50 disabled:cursor-not-allowed mb-8 scroll-mb-56 md:scroll-mb-40 scroll-mt-24"
         >
           <Plus size={20} /> Add Wish
         </button>
@@ -123,13 +126,13 @@ export default function Step4Wishes() {
           <button
             type="button"
             onClick={() => store.previousStep()}
-            className="px-8 py-4 bg-warmCream-300 text-warmCream-800 rounded-xl text-h6 font-heading font-semibold hover:bg-warmCream-400 transition-all flex items-center gap-2"
+            className="px-8 py-4 bg-warmCream-300 text-warmCream-800 rounded-xl text-h6 font-heading font-semibold hover:bg-warmCream-400 transition-all flex items-center gap-2 scroll-mb-56 md:scroll-mb-40 scroll-mt-24"
           >
             <ArrowLeft size={20} /> Back
           </button>
           <button
             type="submit"
-            className="px-8 py-4 bg-burntSienna text-warmCream-50 rounded-xl text-h6 font-heading font-semibold hover:shadow-colored-gold transition-all flex items-center gap-2"
+            className="px-8 py-4 bg-burntSienna text-warmCream-50 rounded-xl text-h6 font-heading font-semibold hover:shadow-colored-gold transition-all flex items-center gap-2 scroll-mb-56 md:scroll-mb-40 scroll-mt-24"
           >
             Next <ArrowRight size={20} />
           </button>

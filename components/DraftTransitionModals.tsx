@@ -280,7 +280,7 @@ export default function DraftTransitionModals() {
             <Button
               type="button"
               onClick={handleBringDraftAndSignIn}
-              className="bg-fadedGold text-white hover:bg-fadedGold/90"
+              className="bg-fadedGold text-warmCream-900 hover:bg-fadedGold/90"
               data-testid="signin-transfer-draft-btn"
             >
               Bring Draft &amp; Sign In

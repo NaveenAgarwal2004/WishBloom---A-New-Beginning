@@ -71,8 +71,9 @@ export default async function BlogPage() {
   }
 
   return (
-    <main className="min-h-screen bg-warmCream-50 pt-20 pb-12 pb-bottom-nav md:pb-12 px-4 sm:px-6 lg:px-8">
-      <div className="max-w-4xl mx-auto">
+    <>
+      <main id="main-content" tabIndex={-1} className="min-h-screen bg-warmCream-50 pt-20 pb-12 pb-bottom-nav md:pb-12 px-4 sm:px-6 lg:px-8 focus:outline-none">
+        <div className="max-w-4xl mx-auto">
         <Link
           href="/"
           className="inline-flex items-center gap-2 text-body font-body text-warmCream-700 hover:text-sepiaInk transition-colors mb-12"
@@ -121,14 +122,15 @@ export default async function BlogPage() {
           
           {posts.length === 0 && (
             <div className="text-center py-12 bg-white/40 rounded-2xl border border-warmCream-200 border-dashed">
-              <p className="text-body font-body text-warmCream-600">
+              <p className="text-body font-body text-warmCream-700">
                 Check back soon for our first article!
               </p>
             </div>
           )}
         </div>
       </div>
+      </main>
       <Footer />
-    </main>
+    </>
   )
 }

@@ -67,7 +67,7 @@ export default function SignUpPage() {
   // Success state
   if (success) {
     return (
-      <div className="min-h-screen bg-gradient-to-br from-warmCream-50 via-rosePetal/10 to-lavenderMist/20 flex items-center justify-center p-4">
+      <main id="main-content" tabIndex={-1} className="min-h-screen bg-gradient-to-br from-warmCream-50 via-rosePetal/10 to-lavenderMist/20 flex items-center justify-center p-4 focus:outline-none">
         <motion.div
           initial={{ opacity: 0, scale: 0.9 }}
           animate={{ opacity: 1, scale: 1 }}
@@ -87,16 +87,16 @@ export default function SignUpPage() {
           <p className="text-body font-body text-warmCream-700 mb-2">
             Your account has been created successfully.
           </p>
-          <p className="text-body-sm font-body text-warmCream-600">
+          <p className="text-body-sm font-body text-warmCream-700">
             Signing you in...
           </p>
         </motion.div>
-      </div>
+      </main>
     )
   }
 
   return (
-    <div className="min-h-screen bg-gradient-to-br from-warmCream-50 via-rosePetal/10 to-lavenderMist/20 flex items-center justify-center p-4">
+    <main id="main-content" tabIndex={-1} className="min-h-screen bg-gradient-to-br from-warmCream-50 via-rosePetal/10 to-lavenderMist/20 flex items-center justify-center p-4 focus:outline-none">
       {/* Background Floral Decoration */}
       <div className="fixed inset-0 overflow-hidden pointer-events-none opacity-10">
         <div className="absolute top-10 right-10 w-64 h-64 bg-rosePetal rounded-full blur-3xl" />
@@ -181,7 +181,7 @@ export default function SignUpPage() {
                 <div className="w-full border-t border-warmCream-300" />
               </div>
               <div className="relative flex justify-center text-caption">
-                <span className="px-4 bg-white text-warmCream-600 font-body">or sign up with email</span>
+                <span className="px-4 bg-white text-warmCream-700 font-body">or sign up with email</span>
               </div>
             </div>
 
@@ -258,7 +258,7 @@ export default function SignUpPage() {
                              transition-all duration-200"
                   />
                 </div>
-                <p className="text-caption text-warmCream-600 mt-1 font-body">
+                <p className="text-caption text-warmCream-700 mt-1 font-body">
                   Must be at least 8 characters long
                 </p>
               </div>
@@ -298,7 +298,7 @@ export default function SignUpPage() {
               Already have an account?{' '}
               <Link
                 href="/auth/signin"
-                className="text-fadedGold hover:text-fadedGold/80 font-semibold underline transition-colors"
+                className="text-burntSienna hover:text-sepiaInk font-semibold underline transition-colors"
               >
                 Sign in
               </Link>
@@ -321,6 +321,6 @@ export default function SignUpPage() {
           </Link>
         </motion.div>
       </motion.div>
-    </div>
+    </main>
   )
 }

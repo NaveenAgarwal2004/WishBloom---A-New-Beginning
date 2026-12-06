@@ -33,7 +33,7 @@ export default function SignInBanner() {
       {/* Dismiss button */}
       <button
         onClick={() => setDismissed(true)}
-        className="absolute top-3 right-3 text-warmCream-600 hover:text-sepiaInk transition-colors"
+        className="absolute top-3 right-3 text-warmCream-700 hover:text-sepiaInk transition-colors"
         aria-label="Dismiss banner"
       >
         <X size={20} />
@@ -42,7 +42,7 @@ export default function SignInBanner() {
       <div className="flex gap-4 items-start pr-8">
         <div className="flex-shrink-0 mt-1">
           <div className="w-10 h-10 rounded-full bg-fadedGold/20 flex items-center justify-center">
-            <Info size={20} className="text-fadedGold" />
+            <Info size={20} className="text-sepiaInk" />
           </div>
         </div>
         <div className="flex-1">
@@ -56,7 +56,7 @@ export default function SignInBanner() {
             <Button
               size="sm"
               onClick={() => navigateWithTransferCheck('/api/auth/signin?callbackUrl=/create')}
-              className="bg-fadedGold hover:bg-fadedGold/90 text-white font-heading font-semibold"
+              className="bg-fadedGold hover:bg-fadedGold/90 text-warmCream-900 font-heading font-semibold"
             >
               Sign In
             </Button>

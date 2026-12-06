@@ -101,7 +101,7 @@ export default function AuthErrorPage() {
   const { title, message, suggestion } = getErrorDetails()
 
   return (
-    <div className="min-h-screen bg-gradient-to-br from-warmCream-50 via-rosePetal/10 to-lavenderMist/20 flex items-center justify-center p-4">
+    <main id="main-content" tabIndex={-1} className="min-h-screen bg-gradient-to-br from-warmCream-50 via-rosePetal/10 to-lavenderMist/20 flex items-center justify-center p-4 focus:outline-none">
       {/* Background Floral Decoration */}
       <div className="fixed inset-0 overflow-hidden pointer-events-none opacity-10">
         <div className="absolute top-10 right-10 w-64 h-64 bg-rosePetal rounded-full blur-3xl" />
@@ -215,7 +215,7 @@ export default function AuthErrorPage() {
               Need help?{' '}
               <a
                 href="mailto:support@wishbloom.com"
-                className="text-fadedGold hover:text-fadedGold/80 font-semibold underline transition-colors"
+                className="text-burntSienna hover:text-sepiaInk font-semibold underline transition-colors"
               >
                 Contact Support
               </a>
@@ -230,11 +230,11 @@ export default function AuthErrorPage() {
           transition={{ delay: 0.5 }}
           className="mt-6 text-center"
         >
-          <p className="text-body-sm font-body text-warmCream-600">
+          <p className="text-body-sm font-body text-warmCream-700">
             {APP_CONFIG.APP_NAME} - {APP_CONFIG.APP_TAGLINE}
           </p>
         </motion.div>
       </motion.div>
-    </div>
+    </main>
   )
 }

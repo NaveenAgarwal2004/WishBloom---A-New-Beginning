@@ -292,7 +292,7 @@ export default function DraftsSection() {
       <div className="mb-12">
         <Card className="bg-warmCream-50/30 border-warmCream-200/50">
           <CardContent className="py-12">
-            <div className="text-center text-warmCream-600">
+            <div className="text-center text-warmCream-700">
               <p className="font-body">Loading drafts...</p>
             </div>
           </CardContent>
@@ -313,10 +313,10 @@ export default function DraftsSection() {
         transition={{ duration: 0.5 }}
       >
         <h2 className="text-h4 font-heading font-bold text-sepiaInk mb-4 flex items-center gap-2">
-          <FileText size={24} className="text-warmCream-600" />
+          <FileText size={24} className="text-warmCream-700" />
           Your Drafts
         </h2>
-        <p className="text-body-sm font-body text-warmCream-600 mb-6">
+        <p className="text-body-sm font-body text-warmCream-700 mb-6">
           Continue working on unfinished WishBlooms
         </p>
 
@@ -337,19 +337,19 @@ export default function DraftsSection() {
                 <CardHeader className="pb-3">
                   <div className="flex items-start justify-between">
                     <div className="flex-1">
-                      <CardTitle className="text-h6 font-heading text-sepiaInk/80 mb-1">
+                      <CardTitle className="text-h6 font-heading text-sepiaInk mb-1">
                         {getRecipientName(draft)}
                       </CardTitle>
-                      <CardDescription className="text-body-sm font-body text-warmCream-600 flex items-center gap-2">
+                      <CardDescription className="text-body-sm font-body text-warmCream-700 flex items-center gap-2">
                         <Clock size={14} />
                         {formatDate(draft.lastUpdated)}
                       </CardDescription>
                     </div>
                     <div className="text-right">
-                      <div className="text-caption font-body text-warmCream-600 mb-1">
+                      <div className="text-caption font-body text-warmCream-700 mb-1">
                         {getStepLabel(draft.step)}
                       </div>
-                      <div className="text-body-sm font-heading font-bold text-fadedGold">
+                      <div className="text-body-sm font-heading font-bold text-burntSienna">
                         {draft.progress}%
                       </div>
                     </div>
@@ -369,7 +369,7 @@ export default function DraftsSection() {
                     <Button
                       size="sm"
                       onClick={() => handleResumeDraft(draft)}
-                      className="flex-1 bg-fadedGold/90 hover:bg-fadedGold text-white font-heading gap-2"
+                      className="flex-1 bg-fadedGold hover:bg-fadedGold/90 text-warmCream-900 font-heading gap-2"
                       data-testid={`resume-draft-${draft.id}`}
                     >
                       <Edit3 size={14} />

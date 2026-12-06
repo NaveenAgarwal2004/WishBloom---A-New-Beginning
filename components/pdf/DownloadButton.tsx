@@ -4,8 +4,7 @@ import { useState } from 'react'
 import { Download, Loader2 } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import { toast } from 'sonner'
-import { pdf } from '@react-pdf/renderer'
-import HeirloomDocument, { type WishBloomPdfDTO } from './HeirloomDocument'
+import type { WishBloomPdfDTO } from './HeirloomDocument'
 
 interface DownloadButtonProps {
   wishbloom: WishBloomPdfDTO
@@ -37,7 +36,11 @@ export default function DownloadButton({
       // Show loading toast
       toast.loading('Generating your heirloom PDF...', { id: 'pdf-generation' })
 
-      // Generate PDF blob
+      // Generate PDF blob (lazy-load PDF renderer only when requested)
+      const [{ pdf }, { default: HeirloomDocument }] = await Promise.all([
+        import('@react-pdf/renderer'),
+        import('./HeirloomDocument'),
+      ])
       const blob = await pdf(<HeirloomDocument wishbloom={wishbloom} />).toBlob()
       
       // Create download link

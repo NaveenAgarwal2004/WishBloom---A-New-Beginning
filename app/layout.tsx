@@ -62,7 +62,7 @@ const ebGaramond = localFont({
   ],
   variable: '--font-accent',
   display: 'swap',
-  preload: true,
+  preload: false,
 })
 
 const ibmPlexMono = localFont({
@@ -80,7 +80,7 @@ const ibmPlexMono = localFont({
   ],
   variable: '--font-mono',
   display: 'swap',
-  preload: true,
+  preload: false,
 })
 
 // ✅ Move viewport to separate export (Next.js 14.2+ standard)

@@ -1,9 +1,14 @@
 {
   "ci": {
     "collect": {
-      "startServerCommand": "npm run build && npm run start",
+      "startServerCommand": "npm run start",
+      "startServerReadyPattern": "Ready in",
+      "startServerReadyTimeout": 60000,
       "url": ["http://localhost:3000", "http://localhost:3000/create"],
-      "numberOfRuns": 3
+      "numberOfRuns": 3,
+      "settings": {
+        "chromeFlags": "--no-sandbox"
+      }
     },
     "assert": {
       "preset": "lighthouse:recommended",
@@ -19,7 +24,8 @@
       }
     },
     "upload": {
-      "target": "temporary-public-storage"
+      "target": "filesystem",
+      "outputDir": ".lighthouseci/reports"
     }
   }
 }

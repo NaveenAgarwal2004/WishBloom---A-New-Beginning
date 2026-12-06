@@ -139,12 +139,9 @@ export default function MemoryGallery({ memories }: MemoryGalleryProps) {
             data-testid="load-more-memories-button"
           >
             <span>Turn the Page</span>
-            <motion.div
-              animate={{ y: [0, 4, 0] }}
-              transition={{ duration: 1.5, repeat: Infinity, ease: 'easeInOut' }}
-            >
+            <div className="motion-safe:animate-bounce" aria-hidden="true">
               <ChevronDown className="w-5 h-5" />
-            </motion.div>
+            </div>
           </motion.button>
         </motion.div>
       )}
@@ -152,7 +149,7 @@ export default function MemoryGallery({ memories }: MemoryGalleryProps) {
       {/* Showing count indicator */}
       {memories.length > INITIAL_VISIBLE_COUNT && (
         <motion.p 
-          className="text-center mt-8 text-caption font-mono text-warmCream-600"
+          className="text-center mt-8 text-caption font-mono text-warmCream-700"
           initial={{ opacity: 0 }}
           animate={{ opacity: 1 }}
           transition={{ duration: 0.6, delay: 0.3 }}

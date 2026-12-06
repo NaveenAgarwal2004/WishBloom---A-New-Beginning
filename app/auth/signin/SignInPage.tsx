@@ -72,7 +72,7 @@ export default function SignInPage() {
   const errorMessage = getErrorMessage()
 
   return (
-    <div className="min-h-screen bg-gradient-to-br from-warmCream-50 via-rosePetal/10 to-lavenderMist/20 flex items-center justify-center p-4">
+    <main id="main-content" tabIndex={-1} className="min-h-screen bg-gradient-to-br from-warmCream-50 via-rosePetal/10 to-lavenderMist/20 flex items-center justify-center p-4 focus:outline-none">
       {/* Background Floral Decoration */}
       <div className="fixed inset-0 overflow-hidden pointer-events-none opacity-10">
         <div className="absolute top-10 right-10 w-64 h-64 bg-rosePetal rounded-full blur-3xl" />
@@ -157,7 +157,7 @@ export default function SignInPage() {
                 <div className="w-full border-t border-warmCream-300" />
               </div>
               <div className="relative flex justify-center text-caption">
-                <span className="px-4 bg-white text-warmCream-600 font-body">or sign in with email</span>
+                <span className="px-4 bg-white text-warmCream-700 font-body">or sign in with email</span>
               </div>
             </div>
 
@@ -246,7 +246,7 @@ export default function SignInPage() {
               Don&apos;t have an account?{' '}
               <Link
                 href="/auth/signup"
-                className="text-fadedGold hover:text-fadedGold/80 font-semibold underline transition-colors"
+                className="text-burntSienna hover:text-sepiaInk font-semibold underline transition-colors"
               >
                 Sign up
               </Link>
@@ -269,6 +269,6 @@ export default function SignInPage() {
           </Link>
         </motion.div>
       </motion.div>
-    </div>
+    </main>
   )
 }

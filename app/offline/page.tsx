@@ -15,7 +15,7 @@ export const dynamic = 'force-dynamic'
 
 export default function OfflinePage() {
   return (
-    <main className="min-h-screen bg-gradient-to-b from-warmCream-50 via-warmCream-100 to-rosePetal/5 flex items-center justify-center px-4 py-16">
+    <main id="main-content" tabIndex={-1} className="min-h-screen bg-gradient-to-b from-warmCream-50 via-warmCream-100 to-rosePetal/5 flex items-center justify-center px-4 py-16 focus:outline-none">
       <div className="max-w-2xl w-full text-center">
         {/* Floral Decoration - No animation to prevent build timeout */}
         <div className="mb-8 opacity-30">
@@ -33,7 +33,7 @@ export default function OfflinePage() {
               Your memories are safe, just reconnecting to the garden...
             </p>
             
-            <p className="text-body font-accent italic text-warmCream-600">
+            <p className="text-body font-accent italic text-warmCream-700">
               Please check your internet connection and try again.
             </p>
           </div>
@@ -41,7 +41,7 @@ export default function OfflinePage() {
           {/* Connection Status Indicator */}
           <div className="mt-12 inline-flex items-center gap-3 px-6 py-3 rounded-full bg-warmCream-200/50 border border-warmCream-300">
             <div className="w-2 h-2 rounded-full bg-fadedGold animate-pulse" />
-            <span className="text-caption font-mono text-warmCream-600 uppercase tracking-wider">
+            <span className="text-caption font-mono text-warmCream-700 uppercase tracking-wider">
               Waiting for connection
             </span>
           </div>

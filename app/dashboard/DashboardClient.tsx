@@ -124,7 +124,7 @@ export default function DashboardClient({
   }
 
   return (
-    <main className="container mx-auto px-4 py-12 md:py-16 max-w-7xl">
+    <main id="main-content" tabIndex={-1} className="container mx-auto px-4 py-12 md:py-16 max-w-7xl focus:outline-none">
       {/* Header */}
       <div className="mb-12">
         <motion.div
@@ -150,7 +150,7 @@ export default function DashboardClient({
           <Link href="/create">
             <Button
               size="lg"
-              className="bg-fadedGold hover:bg-fadedGold/90 text-white font-heading font-bold gap-2"
+              className="bg-fadedGold hover:bg-fadedGold/90 text-warmCream-900 font-heading font-bold gap-2"
             >
               <Plus size={20} />
               Create New WishBloom
@@ -236,7 +236,7 @@ export default function DashboardClient({
                 <Link href="/create">
                   <Button
                     size="lg"
-                    className="bg-fadedGold hover:bg-fadedGold/90 text-white font-heading font-bold gap-2"
+                    className="bg-fadedGold hover:bg-fadedGold/90 text-warmCream-900 font-heading font-bold gap-2"
                   >
                     <Plus size={20} />
                     Create Your First WishBloom
@@ -266,7 +266,7 @@ export default function DashboardClient({
                         <CardTitle className="text-h5 font-heading font-bold text-sepiaInk mb-2">
                           {bloom.recipientName}
                         </CardTitle>
-                        <CardDescription className="flex items-center gap-2 text-body-sm font-body text-warmCream-600">
+                        <CardDescription className="flex items-center gap-2 text-body-sm font-body text-warmCream-700">
                           <Calendar size={16} />
                           Created {formatDate(bloom.createdDate)}
                         </CardDescription>

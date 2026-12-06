@@ -59,7 +59,7 @@ export default function ContactPage() {
         type="application/ld+json"
         dangerouslySetInnerHTML={{ __html: JSON.stringify(contactJsonLd) }}
       />
-      <main className="min-h-screen bg-warmCream-50 pt-20 pb-12 pb-bottom-nav md:pb-12 px-4 sm:px-6 lg:px-8">
+      <main id="main-content" tabIndex={-1} className="min-h-screen bg-warmCream-50 pt-20 pb-12 pb-bottom-nav md:pb-12 px-4 sm:px-6 lg:px-8 focus:outline-none">
         <div className="max-w-2xl mx-auto">
           <Link
             href="/"
@@ -75,7 +75,7 @@ export default function ContactPage() {
               <h1 className="text-h2 md:text-h1 font-heading font-bold text-sepiaInk mb-3">
                 Get in Touch
               </h1>
-              <p className="text-body font-body text-warmCream-600 italic">
+              <p className="text-body font-body text-warmCream-700 italic">
                 A real person reads every message.
               </p>
             </header>
@@ -168,8 +168,8 @@ export default function ContactPage() {
             </div>
           </article>
         </div>
-        <Footer />
       </main>
+      <Footer />
     </>
   )
 }

@@ -193,7 +193,7 @@ const nextConfig = {
   },
 
   // ✅ Optimized webpack configuration
-  webpack(config, { dev, isServer }) {
+  webpack(config, { dev }) {
     if (dev) {
       config.watchOptions = {
         poll: 2000,
@@ -201,43 +201,7 @@ const nextConfig = {
         ignored: ['**/node_modules', '**/.git', '**/.next'],
       }
     }
-    
-    // Production build optimizations
-    if (!dev && !isServer) {
-      config.optimization = {
-        ...config.optimization,
-        splitChunks: {
-          chunks: 'all',
-          cacheGroups: {
-            default: false,
-            vendors: false,
-            // Vendor chunk for node_modules
-            vendor: {
-              name: 'vendor',
-              chunks: 'all',
-              test: /node_modules/,
-              priority: 20
-            },
-            // Common chunk for shared components
-            common: {
-              name: 'common',
-              minChunks: 2,
-              chunks: 'all',
-              priority: 10,
-              reuseExistingChunk: true,
-              enforce: true
-            },
-            // Framer Motion in separate chunk (heavy animation library)
-            framer: {
-              name: 'framer',
-              test: /[\\/]node_modules[\\/]framer-motion[\\/]/,
-              priority: 30
-            }
-          }
-        }
-      }
-    }
-    
+
     return config
   },
 

@@ -1,16 +1,18 @@
 
 import type { Metadata } from 'next'
+import dynamic from 'next/dynamic'
 import Hero from '@/components/Hero'
 import IntroMessage from '@/components/IntroMessage'
-import MemoryGallery from '@/components/MemoryGallery'
-import MessagesSection from '@/components/MessagesSection'
-import CelebrationSection from '@/components/CelebrationSection'
 import Footer from '@/components/Footer'
 import MusicControl from '@/components/MusicControl'
 import HomepageHero from '@/components/HomepageHero'
 import HomepageFAQ from '@/components/HomepageFAQ'
 import { sampleWishBloom } from '@/lib/sampleData'
 import { AudioProvider } from '@/context/AudioContext'
+
+const MemoryGallery = dynamic(() => import('@/components/MemoryGallery'))
+const MessagesSection = dynamic(() => import('@/components/MessagesSection'))
+const CelebrationSection = dynamic(() => import('@/components/CelebrationSection'))
 
 export const metadata: Metadata = {
   title: 'Free Birthday Memory Book Creator Online | WishBloom',
@@ -156,7 +158,7 @@ export default function App() {
       <AudioProvider>
         <MusicControl />
 
-        <main id="main-content" className="min-h-screen bg-warmCream-100 pt-16 pb-bottom-nav md:pb-0">
+        <main id="main-content" tabIndex={-1} className="min-h-screen bg-warmCream-100 pt-16 pb-bottom-nav md:pb-0 focus:outline-none">
           <HomepageHero />
           
           <div id="demo-section" className="border-t border-warmCream-200">
@@ -183,15 +185,15 @@ export default function App() {
               celebrationWishPhrases={sampleWishBloom.celebrationWishPhrases}
               contributors={sampleWishBloom.contributors}
             />
-
-            <Footer
-              contributors={sampleWishBloom.contributors}
-              createdDate={sampleWishBloom.createdDate}
-            />
           </div>
 
           <HomepageFAQ />
         </main>
+
+        <Footer
+          contributors={sampleWishBloom.contributors}
+          createdDate={sampleWishBloom.createdDate}
+        />
       </AudioProvider>
     </>
   )

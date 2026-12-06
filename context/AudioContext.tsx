@@ -48,7 +48,7 @@ export function AudioProvider({ children }: AudioProviderProps) {
       }
       audio.addEventListener('error', handleError)
 
-      // Preload sound effects (small files)
+      // Configure sound effects to load lazily on first playback rather than initial render
       const soundConfig: Record<string, string> = {
         'candle-blow': 'wav',
         'confetti-pop': 'wav',
@@ -59,7 +59,7 @@ export function AudioProvider({ children }: AudioProviderProps) {
       const loadedSounds: Record<string, HTMLAudioElement> = {}
       Object.entries(soundConfig).forEach(([name, ext]) => {
         const soundAudio = new Audio(`/audio/${name}.${ext}`)
-        soundAudio.preload = 'auto'
+        soundAudio.preload = 'none'
         soundAudio.volume = name === 'paper-rustle' ? 0.3 : 0.7 // Paper rustle is subtle
         soundAudio.addEventListener('error', () => {
           // Silently continue without this sound (expected in dev/test environments)
@@ -142,10 +142,13 @@ export function AudioProvider({ children }: AudioProviderProps) {
   const playSound = (soundName: 'candle-blow' | 'confetti-pop' | 'success-chime' | 'paper-rustle') => {
     if (!audioReady) return
 
-    const preloadedSound = soundsRef.current[soundName]
-    if (preloadedSound && preloadedSound.readyState >= 2) {
-      preloadedSound.currentTime = 0
-      preloadedSound.play().catch(() => {
+    const soundEffect = soundsRef.current[soundName]
+    if (soundEffect) {
+      if (soundEffect.preload === 'none') {
+        soundEffect.preload = 'auto'
+      }
+      soundEffect.currentTime = 0
+      soundEffect.play().catch(() => {
         // Silently fail - sound may be blocked or unavailable
       })
     }

@@ -1,7 +1,7 @@
 'use client'
 
-import { useState, useEffect } from 'react'
-import { motion, AnimatePresence } from 'framer-motion'
+import { useState, useEffect, useRef } from 'react'
+import { motion, AnimatePresence, useInView } from 'framer-motion'
 import { useBreathDetection } from '@/hooks/useBreathDetection'
 
 interface CakeComponentProps {
@@ -18,6 +18,8 @@ export default function CakeComponent({
   isCutting
 }: CakeComponentProps) {  
   const [showFallbackButton, setShowFallbackButton] = useState(false)
+  const containerRef = useRef<HTMLDivElement>(null)
+  const isInView = useInView(containerRef, { amount: 0.1 })
   
   const { isBlowing, error, requestPermission, hasPermission, supported, simulateBlow } = useBreathDetection()
 
@@ -49,7 +51,7 @@ export default function CakeComponent({
   }
 
   return (
-    <div className="relative max-w-2xl mx-auto px-4">
+    <div ref={containerRef} className="relative max-w-2xl mx-auto px-4">
       {/* Cake SVG */}
       <motion.div
         animate={isCutting ? {
@@ -134,11 +136,11 @@ export default function CakeComponent({
                         rx="6"
                         ry="14"
                         fill="url(#flameGradient)"
-                        animate={{
+                        animate={isInView ? {
                           scaleY: [1, 1.14, 0.86, 1.07, 1],
                           opacity: [1, 0.9, 1, 0.95, 1],
                           scaleX: [1, 1.08, 0.92, 1.03, 1]
-                        }}
+                        } : undefined}
                         transition={{
                           duration: 0.8 + randomFlicker,
                           repeat: Infinity,
@@ -153,10 +155,10 @@ export default function CakeComponent({
                         ry="6"
                         fill="#FFFACD"
                         opacity={0.8}
-                        animate={{
+                        animate={isInView ? {
                           scaleY: [1, 1.17, 0.83, 1.08, 1],
                           opacity: [0.8, 1, 0.7, 0.9, 0.8]
-                        }}
+                        } : undefined}
                         transition={{
                           duration: 0.6 + randomFlicker,
                           repeat: Infinity

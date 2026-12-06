@@ -110,109 +110,118 @@ export default function Step1Info() {
 
   return (
     <div className="max-w-3xl mx-auto">
-      <h2 className="text-h2 font-heading font-bold text-sepiaInk mb-8">Recipient Information</h2>
+      <h2 className="text-h2 font-heading font-bold text-sepiaInk mb-3">Recipient Information</h2>
+      <p className="text-body-lg font-body text-warmCream-700 mb-8">
+        Tell us who this keepsake book celebrates and write a heartfelt opening dedication.
+      </p>
 
       <form onSubmit={handleSubmit(onSubmit)} className="space-y-6">
         {/* Recipient Name */}
         <div>
-          <label className="text-body-sm font-body font-semibold text-sepiaInk mb-2 block">
+          <label htmlFor="recipient-name" className="text-body-sm font-body font-semibold text-sepiaInk mb-2 block">
             Recipient Name *
           </label>
           <input
             {...register('recipientName')}
+            id="recipient-name"
             type="text"
             maxLength={VALIDATION_LIMITS.RECIPIENT_NAME_MAX}
-            className="w-full bg-warmCream-50 border-2 border-warmCream-300 focus:border-fadedGold rounded-lg px-4 py-3 text-body font-body transition-colors outline-none"
+            className="w-full bg-warmCream-50 border-2 border-warmCream-300 focus:border-fadedGold rounded-lg px-4 py-3 text-body font-body transition-colors outline-none scroll-mb-56 scroll-mt-24"
             placeholder="Emma"
             data-testid="recipient-name-input"
           />
           {errors.recipientName && (
-            <p className="text-caption text-fadedRose mt-1">{errors.recipientName.message}</p>
+            <p className="text-caption text-red-700 mt-1">{errors.recipientName.message}</p>
           )}
-          <p className="text-caption text-warmCream-600 text-right mt-1">
+          <p className="text-caption text-warmCream-700 text-right mt-1">
             {recipientName?.length || 0}/{VALIDATION_LIMITS.RECIPIENT_NAME_MAX}
           </p>
         </div>
 
         {/* Age (optional) */}
         <div>
-          <label className="text-body-sm font-body font-semibold text-sepiaInk mb-2 block">
+          <label htmlFor="recipient-age" className="text-body-sm font-body font-semibold text-sepiaInk mb-2 block">
             Age (optional)
           </label>
           <input
             {...register('age', { valueAsNumber: true })}
+            id="recipient-age"
             type="number"
             min={VALIDATION_LIMITS.AGE_MIN}
             max={VALIDATION_LIMITS.AGE_MAX}
-            className="w-full bg-warmCream-50 border-2 border-warmCream-300 focus:border-fadedGold rounded-lg px-4 py-3 text-body font-body transition-colors outline-none"
+            className="w-full bg-warmCream-50 border-2 border-warmCream-300 focus:border-fadedGold rounded-lg px-4 py-3 text-body font-body transition-colors outline-none scroll-mb-56 scroll-mt-24"
             placeholder="25"
           />
           {errors.age && (
-            <p className="text-caption text-fadedRose mt-1">{errors.age.message}</p>
+            <p className="text-caption text-red-700 mt-1">{errors.age.message}</p>
           )}
         </div>
 
         {/* Creative Age Description */}
         <div>
-          <label className="text-body-sm font-body font-semibold text-sepiaInk mb-2 block">
+          <label htmlFor="creative-age-description" className="text-body-sm font-body font-semibold text-sepiaInk mb-2 block">
             Creative Age Description (optional)
           </label>
           <input
             {...register('creativeAgeDescription')}
+            id="creative-age-description"
             type="text"
             maxLength={VALIDATION_LIMITS.CREATIVE_AGE_MAX}
-            className="w-full bg-warmCream-50 border-2 border-warmCream-300 focus:border-fadedGold rounded-lg px-4 py-3 text-body font-body transition-colors outline-none"
+            className="w-full bg-warmCream-50 border-2 border-warmCream-300 focus:border-fadedGold rounded-lg px-4 py-3 text-body font-body transition-colors outline-none scroll-mb-56 scroll-mt-24"
             placeholder="Twenty-Five Rotations Around the Sun"
           />
         </div>
 
         {/* Intro Message */}
         <div>
-          <label className="text-body-sm font-body font-semibold text-sepiaInk mb-2 block">
+          <label htmlFor="intro-message" className="text-body-sm font-body font-semibold text-sepiaInk mb-2 block">
             Intro Message *
           </label>
           <textarea
             {...register('introMessage')}
+            id="intro-message"
             maxLength={VALIDATION_LIMITS.INTRO_MESSAGE_MAX}
             rows={8}
-            className="w-full bg-warmCream-50 border-2 border-warmCream-300 focus:border-fadedGold rounded-lg px-4 py-3 text-body font-body transition-colors outline-none resize-none"
+            className="w-full bg-warmCream-50 border-2 border-warmCream-300 focus:border-fadedGold rounded-lg px-4 py-3 text-body font-body transition-colors outline-none resize-none scroll-mb-56 scroll-mt-24"
             placeholder="Dear Emma, on this special day..."
             data-testid="intro-message-textarea"
           />
           {errors.introMessage && (
-            <p className="text-caption text-fadedRose mt-1">{errors.introMessage.message}</p>
+            <p className="text-caption text-red-700 mt-1">{errors.introMessage.message}</p>
           )}
-          <p className="text-caption text-warmCream-600 text-right mt-1">
+          <p className="text-caption text-warmCream-700 text-right mt-1">
             {introMessage?.length || 0}/{VALIDATION_LIMITS.INTRO_MESSAGE_MAX}
           </p>
         </div>
 
         {/* Your Name (optional) */}
         <div>
-          <label className="text-body-sm font-body font-semibold text-sepiaInk mb-2 block">
+          <label htmlFor="created-by-name" className="text-body-sm font-body font-semibold text-sepiaInk mb-2 block">
             Your Name
           </label>
           <input
             {...register('createdByName')}
+            id="created-by-name"
             type="text"
-            className="w-full bg-warmCream-50 border-2 border-warmCream-300 focus:border-fadedGold rounded-lg px-4 py-3 text-body font-body transition-colors outline-none"
+            className="w-full bg-warmCream-50 border-2 border-warmCream-300 focus:border-fadedGold rounded-lg px-4 py-3 text-body font-body transition-colors outline-none scroll-mb-56 scroll-mt-24"
             placeholder="Sarah"
           />
         </div>
 
         {/* Your Email (optional) */}
         <div>
-          <label className="text-body-sm font-body font-semibold text-sepiaInk mb-2 block">
+          <label htmlFor="created-by-email" className="text-body-sm font-body font-semibold text-sepiaInk mb-2 block">
             Your Email (optional)
           </label>
           <input
             {...register('createdByEmail')}
+            id="created-by-email"
             type="email"
-            className="w-full bg-warmCream-50 border-2 border-warmCream-300 focus:border-fadedGold rounded-lg px-4 py-3 text-body font-body transition-colors outline-none"
+            className="w-full bg-warmCream-50 border-2 border-warmCream-300 focus:border-fadedGold rounded-lg px-4 py-3 text-body font-body transition-colors outline-none scroll-mb-56 scroll-mt-24"
             placeholder="sarah@example.com"
           />
           {errors.createdByEmail && (
-            <p className="text-caption text-fadedRose mt-1">{errors.createdByEmail.message}</p>
+            <p className="text-caption text-red-700 mt-1">{errors.createdByEmail.message}</p>
           )}
         </div>
 
@@ -220,7 +229,7 @@ export default function Step1Info() {
         <button
           type="submit"
           disabled={!isValid}
-          className="mt-8 px-8 py-4 bg-burntSienna text-warmCream-50 rounded-xl text-h6 font-heading font-semibold disabled:opacity-50 disabled:cursor-not-allowed hover:shadow-colored-gold transition-all flex items-center gap-2 ml-auto"
+          className="mt-8 px-8 py-4 bg-burntSienna text-warmCream-50 rounded-xl text-h6 font-heading font-semibold disabled:opacity-50 disabled:cursor-not-allowed hover:shadow-colored-gold transition-all flex items-center gap-2 ml-auto scroll-mb-56 md:scroll-mb-40 scroll-mt-24"
           data-testid="step1-next-button"
         >
           Next <ArrowRight size={20} />

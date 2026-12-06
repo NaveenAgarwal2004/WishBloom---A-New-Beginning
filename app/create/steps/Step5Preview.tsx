@@ -55,7 +55,7 @@ export default function Step5Preview() {
         <button
           onClick={() => store.previousStep()}
           type="button"
-          className="px-8 py-4 bg-warmCream-300 text-warmCream-800 rounded-xl text-h6 font-heading font-semibold hover:bg-warmCream-400 transition-all flex items-center gap-2"
+          className="px-8 py-4 bg-warmCream-300 text-warmCream-800 rounded-xl text-h6 font-heading font-semibold hover:bg-warmCream-400 transition-all flex items-center gap-2 scroll-mb-56 md:scroll-mb-40 scroll-mt-24"
         >
           <ArrowLeft size={20} /> Back
         </button>
@@ -67,7 +67,7 @@ export default function Step5Preview() {
             variant="secondary"
             size="lg"
             label="Preview as PDF"
-            className="px-6 py-4 text-h6 font-heading font-semibold"
+            className="px-6 py-4 text-h6 font-heading font-semibold scroll-mb-56 md:scroll-mb-40 scroll-mt-24"
           />
           
           {/* Publish Button */}
@@ -79,7 +79,7 @@ export default function Step5Preview() {
               store.nextStep()
             }}
             type="button"
-            className="px-12 py-6 bg-gradient-to-r from-burntSienna to-fadedGold text-warmCream-50 rounded-2xl text-h5 font-heading font-bold shadow-dramatic hover:shadow-colored-gold transition-all"
+            className="px-12 py-6 bg-burntSienna text-warmCream-50 rounded-2xl text-h5 font-heading font-bold shadow-dramatic hover:bg-burntSienna/90 hover:shadow-colored-gold transition-all scroll-mb-56 md:scroll-mb-40 scroll-mt-24"
           >
             Publish WishBloom ✨
           </button>

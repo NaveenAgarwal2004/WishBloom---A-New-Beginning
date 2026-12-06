@@ -144,68 +144,71 @@ export default function Step2Memories() {
         <div className="space-y-6">
           <div className="grid md:grid-cols-2 gap-6">
             <div>
-              <label className="text-body-sm font-body font-semibold text-sepiaInk mb-2 block">
+              <label htmlFor="memory-title" className="text-body-sm font-body font-semibold text-sepiaInk mb-2 block">
                 Title *
               </label>
               <input
                 {...register('title')}
+                id="memory-title"
                 type="text"
-                className="w-full bg-white border-2 border-warmCream-300 focus:border-fadedGold rounded-lg px-4 py-3 text-body font-body outline-none"
+                className="w-full bg-white border-2 border-warmCream-300 focus:border-fadedGold rounded-lg px-4 py-3 text-body font-body outline-none scroll-mb-56 scroll-mt-24"
                 placeholder="The Coffee Shop Revelation"
               />
               {errors.title && (
-                <p className="text-caption text-fadedRose mt-1">{errors.title.message}</p>
+                <p className="text-caption text-red-700 mt-1">{errors.title.message}</p>
               )}
             </div>
             <div>
-              <label className="text-body-sm font-body font-semibold text-sepiaInk mb-2 block">
+              <label htmlFor="memory-date" className="text-body-sm font-body font-semibold text-sepiaInk mb-2 block">
                 Date *
               </label>
               <input
                 {...register('date')}
+                id="memory-date"
                 type="date"
-                className="w-full bg-white border-2 border-warmCream-300 focus:border-fadedGold rounded-lg px-4 py-3 text-body font-body outline-none"
+                className="w-full bg-white border-2 border-warmCream-300 focus:border-fadedGold rounded-lg px-4 py-3 text-body font-body outline-none scroll-mb-56 scroll-mt-24"
               />
               {errors.date && (
-                <p className="text-caption text-fadedRose mt-1">{errors.date.message}</p>
+                <p className="text-caption text-red-700 mt-1">{errors.date.message}</p>
               )}
             </div>
           </div>
 
           <div>
-            <label className="text-body-sm font-body font-semibold text-sepiaInk mb-2 block">
+            <label htmlFor="memory-description" className="text-body-sm font-body font-semibold text-sepiaInk mb-2 block">
               Description *
             </label>
             <textarea
               {...register('description')}
+              id="memory-description"
               maxLength={VALIDATION_LIMITS.MEMORY_DESCRIPTION_MAX}
               rows={6}
-              className="w-full bg-white border-2 border-warmCream-300 focus:border-fadedGold rounded-lg px-4 py-3 text-body font-body outline-none resize-none"
+              className="w-full bg-white border-2 border-warmCream-300 focus:border-fadedGold rounded-lg px-4 py-3 text-body font-body outline-none resize-none scroll-mb-56 scroll-mt-24"
               placeholder="Tell the story behind this memory..."
             />
             {errors.description && (
-              <p className="text-caption text-fadedRose mt-1">{errors.description.message}</p>
+              <p className="text-caption text-red-700 mt-1">{errors.description.message}</p>
             )}
           </div>
 
           <div>
-            <label className="text-body-sm font-body font-semibold text-sepiaInk mb-2 block">
+            <p className="text-body-sm font-body font-semibold text-sepiaInk mb-2 block">
               Image (optional)
-            </label>
+            </p>
             <ImageUploader
               onUpload={(url) => { setValue('imageUrl', url); setIsUploading(false) }}
               onUploadStart={() => setIsUploading(true)}
               existingImage={watch('imageUrl')}
             />
             {isUploading && (
-              <p className="text-caption text-fadedGold mt-1">⏳ Uploading image, please wait...</p>
+              <p className="text-caption text-burntSienna mt-1">⏳ Uploading image, please wait...</p>
             )}
           </div>
 
-          <div>
-            <label className="text-body-sm font-body font-semibold text-sepiaInk mb-2 block">
+          <fieldset>
+            <legend className="text-body-sm font-body font-semibold text-sepiaInk mb-2 block">
               Memory Type
-            </label>
+            </legend>
             <div className="flex gap-4">
               {MEMORY_TYPES.map((type) => (
                 <label key={type} className="flex items-center gap-2 cursor-pointer">
@@ -219,12 +222,12 @@ export default function Step2Memories() {
                 </label>
               ))}
             </div>
-          </div>
+          </fieldset>
 
-          <div>
-            <label className="text-body-sm font-body font-semibold text-sepiaInk mb-2 block">
+          <fieldset>
+            <legend className="text-body-sm font-body font-semibold text-sepiaInk mb-2 block">
               Tags
-            </label>
+            </legend>
             <div className="flex flex-wrap gap-3">
               {MEMORY_TAGS.map((tag) => (
                 <label key={tag} className="flex items-center gap-2 cursor-pointer">
@@ -245,35 +248,37 @@ export default function Step2Memories() {
                 </label>
               ))}
             </div>
-          </div>
+          </fieldset>
 
           <div className="grid md:grid-cols-2 gap-6">
             <div>
-              <label className="text-body-sm font-body font-semibold text-sepiaInk mb-2 block">
+              <label htmlFor="memory-contributor-name" className="text-body-sm font-body font-semibold text-sepiaInk mb-2 block">
                 Contributor Name *
               </label>
               <input
                 {...register('contributor.name')}
+                id="memory-contributor-name"
                 type="text"
-                className="w-full bg-white border-2 border-warmCream-300 focus:border-fadedGold rounded-lg px-4 py-3 text-body font-body outline-none"
+                className="w-full bg-white border-2 border-warmCream-300 focus:border-fadedGold rounded-lg px-4 py-3 text-body font-body outline-none scroll-mb-56 scroll-mt-24"
                 placeholder="Your name"
               />
               {errors.contributor?.name && (
-                <p className="text-caption text-fadedRose mt-1">{errors.contributor.name.message}</p>
+                <p className="text-caption text-red-700 mt-1">{errors.contributor.name.message}</p>
               )}
             </div>
             <div>
-              <label className="text-body-sm font-body font-semibold text-sepiaInk mb-2 block">
+              <label htmlFor="memory-contributor-email" className="text-body-sm font-body font-semibold text-sepiaInk mb-2 block">
                 Contributor Email (optional)
               </label>
               <input
                 {...register('contributor.email')}
+                id="memory-contributor-email"
                 type="email"
-                className="w-full bg-white border-2 border-warmCream-300 focus:border-fadedGold rounded-lg px-4 py-3 text-body font-body outline-none"
+                className="w-full bg-white border-2 border-warmCream-300 focus:border-fadedGold rounded-lg px-4 py-3 text-body font-body outline-none scroll-mb-56 scroll-mt-24"
                 placeholder="email@example.com"
               />
               {errors.contributor?.email && (
-                <p className="text-caption text-fadedRose mt-1">{errors.contributor.email.message}</p>
+                <p className="text-caption text-red-700 mt-1">{errors.contributor.email.message}</p>
               )}
             </div>
           </div>
@@ -281,7 +286,7 @@ export default function Step2Memories() {
           <button
             type="submit"
             disabled={isUploading}
-            className="px-6 py-3 bg-mossGreen text-warmCream-50 rounded-lg font-body font-semibold hover:shadow-colored-green transition-all flex items-center gap-2 disabled:opacity-50 disabled:cursor-not-allowed"
+            className="px-6 py-3 bg-mossGreen text-warmCream-50 rounded-lg font-body font-semibold hover:shadow-colored-green transition-all flex items-center gap-2 disabled:opacity-50 disabled:cursor-not-allowed scroll-mb-56 md:scroll-mb-40 scroll-mt-24"
           >
             {editingMemoryId ? <Check size={20} /> : <Plus size={20} />}
             {isUploading ? 'Uploading image...' : editingMemoryId ? 'Update Memory' : 'Add Memory'}
@@ -312,14 +317,14 @@ export default function Step2Memories() {
                   <button
                     onClick={() => handleEdit(memory)}
                     type="button"
-                    className="px-3 py-1 bg-fadedGold/20 text-fadedGold rounded font-body text-caption font-semibold hover:bg-fadedGold/30 transition-colors flex items-center gap-1"
+                    className="px-3 py-1 bg-fadedGold/25 text-sepiaInk rounded font-body text-caption font-semibold hover:bg-fadedGold/35 transition-colors flex items-center gap-1"
                   >
                     <Edit2 size={14} /> Edit
                   </button>
                   <button
                     onClick={() => store.deleteMemory(memory.id)}
                     type="button"
-                    className="px-3 py-1 bg-fadedRose/20 text-fadedRose rounded font-body text-caption font-semibold hover:bg-fadedRose/30 transition-colors flex items-center gap-1"
+                    className="px-3 py-1 bg-red-50 text-red-800 rounded font-body text-caption font-semibold hover:bg-red-100 transition-colors flex items-center gap-1"
                   >
                     <Trash2 size={14} /> Delete
                   </button>
@@ -331,7 +336,7 @@ export default function Step2Memories() {
       )}
 
       {!canProceed && (
-        <p className="text-body text-fadedRose mb-4">
+        <p className="text-body text-red-700 mb-4">
           Please add at least {VALIDATION_LIMITS.MEMORIES_MIN_REQUIRED} memories to continue
         </p>
       )}
@@ -340,7 +345,7 @@ export default function Step2Memories() {
         <button
           onClick={() => store.previousStep()}
           type="button"
-          className="px-8 py-4 bg-warmCream-300 text-warmCream-800 rounded-xl text-h6 font-heading font-semibold hover:bg-warmCream-400 transition-all flex items-center gap-2"
+          className="px-8 py-4 bg-warmCream-300 text-warmCream-800 rounded-xl text-h6 font-heading font-semibold hover:bg-warmCream-400 transition-all flex items-center gap-2 scroll-mb-56 md:scroll-mb-40 scroll-mt-24"
         >
           <ArrowLeft size={20} /> Back
         </button>
@@ -348,7 +353,7 @@ export default function Step2Memories() {
           onClick={handleNext}
           disabled={!canProceed}
           type="button"
-          className="px-8 py-4 bg-burntSienna text-warmCream-50 rounded-xl text-h6 font-heading font-semibold disabled:opacity-50 disabled:cursor-not-allowed hover:shadow-colored-gold transition-all flex items-center gap-2"
+          className="px-8 py-4 bg-burntSienna text-warmCream-50 rounded-xl text-h6 font-heading font-semibold disabled:opacity-50 disabled:cursor-not-allowed hover:shadow-colored-gold transition-all flex items-center gap-2 scroll-mb-56 md:scroll-mb-40 scroll-mt-24"
         >
           Next <ArrowRight size={20} />
         </button>

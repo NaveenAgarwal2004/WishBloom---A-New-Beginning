@@ -49,63 +49,44 @@ export default function Hero({ recipientName, creativeAgeDescription }: HeroProp
         />
       </motion.div>
 
-      {/* Paper texture overlay - Phase 2 Enhanced */}
-      <div className="absolute inset-0 opacity-25 mix-blend-multiply pointer-events-none" aria-hidden="true">
-        <svg width="100%" height="100%">
-          <defs>
-            <filter id="paper-texture-hero">
-              <feTurbulence type="fractalNoise" baseFrequency="0.65" numOctaves="4" stitchTiles="stitch" />
-              <feColorMatrix type="saturate" values="0" />
-            </filter>
-          </defs>
-          <rect width="100%" height="100%" filter="url(#paper-texture-hero)" />
-        </svg>
-      </div>
+      {/* Soft radial warm-paper depth overlay without heavy CPU SVG noise shader */}
+      <div className="absolute inset-0 bg-gradient-radial from-transparent via-warmCream-100/20 to-warmCream-200/40 pointer-events-none" aria-hidden="true" />
 
       {/* Main Content (no parallax - moves with scroll normally) */}
       <div className="relative z-10 text-center max-w-5xl mx-auto">
         <motion.h2
           className="font-heading font-bold text-sepiaInk mb-8"
           style={{ fontSize: 'clamp(48px, 10vw, 120px)' }}
-          initial={{ opacity: 0, scale: 0.8, rotate: -5 }}
-          animate={{ opacity: 1, scale: 1, rotate: 0 }}
-          transition={{ duration: 1, delay: 0.3, ease: [0.34, 1.56, 0.64, 1] }}
+          initial={{ opacity: 0, scale: 0.92 }}
+          whileInView={{ opacity: 1, scale: 1 }}
+          viewport={{ once: true, amount: 0.3 }}
+          transition={{ duration: 0.6 }}
         >
           {recipientName}
         </motion.h2>
 
-        <motion.svg
+        <svg
           className="mx-auto mb-12 w-full max-w-[400px]"
           viewBox="0 0 400 20"
-          initial={{ pathLength: 0 }}
-          animate={{ pathLength: 1 }}
-          transition={{ duration: 0.8, delay: 0.8 }}
+          aria-hidden="true"
         >
-          <motion.path
+          <path
             d="M 10 15 Q 100 5, 200 10 T 390 15"
             stroke="#D4A373"
             strokeWidth="5"
             fill="none"
             strokeLinecap="round"
           />
-        </motion.svg>
+        </svg>
 
         {creativeAgeDescription && (
-          <motion.p
-            className="text-h4 md:text-h3 font-body text-warmCream-700 mb-16"
-            initial={{ opacity: 0, y: 20 }}
-            animate={{ opacity: 1, y: 0 }}
-            transition={{ duration: 0.8, delay: 1.2 }}
-          >
+          <p className="text-h4 md:text-h3 font-body text-warmCream-700 mb-16">
             {creativeAgeDescription}
-          </motion.p>
+          </p>
         )}
 
         <motion.button
           className="px-12 py-6 bg-burntSienna text-warmCream-50 rounded-xl text-h5 md:text-h4 font-heading font-semibold shadow-dramatic hover:shadow-elevated transition-all duration-300 focus-visible-ring"
-          initial={{ opacity: 0, scale: shouldReduceMotion ? 1 : 0.8 }}
-          animate={{ opacity: 1, scale: 1 }}
-          transition={{ duration: shouldReduceMotion ? 0.01 : 0.6, delay: shouldReduceMotion ? 0 : 1.5 }}
           whileHover={shouldReduceMotion ? {} : {
             scale: 1.05,
             y: -8,
@@ -128,20 +109,16 @@ export default function Hero({ recipientName, creativeAgeDescription }: HeroProp
         </motion.button>
 
         <div className="mt-4">
-          <Link href="/create" data-testid="cta-create-link" className="underline text-fadedGold text-body">
+          <Link href="/create" data-testid="cta-create-link" className="underline text-burntSienna hover:text-sepiaInk text-body">
             Start creating →
           </Link>
         </div>
 
-        <motion.div
-          className="absolute bottom-8 left-1/2 -translate-x-1/2"
-          animate={{ y: [0, 10, 0] }}
-          transition={{ duration: 2, repeat: Infinity, ease: 'easeInOut' }}
-        >
-          <svg width="24" height="24" viewBox="0 0 24 24" fill="none" className="text-fadedGold">
+        <div className="absolute bottom-8 left-1/2 -translate-x-1/2 motion-safe:animate-bounce" aria-hidden="true">
+          <svg width="24" height="24" viewBox="0 0 24 24" fill="none" className="text-burntSienna">
             <path d="M12 5v14m0 0l-7-7m7 7l7-7" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" />
           </svg>
-        </motion.div>
+        </div>
       </div>
     </section>
   )

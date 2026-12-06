@@ -110,7 +110,7 @@ export default function Footer({ contributors = [], createdDate }: FooterProps) 
                 </button>
               </li>
               <li>
-                <span className="text-warmCream-600 text-xs block pt-2">
+                <span className="text-warmCream-700 text-xs block pt-2">
                   🔒 Your WishBloom is 100% private &amp; always free of ads.
                   This public blog may be supported by advertising.
                 </span>
@@ -194,7 +194,7 @@ export default function Footer({ contributors = [], createdDate }: FooterProps) 
         )}
 
         {/* Copyright & Sub-footer */}
-        <div className="border-t border-warmCream-300 pt-6 text-center text-xs text-warmCream-600 font-body">
+        <div className="border-t border-warmCream-300 pt-6 text-center text-xs text-warmCream-700 font-body">
           <p>© {currentYear} {APP_CONFIG.APP_NAME} • Made with 💛 by Naveen Agarwal. All rights reserved.</p>
         </div>
       </div>

@@ -32,7 +32,8 @@ export const metadata: Metadata = {
 
 export default function PrivacyPolicyPage() {
   return (
-    <main className="min-h-screen bg-warmCream-50 pt-20 pb-12 pb-bottom-nav md:pb-12 px-4 sm:px-6 lg:px-8">
+    <>
+      <main id="main-content" tabIndex={-1} className="min-h-screen bg-warmCream-50 pt-20 pb-12 pb-bottom-nav md:pb-12 px-4 sm:px-6 lg:px-8 focus:outline-none">
       <div className="max-w-4xl mx-auto">
         {/* Back Button */}
         <Link
@@ -51,7 +52,7 @@ export default function PrivacyPolicyPage() {
           <p className="text-body-lg font-body text-warmCream-700 italic">
             Your memories are precious. Here&apos;s how we protect them.
           </p>
-          <p className="text-caption font-body text-warmCream-600 mt-2">
+          <p className="text-caption font-body text-warmCream-700 mt-2">
             Last Updated: December 2024
           </p>
         </header>
@@ -61,7 +62,7 @@ export default function PrivacyPolicyPage() {
           {/* Introduction */}
           <section className="bg-white/60 backdrop-blur-sm rounded-2xl p-8 border border-warmCream-200 shadow-soft">
             <h2 className="text-h3 font-heading text-sepiaInk mb-4">Welcome to WishBloom</h2>
-            <p className="text-body-sm italic text-warmCream-600 mt-4">
+            <p className="text-body-sm italic text-warmCream-700 mt-4">
               At WishBloom, we believe in creating beautiful digital memories while respecting your privacy.
               This Privacy Policy explains how we collect, use, protect, and share information about you when
               you use our platform to create and share birthday memory experiences.
@@ -72,7 +73,7 @@ export default function PrivacyPolicyPage() {
           <section className="bg-white/60 backdrop-blur-sm rounded-2xl p-8 border border-warmCream-200 shadow-soft">
             <h2 className="text-h3 font-heading text-sepiaInk mb-4">Information We Collect</h2>
 
-            <h3 className="text-h5 font-heading text-fadedGold mt-6 mb-3">Information You Provide</h3>
+            <h3 className="text-h5 font-heading text-burntSienna mt-6 mb-3">Information You Provide</h3>
             <ul className="space-y-2 text-body font-body text-warmCream-700">
               <li><strong>Account Information:</strong> Name, email address, and password when you create an account</li>
               <li><strong>WishBloom Content:</strong> Photos, messages, letters, poems, and other content you upload or create</li>
@@ -80,7 +81,7 @@ export default function PrivacyPolicyPage() {
               <li><strong>Recipient Information:</strong> Names and details about birthday recipients</li>
             </ul>
 
-            <h3 className="text-h5 font-heading text-fadedGold mt-6 mb-3">Automatically Collected Information</h3>
+            <h3 className="text-h5 font-heading text-burntSienna mt-6 mb-3">Automatically Collected Information</h3>
             <ul className="space-y-2 text-body font-body text-warmCream-700">
               <li><strong>Usage Data:</strong> Pages visited, features used, time spent on the platform</li>
               <li><strong>Device Information:</strong> Browser type, operating system, IP address</li>
@@ -119,7 +120,7 @@ export default function PrivacyPolicyPage() {
                 <li>🚨 Regular security audits</li>
                 <li>🔐 Secure authentication via NextAuth.js</li>
               </ul>
-              <p className="text-body-sm italic text-warmCream-600 mt-4">
+              <p className="text-body-sm italic text-warmCream-700 mt-4">
                 While we implement strong security measures, no method of transmission over the Internet is 100% secure.
                 We cannot guarantee absolute security.
               </p>
@@ -157,7 +158,7 @@ export default function PrivacyPolicyPage() {
                 complete cross-system and uploaded media cleanup safeguards. To request verified
                 account deletion, data access, correction, or export, please contact us from your
                 registered email address at{' '}
-                <a href="mailto:agarwalnaveen9001@gmail.com" className="text-fadedGold hover:text-burntSienna underline">
+                <a href="mailto:agarwalnaveen9001@gmail.com" className="text-burntSienna hover:text-sepiaInk underline">
                   agarwalnaveen9001@gmail.com
                 </a>
                 . You can also review your WishBlooms in your{' '}
@@ -228,7 +229,8 @@ export default function PrivacyPolicyPage() {
         </article>
 
       </div>
+      </main>
       <Footer />
-    </main>
+    </>
   )
 }

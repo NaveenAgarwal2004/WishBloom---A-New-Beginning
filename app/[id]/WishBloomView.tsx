@@ -21,7 +21,7 @@ interface WishBloomViewProps {
 export default function WishBloomView({ wishbloom }: WishBloomViewProps) {
   if (!wishbloom) {
     return (
-      <main className="min-h-screen bg-warmCream-100 flex items-center justify-center">
+      <main id="main-content" tabIndex={-1} className="min-h-screen bg-warmCream-100 flex items-center justify-center focus:outline-none">
         <div className="text-center">
           <h1 className="text-h2 font-heading font-bold text-sepiaInk mb-4">
             WishBloom Not Found
@@ -59,7 +59,7 @@ export default function WishBloomView({ wishbloom }: WishBloomViewProps) {
     <>
       <MusicControl />
 
-      <main className="min-h-screen bg-warmCream-100">
+      <main id="main-content" tabIndex={-1} className="min-h-screen bg-warmCream-100 focus:outline-none">
         <Hero
           recipientName={wishbloom.recipientName || 'Friend'}
           age={wishbloom.age}
@@ -99,16 +99,16 @@ export default function WishBloomView({ wishbloom }: WishBloomViewProps) {
               variant="default"
               size="lg"
               label="Download Heirloom PDF"
-              className="px-8 py-6 bg-gradient-to-r from-burntSienna to-fadedGold text-warmCream-50 text-h6 font-heading font-bold shadow-dramatic hover:shadow-colored-gold transition-all"
+              className="px-8 py-6 bg-burntSienna text-warmCream-50 text-h6 font-heading font-bold shadow-dramatic hover:bg-burntSienna/90 hover:shadow-colored-gold transition-all"
             />
           </div>
         </section>
-
-        <Footer
-          contributors={contributors}
-          createdDate={wishbloom.createdDate || new Date().toISOString()}
-        />
       </main>
+
+      <Footer
+        contributors={contributors}
+        createdDate={wishbloom.createdDate || new Date().toISOString()}
+      />
     </>
   )
 }

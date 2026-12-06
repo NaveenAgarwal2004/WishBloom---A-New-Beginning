@@ -32,7 +32,8 @@ export const metadata: Metadata = {
 
 export default function TermsOfServicePage() {
   return (
-    <main className="min-h-screen bg-warmCream-50 pt-20 pb-12 pb-bottom-nav md:pb-12 px-4 sm:px-6 lg:px-8">
+    <>
+      <main id="main-content" tabIndex={-1} className="min-h-screen bg-warmCream-50 pt-20 pb-12 pb-bottom-nav md:pb-12 px-4 sm:px-6 lg:px-8 focus:outline-none">
       <div className="max-w-4xl mx-auto">
         {/* Back Button */}
         <Link
@@ -51,7 +52,7 @@ export default function TermsOfServicePage() {
           <p className="text-body-lg font-body text-warmCream-700 italic">
             Guidelines for creating and sharing beautiful memories
           </p>
-          <p className="text-caption font-body text-warmCream-600 mt-2">
+          <p className="text-caption font-body text-warmCream-700 mt-2">
             Last Updated: December 2024
           </p>
         </header>
@@ -100,7 +101,7 @@ export default function TermsOfServicePage() {
                 <li>⚠️ Notifying us immediately of any unauthorized access</li>
                 <li>📧 Providing a valid email address for important notifications</li>
               </ul>
-              <p className="mt-4 text-body-sm italic text-warmCream-600">
+              <p className="mt-4 text-body-sm italic text-warmCream-700">
                 WishBloom is not liable for any loss or damage arising from your failure to maintain account security.
               </p>
             </div>
@@ -110,7 +111,7 @@ export default function TermsOfServicePage() {
           <section className="bg-white/60 backdrop-blur-sm rounded-2xl p-8 border border-warmCream-200 shadow-soft">
             <h2 className="text-h3 font-heading text-sepiaInk mb-4">User Content and Conduct</h2>
 
-            <h3 className="text-h5 font-heading text-fadedGold mt-6 mb-3">Your Content</h3>
+            <h3 className="text-h5 font-heading text-burntSienna mt-6 mb-3">Your Content</h3>
             <p className="text-body font-body text-warmCream-700">
               You retain all ownership rights to the content you upload to WishBloom (photos, messages, letters, poems).
               However, by uploading content, you grant WishBloom a worldwide, non-exclusive, royalty-free license to:
@@ -122,7 +123,7 @@ export default function TermsOfServicePage() {
               <li>🛠️ Make backups for disaster recovery</li>
             </ul>
 
-            <h3 className="text-h5 font-heading text-fadedGold mt-6 mb-3">Content Guidelines</h3>
+            <h3 className="text-h5 font-heading text-burntSienna mt-6 mb-3">Content Guidelines</h3>
             <p className="text-body font-body text-warmCream-700 mb-3">
               <strong>You agree NOT to upload content that:</strong>
             </p>
@@ -301,7 +302,7 @@ export default function TermsOfServicePage() {
               If you have questions about these Terms of Service, please contact us:
             </p>
             <div className="space-y-2 text-body font-body text-warmCream-700">
-              <p><strong>Email:</strong> <a href="mailto:agarwalnaveen9001@gmail.com" className="text-fadedGold hover:text-burntSienna underline">agarwalnaveen9001@gmail.com</a></p>
+              <p><strong>Email:</strong> <a href="mailto:agarwalnaveen9001@gmail.com" className="text-burntSienna hover:text-sepiaInk underline">agarwalnaveen9001@gmail.com</a></p>
               <p><strong>Project:</strong> WishBloom - A New Beginning</p>
             </div>
             <p className="text-body font-body text-warmCream-700 mt-6 italic">
@@ -312,7 +313,8 @@ export default function TermsOfServicePage() {
         </article>
 
       </div>
+      </main>
       <Footer />
-    </main>
+    </>
   )
 }

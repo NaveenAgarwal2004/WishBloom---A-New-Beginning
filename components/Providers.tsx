@@ -1,6 +1,7 @@
 'use client'
 
 import { SessionProvider, useSession } from 'next-auth/react'
+import { MotionConfig } from 'framer-motion'
 import { ReactNode, useEffect } from 'react'
 import useWishBloomStore from '@/store/useWishBloomStore'
 import {
@@ -54,8 +55,10 @@ function DraftScopeSynchronizer() {
 export default function Providers({ children }: { children: ReactNode }) {
   return (
     <SessionProvider>
-      <DraftScopeSynchronizer />
-      {children}
+      <MotionConfig reducedMotion="user">
+        <DraftScopeSynchronizer />
+        {children}
+      </MotionConfig>
     </SessionProvider>
   )
 }

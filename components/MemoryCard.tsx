@@ -125,7 +125,7 @@ function StandardMemoryCard({ memory, rotation, index }: MemoryCardComponentProp
               src={memory.imageUrl}
               alt={memory.title}
               fill
-              priority={index === 0}
+              loading="lazy"
               sizes="(max-width: 768px) 100vw, (max-width: 1200px) 50vw, 33vw"
               className="object-cover shadow-medium group-hover:shadow-elevated transition-shadow duration-300"
               style={{ clipPath: 'polygon(3% 2%, 98% 0%, 97% 98%, 1% 97%)' }}
@@ -188,22 +188,9 @@ function StandardMemoryCard({ memory, rotation, index }: MemoryCardComponentProp
 
       {/* Footer */}
       <div className="border-t-2 border-warmCream-300 pt-4 flex justify-between items-center">
-        <span className="font-accent italic text-fadedGold text-body-sm">
+        <span className="font-accent italic text-burntSienna text-body-sm">
           &mdash; {memory.contributor.name}
         </span>
-      </div>
-
-      {/* Paper texture overlay */}
-      <div className="absolute inset-0 opacity-10 rounded-xl pointer-events-none">
-        <svg width="100%" height="100%">
-          <defs>
-            <filter id={`paper-${memory.id}`}>
-              <feTurbulence type="fractalNoise" baseFrequency="0.9" numOctaves="4" />
-              <feColorMatrix type="saturate" values="0" />
-            </filter>
-          </defs>
-          <rect width="100%" height="100%" filter={`url(#paper-${memory.id})`} />
-        </svg>
       </div>
     </motion.article>
   )
@@ -259,7 +246,7 @@ function FeaturedMemoryCard({ memory, rotation, index }: MemoryCardComponentProp
               src={memory.imageUrl}
               alt={memory.title}
               fill
-              priority={index === 0}
+              loading="lazy"
               sizes="(max-width: 768px) 100vw, (max-width: 1200px) 80vw, 66vw"
               className="object-cover rounded-2xl shadow-high"
               style={{ clipPath: 'polygon(2% 1%, 99% 0%, 98% 99%, 1% 98%)' }}

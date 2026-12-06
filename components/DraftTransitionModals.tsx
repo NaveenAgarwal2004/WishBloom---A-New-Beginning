@@ -15,9 +15,12 @@ import useWishBloomStore from '@/store/useWishBloomStore'
 import {
   ACCOUNT_SCOPE_HEADER,
   type SessionScopeInput,
+  abortRegisteredDraftRequests,
+  createDraftCreationId,
   hasPendingUnsyncedWork,
   isHydratedScopeReady,
   isScopeTransitionInProgress,
+  registerActiveRequestAbort,
   resolveSessionStorageScope,
   sanitizeDraftForLocalStorage,
   stageAnonymousDraftTransfer,
@@ -108,10 +111,17 @@ export default function DraftTransitionModals() {
 
     setSavingBeforeLogout(true)
     setSaveError(null)
+    abortRegisteredDraftRequests()
     const controller = new AbortController()
+    const unregister = registerActiveRequestAbort(controller)
 
     try {
       const store = useWishBloomStore.getState()
+      const scheduledDraftId = store.draftId
+      const scheduledCreationId = store.creationId
+      const scheduledRevision = store.cloudRevision
+      const scheduledEditSeq = store.syncEditSeq
+
       const payload = sanitizeDraftForLocalStorage({
         recipientName: store.recipientName,
         age: store.age,
@@ -141,20 +151,36 @@ export default function DraftTransitionModals() {
           [ACCOUNT_SCOPE_HEADER]: storageScope,
         },
         body: JSON.stringify({
+          draftId: scheduledDraftId,
+          creationId: scheduledCreationId,
+          expectedRevision: scheduledRevision,
           step: store.currentStep,
           progress,
           payload,
         }),
       })
 
-      if (!response.ok) {
-        const errData = (await response.json().catch(() => null)) as { error?: string } | null
-        setSaveError(errData?.error || 'Could not save draft to your account before signing out.')
+      const resData = (await response.json().catch(() => null)) as {
+        success?: boolean
+        error?: string
+        draft?: { id?: string; creationId?: string | null; revision?: number }
+      } | null
+
+      if (!response.ok || !resData?.success) {
+        setSaveError(resData?.error || 'Could not save draft to your account before signing out.')
         setSavingBeforeLogout(false)
         return
       }
 
-      store.markCloudSynced()
+      store.markCloudSynced({
+        draftId: resData.draft?.id ?? scheduledDraftId,
+        creationId: resData.draft?.creationId || scheduledCreationId,
+        revision:
+          typeof resData.draft?.revision === 'number'
+            ? resData.draft.revision
+            : scheduledRevision + 1,
+        syncedEditSeq: scheduledEditSeq,
+      })
       const pending = signOutReq
       setSignOutReq(null)
       await pending.onConfirmLogout()
@@ -163,6 +189,8 @@ export default function DraftTransitionModals() {
         error instanceof Error ? error.message : 'Network error while saving draft to your account.'
       )
       setSavingBeforeLogout(false)
+    } finally {
+      unregister()
     }
   }
 
@@ -177,6 +205,9 @@ export default function DraftTransitionModals() {
     if (!anonReq) return
     const state = useWishBloomStore.getState()
     stageAnonymousDraftTransfer({
+      draftId: null,
+      creationId: createDraftCreationId(),
+      cloudRevision: 0,
       currentStep: state.currentStep,
       recipientName: state.recipientName,
       age: state.age,

@@ -606,3 +606,117 @@ test.describe('Performance', () => {
     expect(criticalErrors).toHaveLength(0)
   })
 })
+
+test.describe('Draft Integrity & Dashboard Lifecycle Regressions', () => {
+  test('Scenario 3A/3B/3H: preserves existing drafts across anonymous import, loads Dashboard after sign-out/sign-in, and scopes multi-draft edits', async ({
+    page,
+    baseURL,
+  }) => {
+    const uniqueSuffix = Date.now()
+    const email = `e2e-draft-${uniqueSuffix}@example.com`
+    const password = 'DraftIntegrityPass123!'
+    const origin = baseURL || 'http://127.0.0.1:3000'
+
+    const signupRes = await page.request.post(`${origin}/api/auth/signup`, {
+      data: { name: 'E2E Author', email, password },
+    })
+    expect(signupRes.status()).toBe(201)
+
+    await page.goto('/auth/signin?callbackUrl=/dashboard', { waitUntil: 'domcontentloaded' })
+    await page.locator('input#email').fill(email)
+    await page.locator('input#password').fill(password)
+    await Promise.all([
+      page.waitForURL((u) => u.pathname.startsWith('/dashboard'), { timeout: 20000 }),
+      page.locator('button[type="submit"]').click(),
+    ])
+
+    // Seed two distinct cloud drafts for this authenticated user via API
+    const olderRes = await page.request.post(`${origin}/api/drafts`, {
+      headers: { origin },
+      data: {
+        draftId: null,
+        creationId: `cr_e2e_older_${uniqueSuffix}`,
+        expectedRevision: 0,
+        step: 1,
+        progress: 20,
+        payload: {
+          recipientName: 'Older Account Draft',
+          introMessage: 'First unfinished account draft that must remain safe.',
+        },
+      },
+    })
+    expect(olderRes.status()).toBe(200)
+    const olderDraftId = (await olderRes.json()).draft.id as string
+
+    await page.waitForTimeout(30)
+
+    const newerRes = await page.request.post(`${origin}/api/drafts`, {
+      headers: { origin },
+      data: {
+        draftId: null,
+        creationId: `cr_e2e_newer_${uniqueSuffix}`,
+        expectedRevision: 0,
+        step: 1,
+        progress: 20,
+        payload: {
+          recipientName: 'Newer Untouched Draft',
+          introMessage: 'Second newer account draft that must never be clobbered.',
+        },
+      },
+    })
+    expect(newerRes.status()).toBe(200)
+    const newerDraftId = (await newerRes.json()).draft.id as string
+
+    // Sign out cleanly, create an anonymous guest draft, and import it into Account A
+    await page.getByTestId('nav-signout-btn').click()
+    await page.waitForURL((u) => u.pathname === '/', { timeout: 15000 })
+
+    await page.goto('/create', { waitUntil: 'domcontentloaded' })
+    const consentAccept = page.getByTestId('cookie-accept-btn')
+    if (await consentAccept.isVisible({ timeout: 2000 }).catch(() => false)) {
+      await consentAccept.click()
+    }
+    await page.getByTestId('recipient-name-input').fill('Guest Imported Draft')
+    await page.getByTestId('intro-message-textarea').fill('Guest draft brought safely into authenticated account.')
+
+    await page.getByTestId('nav-signin-btn').click()
+    await page.getByTestId('signin-transfer-draft-btn').click()
+    await page.waitForURL((u) => u.pathname.startsWith('/auth/signin'), { timeout: 15000 })
+    await page.locator('input#email').fill(email)
+    await page.locator('input#password').fill(password)
+    await Promise.all([
+      page.waitForURL((u) => u.pathname.startsWith('/create'), { timeout: 20000 }),
+      page.locator('button[type="submit"]').click(),
+    ])
+
+    await expect(page.getByTestId('anonymous-transfer-prompt')).toBeVisible({ timeout: 10000 })
+    await page.getByTestId('confirm-anonymous-transfer-btn').click()
+    await expect(page.getByTestId('anonymous-transfer-success')).toBeVisible({ timeout: 10000 })
+
+    // Verify all 3 drafts exist in /dashboard (and Dashboard does not hang after Sign Out -> Sign In!)
+    await page.goto('/dashboard', { waitUntil: 'domcontentloaded' })
+    await expect(page.getByTestId(`resume-draft-${olderDraftId}`)).toBeVisible({ timeout: 10000 })
+    await expect(page.getByTestId(`resume-draft-${newerDraftId}`)).toBeVisible({ timeout: 10000 })
+    await expect(page.locator('text=Guest Imported Draft').first()).toBeVisible({ timeout: 10000 })
+
+    // Scenario 3H: Resume older draft and edit -> ONLY olderDraftId updates; newerDraftId stays unchanged
+    await page.getByTestId(`resume-draft-${olderDraftId}`).click()
+    await page.waitForURL((u) => u.pathname.startsWith('/create'), { timeout: 15000 })
+    await page.getByTestId('recipient-name-input').fill('Older Account Draft Edited')
+    await expect(page.locator('text=✓ Saved').or(page.locator('text=• Saved')).first()).toBeVisible({ timeout: 10000 })
+
+    const listRes = await page.request.get(`${origin}/api/drafts`)
+    expect(listRes.status()).toBe(200)
+    const draftsList = (await listRes.json()).drafts as Array<{
+      id: string
+      payload: { recipientName?: string }
+    }>
+    expect(draftsList).toHaveLength(3)
+    expect(draftsList.find((d) => d.id === olderDraftId)?.payload.recipientName).toBe(
+      'Older Account Draft Edited'
+    )
+    expect(draftsList.find((d) => d.id === newerDraftId)?.payload.recipientName).toBe(
+      'Newer Untouched Draft'
+    )
+  })
+})

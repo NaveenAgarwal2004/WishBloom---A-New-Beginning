@@ -69,6 +69,50 @@ export default function Step1Info() {
     },
   })
 
+  // ✅ Sync actual user edits immediately so Step 1 autosaves and transition prompts never miss in-progress work
+  useEffect(() => {
+    const subscription = watch((values, { name, type }) => {
+      if (type !== 'change' || !name) return
+      const currentState = useWishBloomStore.getState()
+      if (name === 'recipientName') {
+        const nextVal = values.recipientName || ''
+        if (nextVal !== currentState.recipientName) {
+          currentState.setRecipientName(nextVal)
+        }
+      } else if (name === 'introMessage') {
+        const nextVal = values.introMessage || ''
+        if (nextVal !== currentState.introMessage) {
+          currentState.setIntroMessage(nextVal)
+        }
+      } else if (name === 'age') {
+        const nextAge =
+          typeof values.age === 'number' && !Number.isNaN(values.age) ? values.age : null
+        if (nextAge !== currentState.age) {
+          currentState.setAge(nextAge)
+        }
+      } else if (name === 'creativeAgeDescription') {
+        const nextVal = values.creativeAgeDescription || ''
+        if (nextVal !== currentState.creativeAgeDescription) {
+          currentState.setCreativeAgeDescription(nextVal)
+        }
+      } else if (name === 'createdByName' || name === 'createdByEmail') {
+        const nextName = values.createdByName || ''
+        const nextEmail = values.createdByEmail || ''
+        if (
+          nextName !== currentState.createdBy.name ||
+          nextEmail !== (currentState.createdBy.email || '')
+        ) {
+          currentState.setCreatedBy({
+            ...currentState.createdBy,
+            name: nextName,
+            email: nextEmail,
+          })
+        }
+      }
+    })
+    return () => subscription.unsubscribe()
+  }, [watch])
+
   // ✅ Auto-populate creator info from session if logged in
   useEffect(() => {
     if (session?.user && !store.createdBy.id) {

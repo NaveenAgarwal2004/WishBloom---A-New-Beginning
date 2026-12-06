@@ -12,6 +12,8 @@ export interface IDraftOwnership {
 export interface IDraft extends Document {
   userId: string
   ownership?: IDraftOwnership
+  creationId?: string
+  revision: number
   step: number
   progress: number
   payload: {
@@ -56,6 +58,16 @@ const DraftSchema = new Schema<IDraft>(
     ownership: {
       type: DraftOwnershipSchema,
     },
+    creationId: {
+      type: String,
+      trim: true,
+      maxlength: 64,
+    },
+    revision: {
+      type: Number,
+      default: 1,
+      min: 1,
+    },
     step: {
       type: Number,
       default: 1,
@@ -90,6 +102,17 @@ const DraftSchema = new Schema<IDraft>(
 
 DraftSchema.index({ userId: 1, updatedAt: -1 })
 DraftSchema.index({ 'ownership.ownerKey': 1, updatedAt: -1 })
+DraftSchema.index(
+  { 'ownership.ownerKey': 1, creationId: 1 },
+  {
+    unique: true,
+    partialFilterExpression: {
+      'ownership.ownerKey': { $type: 'string' },
+      creationId: { $type: 'string' },
+    },
+    name: 'draft_owner_creation_id_unique',
+  }
+)
 
 DraftSchema.pre('save', function (next) {
   this.lastUpdated = new Date()

@@ -12,6 +12,7 @@ import mongoose from 'mongoose'
 import dbConnect from '../lib/mongodb'
 import WishBloom from '../models/WishBloom'
 import User from '../models/User'
+import Draft from '../models/Draft'
 
 mongoose.set('strictQuery', false)
 async function createIndexes() {
@@ -43,6 +44,25 @@ async function createIndexes() {
       await User.collection.createIndex({ createdAt: -1 })
       await User.collection.createIndex({ role: 1 })
       console.log('✅ User indexes created')
+    }
+
+    if (Draft) {
+      console.log('📊 Creating Draft indexes...')
+      await Draft.collection.createIndex({ userId: 1, updatedAt: -1 })
+      await Draft.collection.createIndex({ 'ownership.ownerKey': 1, updatedAt: -1 })
+      await Draft.collection.createIndex({ expiresAt: 1 })
+      await Draft.collection.createIndex(
+        { 'ownership.ownerKey': 1, creationId: 1 },
+        {
+          unique: true,
+          partialFilterExpression: {
+            'ownership.ownerKey': { $type: 'string' },
+            creationId: { $type: 'string' },
+          },
+          name: 'draft_owner_creation_id_unique',
+        }
+      )
+      console.log('✅ Draft indexes created')
     }
 
     // List all indexes to verify

@@ -1,8 +1,8 @@
 'use client'
 
-import { useState, useEffect, useRef, useCallback } from 'react'
+import { useState, useEffect, useRef } from 'react'
 import { motion } from 'framer-motion'
-import { Edit3, Trash2, Clock, FileText } from 'lucide-react'
+import { Edit3, Trash2, Clock, FileText, RefreshCw, AlertCircle } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card'
 import { useToast } from '@/hooks/use-toast'
@@ -12,8 +12,13 @@ import useWishBloomStore from '@/store/useWishBloomStore'
 import type { IMemory, IMessage } from '@/models/WishBloom'
 import {
   ACCOUNT_SCOPE_HEADER,
+  DRAFT_CREATION_ID_REGEX,
   type SessionScopeInput,
+  type StorageScope,
+  abortRegisteredDraftRequests,
+  createDraftCreationId,
   getActiveStorageScope,
+  getScopedDraftKey,
   isHydratedScopeReady,
   isScopeTransitionInProgress,
   registerActiveRequestAbort,
@@ -40,6 +45,8 @@ interface DraftPayload {
 
 interface Draft {
   id: string
+  creationId?: string | null
+  revision?: number
   step: number
   progress: number
   payload: DraftPayload
@@ -48,79 +55,160 @@ interface Draft {
   createdAt: string
 }
 
+function isAbortError(error: unknown): boolean {
+  return Boolean(
+    error &&
+      typeof error === 'object' &&
+      'name' in error &&
+      (error as { name?: string }).name === 'AbortError'
+  )
+}
+
+interface ScopedDraftsState {
+  scope: StorageScope
+  drafts: Draft[]
+  loading: boolean
+  error: string | null
+}
+
 export default function DraftsSection() {
-  const [drafts, setDrafts] = useState<Draft[]>([])
-  const [loading, setLoading] = useState(true)
+  const [draftsState, setDraftsState] = useState<ScopedDraftsState>({
+    scope: 'loading',
+    drafts: [],
+    loading: true,
+    error: null,
+  })
+  const [reloadToken, setReloadToken] = useState(0)
   const [deleting, setDeleting] = useState<string | null>(null)
   
   const { toast } = useToast()
   const router = useRouter()
-  const store = useWishBloomStore()
   const { data: session, status } = useSession()
   const sessionData = session as SessionScopeInput | null | undefined
   const effectiveStatus = status ?? (sessionData?.user ? 'authenticated' : 'unauthenticated')
   const storageScope = resolveSessionStorageScope(sessionData, effectiveStatus)
   const activeScopeRef = useRef(storageScope)
+  const requestGenRef = useRef(0)
+
+  const scopeMatches = draftsState.scope === storageScope
+  const drafts = scopeMatches ? draftsState.drafts : []
+  const loading =
+    storageScope === 'loading'
+      ? true
+      : scopeMatches
+        ? draftsState.loading
+        : storageScope.startsWith('acct_')
+  const fetchError = scopeMatches ? draftsState.error : null
 
   useEffect(() => {
     activeScopeRef.current = storageScope
   }, [storageScope])
 
-  const fetchDrafts = useCallback(async (signal?: AbortSignal) => {
-    if (!storageScope.startsWith('acct_')) {
-      setLoading(false)
+  useEffect(() => {
+    if (storageScope === 'loading') {
+      setDraftsState({ scope: 'loading', drafts: [], loading: true, error: null })
       return
     }
 
-    try {
-      await syncClientDraftScope({
-        nextScope: storageScope,
-        resetInMemoryStore: () => useWishBloomStore.getState().resetStore(),
-        rehydrateStore: () => useWishBloomStore.persist.rehydrate(),
-      })
+    if (!storageScope.startsWith('acct_')) {
+      setDraftsState({ scope: storageScope, drafts: [], loading: false, error: null })
+      return
+    }
 
-      if (signal?.aborted || activeScopeRef.current !== storageScope) return
+    let disposed = false
+    const requestId = ++requestGenRef.current
+    let controller: AbortController | null = null
+    let unregister: (() => void) | null = null
 
-      const response = await fetch('/api/drafts', {
-        signal,
-        headers: {
-          [ACCOUNT_SCOPE_HEADER]: storageScope,
-        },
-      })
-      const data = await response.json()
+    setDraftsState({ scope: storageScope, drafts: [], loading: true, error: null })
 
-      if (signal?.aborted || activeScopeRef.current !== storageScope) return
+    const loadDrafts = async () => {
+      try {
+        // Complete scope synchronization BEFORE registering this request's AbortController,
+        // preventing syncClientDraftScope from self-aborting the initial /api/drafts fetch.
+        await syncClientDraftScope({
+          nextScope: storageScope,
+          resetInMemoryStore: () => useWishBloomStore.getState().resetStore(),
+          rehydrateStore: () => useWishBloomStore.persist.rehydrate(),
+        })
 
-      if (data.success) {
-        setDrafts(data.drafts)
-      }
-    } catch (error) {
-      if (
-        error &&
-        typeof error === 'object' &&
-        'name' in error &&
-        (error as { name?: string }).name === 'AbortError'
-      ) {
-        return
-      }
-      console.error('Error fetching drafts:', error)
-    } finally {
-      if (!signal?.aborted) {
-        setLoading(false)
+        if (
+          disposed ||
+          requestGenRef.current !== requestId ||
+          activeScopeRef.current !== storageScope
+        ) {
+          return
+        }
+
+        controller = new AbortController()
+        unregister = registerActiveRequestAbort(controller)
+
+        const response = await fetch('/api/drafts', {
+          signal: controller.signal,
+          headers: {
+            [ACCOUNT_SCOPE_HEADER]: storageScope,
+          },
+        })
+        const data = (await response.json().catch(() => null)) as {
+          success?: boolean
+          drafts?: Draft[]
+          error?: string
+        } | null
+
+        if (
+          disposed ||
+          requestGenRef.current !== requestId ||
+          controller.signal.aborted ||
+          activeScopeRef.current !== storageScope
+        ) {
+          return
+        }
+
+        if (!response.ok || !data?.success) {
+          setDraftsState({
+            scope: storageScope,
+            drafts: [],
+            loading: false,
+            error: data?.error || 'Could not load your saved drafts. Please try again.',
+          })
+          return
+        }
+
+        setDraftsState({
+          scope: storageScope,
+          drafts: Array.isArray(data.drafts) ? data.drafts : [],
+          loading: false,
+          error: null,
+        })
+      } catch (error) {
+        if (isAbortError(error) || disposed || requestGenRef.current !== requestId) {
+          return
+        }
+        console.error('Error fetching drafts:', error)
+        setDraftsState({
+          scope: storageScope,
+          drafts: [],
+          loading: false,
+          error: 'Network error while loading your drafts. Please check your connection and retry.',
+        })
+      } finally {
+        if (unregister) unregister()
+        if (!disposed && requestGenRef.current === requestId) {
+          setDraftsState((prev) =>
+            prev.scope === storageScope && prev.loading ? { ...prev, loading: false } : prev
+          )
+        }
       }
     }
-  }, [storageScope])
 
-  useEffect(() => {
-    if (storageScope === 'loading') return
-    const controller = new AbortController()
-    const unregister = registerActiveRequestAbort(controller)
-    void fetchDrafts(controller.signal)
+    void loadDrafts()
+
     return () => {
-      controller.abort()
-      unregister()
+      disposed = true
+      if (controller) controller.abort()
+      if (unregister) unregister()
     }
-  }, [storageScope, fetchDrafts])
+  }, [storageScope, reloadToken])
 
   const handleResumeDraft = async (draft: Draft) => {
     try {
@@ -137,49 +225,42 @@ export default function DraftsSection() {
         return
       }
 
-      store.resetStore()
+      // Cancel any prior in-flight draft save before binding the resumed draft identity.
+      abortRegisteredDraftRequests()
 
-      if (draft.payload.presentationSalt) {
-        store.setPresentationSalt(draft.payload.presentationSalt)
-      }
-      if (draft.payload.recipientName) {
-        store.setRecipientName(draft.payload.recipientName)
-      }
-      if (draft.payload.age !== undefined) {
-        store.setAge(draft.payload.age)
-      }
-      if (draft.payload.creativeAgeDescription) {
-        store.setCreativeAgeDescription(draft.payload.creativeAgeDescription)
-      }
-      if (draft.payload.introMessage) {
-        store.setIntroMessage(draft.payload.introMessage)
-      }
-      if (draft.payload.createdBy) {
-        store.setCreatedBy({
-          id: draft.payload.createdBy.id || undefined,
-          name: draft.payload.createdBy.name || '',
-          contributionCount: draft.payload.createdBy.contributionCount || 1,
-        })
-      }
-      if (draft.payload.memories && Array.isArray(draft.payload.memories)) {
-        draft.payload.memories.forEach((memory: IMemory) => store.addMemory(memory))
-      }
-      if (draft.payload.messages && Array.isArray(draft.payload.messages)) {
-        draft.payload.messages.forEach((message: IMessage) => store.addMessage(message))
-      }
-      if (draft.payload.celebrationWishPhrases) {
-        store.setCelebrationWishPhrases(draft.payload.celebrationWishPhrases)
-      }
-      
-      if (draft.step) {
-        store.setCurrentStep(draft.step)
-      }
+      const storeActions = useWishBloomStore.getState()
+      const resolvedCreationId =
+        typeof draft.creationId === 'string' && DRAFT_CREATION_ID_REGEX.test(draft.creationId)
+          ? draft.creationId
+          : createDraftCreationId()
 
-      store.markCloudSynced()
-      store.bumpDraftGeneration()
+      storeActions.loadDraftSnapshot({
+        draftId: draft.id,
+        creationId: resolvedCreationId,
+        cloudRevision: typeof draft.revision === 'number' ? draft.revision : 1,
+        currentStep: draft.step || 1,
+        recipientName: draft.payload?.recipientName || '',
+        age: draft.payload?.age !== undefined ? draft.payload.age : null,
+        creativeAgeDescription: draft.payload?.creativeAgeDescription || '',
+        introMessage: draft.payload?.introMessage || '',
+        presentationSalt: draft.payload?.presentationSalt,
+        createdBy: draft.payload?.createdBy
+          ? {
+              id: draft.payload.createdBy.id || undefined,
+              name: draft.payload.createdBy.name || '',
+              contributionCount: draft.payload.createdBy.contributionCount || 1,
+            }
+          : undefined,
+        memories: Array.isArray(draft.payload?.memories) ? draft.payload.memories : [],
+        messages: Array.isArray(draft.payload?.messages) ? draft.payload.messages : [],
+        celebrationWishPhrases: Array.isArray(draft.payload?.celebrationWishPhrases)
+          ? draft.payload.celebrationWishPhrases
+          : undefined,
+        markDirty: false,
+      })
 
       if (activeScopeRef.current !== storageScope || !isHydratedScopeReady(storageScope)) {
-        store.resetStore()
+        useWishBloomStore.getState().resetStore()
         return
       }
 
@@ -223,7 +304,22 @@ export default function DraftsSection() {
       const data = await response.json()
 
       if (data.success) {
-        setDrafts((prev) => prev.filter((d) => d.id !== draftId))
+        setDraftsState((prev) =>
+          prev.scope === storageScope
+            ? { ...prev, drafts: prev.drafts.filter((d) => d.id !== draftId) }
+            : prev
+        )
+        if (useWishBloomStore.getState().draftId === draftId) {
+          useWishBloomStore.getState().resetStore()
+          const scopedDraftKey = getScopedDraftKey(storageScope)
+          if (scopedDraftKey && typeof window !== 'undefined') {
+            try {
+              window.localStorage.removeItem(scopedDraftKey)
+            } catch {
+              // ignore storage errors
+            }
+          }
+        }
         toast({
           title: 'Draft Deleted',
           description: 'Your draft has been removed.',
@@ -289,10 +385,10 @@ export default function DraftsSection() {
 
   if (loading) {
     return (
-      <div className="mb-12">
+      <div className="mb-12" data-testid="drafts-loading-state">
         <Card className="bg-warmCream-50/30 border-warmCream-200/50">
           <CardContent className="py-12">
-            <div className="text-center text-warmCream-700">
+            <div className="text-center text-warmCream-700" role="status" aria-live="polite">
               <p className="font-body">Loading drafts...</p>
             </div>
           </CardContent>
@@ -301,8 +397,52 @@ export default function DraftsSection() {
     )
   }
 
+  if (fetchError) {
+    return (
+      <div className="mb-12" data-testid="drafts-error-state">
+        <Card className="bg-warmCream-50/40 border-amber-300/70">
+          <CardContent className="py-8">
+            <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4" role="alert">
+              <div className="flex items-start gap-3">
+                <AlertCircle className="text-burntSienna shrink-0 mt-0.5" size={20} aria-hidden="true" />
+                <div>
+                  <h2 className="text-h6 font-heading font-bold text-sepiaInk">Your Drafts</h2>
+                  <p className="text-body-sm font-body text-warmCream-700">{fetchError}</p>
+                </div>
+              </div>
+              <Button
+                size="sm"
+                variant="outline"
+                onClick={() => setReloadToken((n) => n + 1)}
+                className="gap-2 font-heading shrink-0"
+                data-testid="retry-drafts-btn"
+              >
+                <RefreshCw size={14} aria-hidden="true" />
+                Retry
+              </Button>
+            </div>
+          </CardContent>
+        </Card>
+      </div>
+    )
+  }
+
   if (drafts.length === 0) {
-    return null
+    return (
+      <div className="mb-12" data-testid="drafts-empty-state">
+        <h2 className="text-h4 font-heading font-bold text-sepiaInk mb-2 flex items-center gap-2">
+          <FileText size={24} className="text-warmCream-700" />
+          Your Drafts
+        </h2>
+        <Card className="bg-warmCream-50/30 border-warmCream-200/50">
+          <CardContent className="py-8 text-center">
+            <p className="text-body-sm font-body text-warmCream-700">
+              No saved drafts yet. Start a new WishBloom and your progress will auto-save here.
+            </p>
+          </CardContent>
+        </Card>
+      </div>
+    )
   }
 
   return (

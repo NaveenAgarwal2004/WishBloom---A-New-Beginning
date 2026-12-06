@@ -3,7 +3,9 @@ import { persist, createJSONStorage } from 'zustand/middleware'
 import { nanoid } from 'nanoid'
 import type { IContributor, IMemory, IMessage } from '@/models/WishBloom'
 import {
+  DRAFT_CREATION_ID_REGEX,
   LEGACY_STORAGE_KEY,
+  createDraftCreationId,
   createDraftPresentationSalt,
   createScopedZustandStorage,
   sanitizeDraftForLocalStorage,
@@ -16,8 +18,35 @@ interface ValidationState {
   step4Valid: boolean
 }
 
+export interface CloudSyncConfirmationMeta {
+  draftId?: string | null
+  creationId?: string
+  revision?: number
+  syncedEditSeq?: number
+}
+
+export interface LoadDraftSnapshotInput {
+  draftId?: string | null
+  creationId?: string
+  cloudRevision?: number
+  currentStep?: number
+  recipientName?: string
+  age?: number | null
+  creativeAgeDescription?: string
+  introMessage?: string
+  presentationSalt?: string
+  createdBy?: Partial<IContributor>
+  memories?: IMemory[]
+  messages?: IMessage[]
+  celebrationWishPhrases?: string[]
+  markDirty?: boolean
+}
+
 interface WishBloomStore {
-  // Form state
+  // Form state & persistent draft identity
+  draftId: string | null
+  creationId: string
+  cloudRevision: number
   currentStep: number
   recipientName: string
   age: number | null
@@ -30,6 +59,7 @@ interface WishBloomStore {
   presentationSalt: string
   localChangesPendingSync: boolean
   isDirtyForCloudSync: boolean
+  syncEditSeq: number
   
   // Validation state
   validationState: ValidationState
@@ -78,7 +108,9 @@ interface WishBloomStore {
   draftGeneration: number
   bumpDraftGeneration: () => void
   setPresentationSalt: (salt: string) => void
-  markCloudSynced: () => void
+  markCloudSynced: (meta?: CloudSyncConfirmationMeta) => void
+  loadDraftSnapshot: (snapshot: LoadDraftSnapshotInput) => void
+  detachCloudDraftIdentity: () => void
 
   // Reset
   resetStore: () => void
@@ -103,6 +135,9 @@ const useWishBloomStore = create<WishBloomStore>()(
   persist(
     (set, get) => ({
       // Initial state
+      draftId: null,
+      creationId: createDraftCreationId(),
+      cloudRevision: 0,
       currentStep: 1,
       recipientName: '',
       age: null,
@@ -115,6 +150,7 @@ const useWishBloomStore = create<WishBloomStore>()(
       presentationSalt: createDraftPresentationSalt(),
       localChangesPendingSync: false,
       isDirtyForCloudSync: false,
+      syncEditSeq: 0,
       
       validationState: {
         step1Valid: false,
@@ -186,17 +222,33 @@ const useWishBloomStore = create<WishBloomStore>()(
       
       // Form actions
       setRecipientName: (name) =>
-        set({ recipientName: name, localChangesPendingSync: true, isDirtyForCloudSync: true }),
+        set((state) => ({
+          recipientName: name,
+          localChangesPendingSync: true,
+          isDirtyForCloudSync: true,
+          syncEditSeq: state.syncEditSeq + 1,
+        })),
       setAge: (age) =>
-        set({ age, localChangesPendingSync: true, isDirtyForCloudSync: true }),
+        set((state) => ({
+          age,
+          localChangesPendingSync: true,
+          isDirtyForCloudSync: true,
+          syncEditSeq: state.syncEditSeq + 1,
+        })),
       setCreativeAgeDescription: (desc) =>
-        set({
+        set((state) => ({
           creativeAgeDescription: desc,
           localChangesPendingSync: true,
           isDirtyForCloudSync: true,
-        }),
+          syncEditSeq: state.syncEditSeq + 1,
+        })),
       setIntroMessage: (msg) =>
-        set({ introMessage: msg, localChangesPendingSync: true, isDirtyForCloudSync: true }),
+        set((state) => ({
+          introMessage: msg,
+          localChangesPendingSync: true,
+          isDirtyForCloudSync: true,
+          syncEditSeq: state.syncEditSeq + 1,
+        })),
       setCreatedBy: (creator) =>
         set((state) => ({
           createdBy: {
@@ -207,6 +259,7 @@ const useWishBloomStore = create<WishBloomStore>()(
           } as IContributor,
           localChangesPendingSync: true,
           isDirtyForCloudSync: true,
+          syncEditSeq: state.syncEditSeq + 1,
         })),
 
       // Memory actions
@@ -215,6 +268,7 @@ const useWishBloomStore = create<WishBloomStore>()(
           memories: [...state.memories, { ...memory, id: memory.id || nanoid(8) }],
           localChangesPendingSync: true,
           isDirtyForCloudSync: true,
+          syncEditSeq: state.syncEditSeq + 1,
         }))
         setTimeout(() => get().validateStep2(), 0)
       },
@@ -224,6 +278,7 @@ const useWishBloomStore = create<WishBloomStore>()(
           memories: state.memories.map((mem) => (mem.id === id ? { ...mem, ...updates } : mem)),
           localChangesPendingSync: true,
           isDirtyForCloudSync: true,
+          syncEditSeq: state.syncEditSeq + 1,
         })),
 
       deleteMemory: (id) => {
@@ -231,6 +286,7 @@ const useWishBloomStore = create<WishBloomStore>()(
           memories: state.memories.filter((mem) => mem.id !== id),
           localChangesPendingSync: true,
           isDirtyForCloudSync: true,
+          syncEditSeq: state.syncEditSeq + 1,
         }))
         setTimeout(() => get().validateStep2(), 0)
       },
@@ -241,6 +297,7 @@ const useWishBloomStore = create<WishBloomStore>()(
           messages: [...state.messages, { ...message, id: message.id || nanoid(8) }],
           localChangesPendingSync: true,
           isDirtyForCloudSync: true,
+          syncEditSeq: state.syncEditSeq + 1,
         }))
         setTimeout(() => get().validateStep3(), 0)
       },
@@ -250,6 +307,7 @@ const useWishBloomStore = create<WishBloomStore>()(
           messages: state.messages.map((msg) => (msg.id === id ? { ...msg, ...updates } : msg)),
           localChangesPendingSync: true,
           isDirtyForCloudSync: true,
+          syncEditSeq: state.syncEditSeq + 1,
         })),
 
       deleteMessage: (id) => {
@@ -257,28 +315,32 @@ const useWishBloomStore = create<WishBloomStore>()(
           messages: state.messages.filter((msg) => msg.id !== id),
           localChangesPendingSync: true,
           isDirtyForCloudSync: true,
+          syncEditSeq: state.syncEditSeq + 1,
         }))
         setTimeout(() => get().validateStep3(), 0)
       },
 
       // Celebration phrases actions
       setCelebrationWishPhrases: (phrases) =>
-        set({
+        set((state) => ({
           celebrationWishPhrases: phrases,
           localChangesPendingSync: true,
           isDirtyForCloudSync: true,
-        }),
+          syncEditSeq: state.syncEditSeq + 1,
+        })),
       addWishPhrase: (phrase) =>
         set((state) => ({
           celebrationWishPhrases: [...state.celebrationWishPhrases, phrase],
           localChangesPendingSync: true,
           isDirtyForCloudSync: true,
+          syncEditSeq: state.syncEditSeq + 1,
         })),
       removeWishPhrase: (index) =>
         set((state) => ({
           celebrationWishPhrases: state.celebrationWishPhrases.filter((_, i) => i !== index),
           localChangesPendingSync: true,
           isDirtyForCloudSync: true,
+          syncEditSeq: state.syncEditSeq + 1,
         })),
       updateWishPhrase: (index, phrase) =>
         set((state) => ({
@@ -287,6 +349,7 @@ const useWishBloomStore = create<WishBloomStore>()(
           ),
           localChangesPendingSync: true,
           isDirtyForCloudSync: true,
+          syncEditSeq: state.syncEditSeq + 1,
         })),
 
       setSessionPublishInitiated: (value) => set({ sessionPublishInitiated: value }),
@@ -294,12 +357,107 @@ const useWishBloomStore = create<WishBloomStore>()(
         set((state) => ({ draftGeneration: state.draftGeneration + 1 })),
       setPresentationSalt: (salt) =>
         set({ presentationSalt: salt || createDraftPresentationSalt() }),
-      markCloudSynced: () =>
-        set({ localChangesPendingSync: false, isDirtyForCloudSync: false }),
+      markCloudSynced: (meta) =>
+        set((state) => {
+          if (meta?.creationId && state.creationId !== meta.creationId) {
+            return state
+          }
+          const hasNewerLocalEdits =
+            typeof meta?.syncedEditSeq === 'number' && state.syncEditSeq > meta.syncedEditSeq
+          return {
+            draftId: meta?.draftId !== undefined ? meta.draftId : state.draftId,
+            creationId: meta?.creationId ?? state.creationId,
+            cloudRevision:
+              typeof meta?.revision === 'number' ? meta.revision : state.cloudRevision,
+            localChangesPendingSync: hasNewerLocalEdits,
+            isDirtyForCloudSync: hasNewerLocalEdits,
+          }
+        }),
+
+      loadDraftSnapshot: (snapshot) =>
+        set((state) => {
+          const recipientName = snapshot.recipientName || ''
+          const introMessage = snapshot.introMessage || ''
+          const memories = Array.isArray(snapshot.memories)
+            ? snapshot.memories.map((m) => ({ ...m, id: m.id || nanoid(8) }))
+            : []
+          const messages = Array.isArray(snapshot.messages)
+            ? snapshot.messages.map((m) => ({ ...m, id: m.id || nanoid(8) }))
+            : []
+          const stepCandidate = snapshot.currentStep
+          const currentStep =
+            typeof stepCandidate === 'number' && stepCandidate >= 1 && stepCandidate <= 6
+              ? stepCandidate
+              : 1
+          const nextCreationId =
+            typeof snapshot.creationId === 'string' &&
+            DRAFT_CREATION_ID_REGEX.test(snapshot.creationId.trim())
+              ? snapshot.creationId.trim()
+              : createDraftCreationId()
+          const nextDraftId =
+            typeof snapshot.draftId === 'string' && snapshot.draftId.trim()
+              ? snapshot.draftId.trim()
+              : null
+          const nextRevision =
+            typeof snapshot.cloudRevision === 'number' && snapshot.cloudRevision >= 0
+              ? Math.floor(snapshot.cloudRevision)
+              : nextDraftId
+                ? 1
+                : 0
+          const markDirty = Boolean(snapshot.markDirty)
+
+          return {
+            draftId: nextDraftId,
+            creationId: nextCreationId,
+            cloudRevision: nextRevision,
+            currentStep,
+            recipientName,
+            age: snapshot.age !== undefined ? snapshot.age : null,
+            creativeAgeDescription: snapshot.creativeAgeDescription || '',
+            introMessage,
+            presentationSalt: snapshot.presentationSalt || createDraftPresentationSalt(),
+            createdBy: {
+              id: snapshot.createdBy?.id || '',
+              name: snapshot.createdBy?.name || '',
+              email: '',
+              contributionCount: snapshot.createdBy?.contributionCount || 1,
+            },
+            memories,
+            messages,
+            celebrationWishPhrases: Array.isArray(snapshot.celebrationWishPhrases)
+              ? snapshot.celebrationWishPhrases
+              : [...defaultPhrases],
+            localChangesPendingSync: markDirty,
+            isDirtyForCloudSync: markDirty,
+            syncEditSeq: markDirty ? 1 : 0,
+            sessionPublishInitiated: false,
+            draftGeneration: state.draftGeneration + 1,
+            validationState: {
+              step1Valid: Boolean(recipientName.trim().length > 0 && introMessage.trim().length >= 10),
+              step2Valid: memories.length >= 3,
+              step3Valid: messages.length >= 1,
+              step4Valid: true,
+            },
+          }
+        }),
+
+      detachCloudDraftIdentity: () =>
+        set((state) => ({
+          draftId: null,
+          creationId: createDraftCreationId(),
+          cloudRevision: 0,
+          localChangesPendingSync: true,
+          isDirtyForCloudSync: true,
+          syncEditSeq: state.syncEditSeq + 1,
+          draftGeneration: state.draftGeneration + 1,
+        })),
 
       // Reset — clears everything including the session flag
       resetStore: () =>
         set((state) => ({
+          draftId: null,
+          creationId: createDraftCreationId(),
+          cloudRevision: 0,
           currentStep: 1,
           recipientName: '',
           age: null,
@@ -312,6 +470,7 @@ const useWishBloomStore = create<WishBloomStore>()(
           presentationSalt: createDraftPresentationSalt(),
           localChangesPendingSync: false,
           isDirtyForCloudSync: false,
+          syncEditSeq: 0,
           validationState: {
             step1Valid: false,
             step2Valid: false,
@@ -337,6 +496,9 @@ const useWishBloomStore = create<WishBloomStore>()(
           messages: state.messages,
         })
         return {
+          draftId: state.draftId,
+          creationId: state.creationId,
+          cloudRevision: state.cloudRevision,
           currentStep: state.currentStep,
           recipientName: state.recipientName,
           age: state.age,

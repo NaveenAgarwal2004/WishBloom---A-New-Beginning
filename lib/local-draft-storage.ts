@@ -9,6 +9,7 @@ export const ANONYMOUS_HANDOFF_SESSION_KEY = 'wishbloom-pending-auth-transfer'
 export const ACCOUNT_SCOPE_HEADER = 'x-wishbloom-account-scope'
 
 const OPAQUE_CONTRIBUTOR_ID_REGEX = /^contrib_[a-f0-9]{16}$/
+export const DRAFT_CREATION_ID_REGEX = /^[a-zA-Z0-9_-]{6,64}$/
 const CROSS_TAB_CHANNEL_NAME = 'wishbloom-auth-sync'
 
 export type AuthProviderNamespace = 'google' | 'credentials'
@@ -64,6 +65,25 @@ export function createDraftPresentationSalt(): string {
   const r1 = mix32(0x811c9dc5, `${t}:${Math.random()}`).toString(16).padStart(8, '0')
   const r2 = mix32(0x9e3779b9, `${r1}:${Math.random()}`).toString(16).padStart(8, '0')
   return `${r1}${r2}`.slice(0, 24)
+}
+
+/**
+ * Generate a stable, opaque, non-PII client creation ID (`cr_<18hex>`)
+ * so initial autosaves, retries, and offline-to-online sync stay idempotent
+ * without creating duplicate drafts or leaking user identifiers.
+ */
+export function createDraftCreationId(): string {
+  const cryptoObj = typeof globalThis !== 'undefined' ? globalThis.crypto : undefined
+  if (cryptoObj && typeof cryptoObj.getRandomValues === 'function') {
+    const bytes = new Uint8Array(9)
+    cryptoObj.getRandomValues(bytes)
+    return `cr_${Array.from(bytes, (b) => b.toString(16).padStart(2, '0')).join('')}`
+  }
+  const t = Date.now().toString(16)
+  const r1 = mix32(0x811c9dc5, `${t}:${Math.random()}`).toString(16).padStart(8, '0')
+  const r2 = mix32(0x9e3779b9, `${r1}:${Math.random()}`).toString(16).padStart(8, '0')
+  const r3 = mix32(0x243f6a88, `${r2}:${Math.random()}`).toString(16).padStart(8, '0')
+  return `cr_${r1}${r2}${r3}`.slice(0, 21)
 }
 
 /**
@@ -199,6 +219,22 @@ export function sanitizeDraftForLocalStorage<T>(input: T): T {
 
   const raw = input as Record<string, unknown>
   const clone: Record<string, unknown> = { ...raw }
+  if ('draftId' in raw) {
+    clone.draftId =
+      typeof raw.draftId === 'string' && raw.draftId.trim() ? raw.draftId.trim() : null
+  }
+  if ('creationId' in raw) {
+    clone.creationId =
+      typeof raw.creationId === 'string' && DRAFT_CREATION_ID_REGEX.test(raw.creationId.trim())
+        ? raw.creationId.trim()
+        : createDraftCreationId()
+  }
+  if ('cloudRevision' in raw) {
+    clone.cloudRevision =
+      typeof raw.cloudRevision === 'number' && Number.isFinite(raw.cloudRevision) && raw.cloudRevision >= 0
+        ? Math.floor(raw.cloudRevision)
+        : 0
+  }
   const existingSalt =
     typeof raw.presentationSalt === 'string' && raw.presentationSalt.trim()
       ? raw.presentationSalt.trim()
@@ -410,9 +446,16 @@ let activeStorageScope: StorageScope = 'loading'
 let hydratedScope: StorageScope | null = null
 let scopeRevision = 0
 let transitionInProgress = false
+let syncSequence = 0
+let pendingScopeSync: {
+  target: StorageScope
+  seq: number
+  promise: Promise<{ transitioned: boolean; scope: StorageScope }>
+} | null = null
 const scopeListeners = new Set<() => void>()
 const activeAbortControllers = new Set<AbortController>()
 const crossTabListeners = new Set<(eventType: string) => void>()
+const TAB_INSTANCE_ID = `tab-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`
 
 function emitScopeChange(): void {
   scopeRevision += 1
@@ -427,7 +470,7 @@ export function broadcastScopeInvalidation(eventType: 'sign-out' | 'account-swit
   }
   try {
     const channel = new globalThis.BroadcastChannel(CROSS_TAB_CHANNEL_NAME)
-    channel.postMessage({ type: eventType, ts: Date.now() })
+    channel.postMessage({ type: eventType, ts: Date.now(), senderId: TAB_INSTANCE_ID })
     channel.close()
   } catch {
     // BroadcastChannel unavailable
@@ -441,10 +484,11 @@ export function subscribeCrossTabScopeInvalidation(
 
   let channel: BroadcastChannel | null = null
   const onChannelMessage = (ev: MessageEvent) => {
-    const payload = ev.data as { type?: string } | null | undefined
-    if (payload?.type) {
-      listener(payload.type)
+    const payload = ev.data as { type?: string; senderId?: string } | null | undefined
+    if (!payload?.type || payload.senderId === TAB_INSTANCE_ID) {
+      return
     }
+    listener(payload.type)
   }
 
   const onStorageChange = (ev: StorageEvent) => {
@@ -573,29 +617,53 @@ export async function syncClientDraftScope({
     return { transitioned: false, scope: nextScope }
   }
 
-  transitionInProgress = true
-  abortRegisteredDraftRequests()
-
-  try {
-    activeStorageScope = 'loading'
-    hydratedScope = null
-    resetInMemoryStore()
-
-    activeStorageScope = nextScope
-    if (isWritableScope(nextScope) && rehydrateStore) {
-      await rehydrateStore()
-      if (activeStorageScope === nextScope) {
-        hydratedScope = nextScope
-      }
-    } else {
-      hydratedScope = nextScope
-    }
-  } finally {
-    transitionInProgress = false
-    emitScopeChange()
+  if (pendingScopeSync && pendingScopeSync.target === nextScope) {
+    return pendingScopeSync.promise
   }
 
-  return { transitioned: true, scope: nextScope }
+  const mySeq = ++syncSequence
+
+  const promiseRef = (async (): Promise<{ transitioned: boolean; scope: StorageScope }> => {
+    transitionInProgress = true
+    abortRegisteredDraftRequests()
+
+    try {
+      if (syncSequence !== mySeq) {
+        return { transitioned: false, scope: activeStorageScope }
+      }
+
+      activeStorageScope = 'loading'
+      hydratedScope = null
+      resetInMemoryStore()
+
+      if (syncSequence !== mySeq) {
+        return { transitioned: false, scope: activeStorageScope }
+      }
+
+      activeStorageScope = nextScope
+      if (isWritableScope(nextScope) && rehydrateStore) {
+        await rehydrateStore()
+        if (syncSequence === mySeq && activeStorageScope === nextScope) {
+          hydratedScope = nextScope
+        }
+      } else if (syncSequence === mySeq) {
+        hydratedScope = nextScope
+      }
+    } finally {
+      if (syncSequence === mySeq) {
+        transitionInProgress = false
+        if (pendingScopeSync?.seq === mySeq) {
+          pendingScopeSync = null
+        }
+        emitScopeChange()
+      }
+    }
+
+    return { transitioned: syncSequence === mySeq, scope: nextScope }
+  })()
+
+  pendingScopeSync = { target: nextScope, seq: mySeq, promise: promiseRef }
+  return promiseRef
 }
 
 /**
@@ -603,6 +671,8 @@ export async function syncClientDraftScope({
  * purging all local draft partitions + sessionStorage handoffs, and notifying tabs.
  */
 export function resetClientDraftsForSignOut(resetInMemoryStore: () => void): string[] {
+  syncSequence += 1
+  pendingScopeSync = null
   transitionInProgress = true
   abortRegisteredDraftRequests()
 
@@ -630,6 +700,8 @@ export function resetClientDraftsForSignOut(resetInMemoryStore: () => void): str
 export function resetStorageScopeCoordinatorForTesting(
   initialScope: StorageScope = 'loading'
 ): void {
+  syncSequence += 1
+  pendingScopeSync = null
   abortRegisteredDraftRequests()
   transitionInProgress = false
   activeStorageScope = initialScope

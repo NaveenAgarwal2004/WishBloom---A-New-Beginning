@@ -13,8 +13,8 @@ import { APP_CONFIG } from '@/config/constants'
 import DraftsSection from '@/components/dashboard/DraftsSection'
 import IndexingDashboard from '@/components/dashboard/IndexingDashboard'
 import AccountDeletionSection from '@/components/dashboard/AccountDeletionSection'
-import { pdf } from '@react-pdf/renderer'
-import HeirloomDocument from '@/components/pdf/HeirloomDocument'
+import useWishBloomStore from '@/store/useWishBloomStore'
+import { hasPendingUnsyncedWork } from '@/lib/local-draft-storage'
 
 // Proper type definitions
 interface Memory {
@@ -58,6 +58,14 @@ export default function DashboardClient({
   const [copiedId, setCopiedId] = useState<string | null>(null)
   const [downloadingId, setDownloadingId] = useState<string | null>(null)
 
+  // Start genuinely fresh creation without clobbering unsaved local edits
+  const handleStartNewWishBloom = () => {
+    const state = useWishBloomStore.getState()
+    if (!hasPendingUnsyncedWork(state)) {
+      state.resetStore()
+    }
+  }
+
   // Copy link to clipboard
   const handleCopyLink = (uniqueUrl: string, id: string) => {
     const fullUrl = `${process.env.NEXT_PUBLIC_BASE_URL}/${uniqueUrl}`
@@ -95,7 +103,11 @@ export default function DashboardClient({
       const data = await response.json()
       if (!data.success || !data.wishbloom) throw new Error('Invalid WishBloom data')
 
-      // Generate PDF
+      // Lazy-load heavy PDF renderer strictly on user demand (prevents top-level await SSR failures)
+      const [{ pdf }, { default: HeirloomDocument }] = await Promise.all([
+        import('@react-pdf/renderer'),
+        import('@/components/pdf/HeirloomDocument'),
+      ])
       const blob = await pdf(<HeirloomDocument wishbloom={data.wishbloom} />).toBlob()
       
       // Create download link
@@ -147,7 +159,7 @@ export default function DashboardClient({
           transition={{ duration: 0.5, delay: 0.1 }}
           className="mt-6 flex flex-wrap gap-4"
         >
-          <Link href="/create">
+          <Link href="/create" onClick={handleStartNewWishBloom}>
             <Button
               size="lg"
               className="bg-fadedGold hover:bg-fadedGold/90 text-warmCream-900 font-heading font-bold gap-2"
@@ -233,7 +245,7 @@ export default function DashboardClient({
                 <p className="text-body font-body text-warmCream-700 mb-6">
                   Create your first WishBloom to start preserving beautiful memories!
                 </p>
-                <Link href="/create">
+                <Link href="/create" onClick={handleStartNewWishBloom}>
                   <Button
                     size="lg"
                     className="bg-fadedGold hover:bg-fadedGold/90 text-warmCream-900 font-heading font-bold gap-2"

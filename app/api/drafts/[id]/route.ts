@@ -61,6 +61,8 @@ export async function GET(
         success: true,
         draft: {
           id: String(draft._id),
+          creationId: draft.creationId ?? null,
+          revision: typeof draft.revision === 'number' ? draft.revision : 1,
           step: draft.step,
           progress: draft.progress,
           payload: draft.payload,

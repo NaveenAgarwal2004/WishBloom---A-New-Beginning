@@ -16,9 +16,11 @@ import { useShallow } from 'zustand/shallow'
 import type { IMemory, IMessage } from '@/models/WishBloom'
 import {
   ACCOUNT_SCOPE_HEADER,
+  DRAFT_CREATION_ID_REGEX,
   LOCAL_DRAFT_RECOVERY_NOTICE,
   StorageScope,
   type SessionScopeInput,
+  createDraftCreationId,
   getActiveStorageScope,
   getScopedDraftKey,
   hasLegacyUnscopedDraft,
@@ -37,7 +39,10 @@ interface UseAutoSaveReturn {
   hasDraft: boolean
   restoreDraft: () => void
   clearDraft: () => void
-  syncStatus: 'idle' | 'syncing' | 'synced' | 'error'
+  syncStatus: 'idle' | 'syncing' | 'synced' | 'error' | 'conflict'
+  syncError: string | null
+  retrySync: () => void
+  saveAsNewDraft: () => void
   storageScope: StorageScope
   hasLegacyUnscopedDraft: boolean
   recoveryNotice: string
@@ -51,6 +56,9 @@ interface DraftCreatedBy {
 }
 
 interface DraftData {
+  draftId?: string | null
+  creationId?: string
+  cloudRevision?: number
   recipientName: string
   age: number | null
   creativeAgeDescription: string
@@ -61,6 +69,7 @@ interface DraftData {
   messages: IMessage[]
   celebrationWishPhrases: string[]
   currentStep?: number
+  localChangesPendingSync?: boolean
 }
 
 const AUTO_SAVE_DEBOUNCE = 2000 // 2 seconds
@@ -90,13 +99,16 @@ export function useAutoSave(): UseAutoSaveReturn {
   const [legacyUnscopedDetected, setLegacyUnscopedDetected] = useState(false)
   const [syncState, setSyncState] = useState<{
     scope: StorageScope
-    status: 'idle' | 'syncing' | 'synced' | 'error'
-  }>({ scope: 'loading', status: 'idle' })
+    status: 'idle' | 'syncing' | 'synced' | 'error' | 'conflict'
+    error?: string | null
+  }>({ scope: 'loading', status: 'idle', error: null })
+  const [retryTrigger, setRetryTrigger] = useState(0)
 
   const isAutoSaving = autoSavingScope === storageScope
   const lastSaved = lastSavedEntry?.scope === storageScope ? lastSavedEntry.date : null
   const hasDraft = draftFoundScope === storageScope
   const syncStatus = syncState.scope === storageScope ? syncState.status : 'idle'
+  const syncError = syncState.scope === storageScope ? (syncState.error ?? null) : null
 
   const { toast } = useToast()
 
@@ -110,6 +122,9 @@ export function useAutoSave(): UseAutoSaveReturn {
 
   const storeState = useWishBloomStore(
     useShallow((state) => ({
+      draftId: state.draftId,
+      creationId: state.creationId,
+      cloudRevision: state.cloudRevision,
       recipientName: state.recipientName,
       age: state.age,
       creativeAgeDescription: state.creativeAgeDescription,
@@ -120,6 +135,10 @@ export function useAutoSave(): UseAutoSaveReturn {
       messages: state.messages,
       celebrationWishPhrases: state.celebrationWishPhrases,
       currentStep: state.currentStep,
+      localChangesPendingSync: state.localChangesPendingSync,
+      isDirtyForCloudSync: state.isDirtyForCloudSync,
+      draftGeneration: state.draftGeneration,
+      syncEditSeq: state.syncEditSeq,
     }))
   )
 
@@ -138,40 +157,47 @@ export function useAutoSave(): UseAutoSaveReturn {
       if (!draft?.data) return
 
       const storeActions = useWishBloomStore.getState()
-      // Reset before restoring so memories/messages/step never blend with stale state.
-      storeActions.resetStore()
+      const hasUnsaved = Boolean(
+        draft.data.localChangesPendingSync ?? !draft.data.draftId
+      )
 
-      if (draft.data.presentationSalt) {
-        storeActions.setPresentationSalt(draft.data.presentationSalt)
-      }
-      storeActions.setRecipientName(draft.data.recipientName || '')
-      storeActions.setAge(draft.data.age ?? null)
-      storeActions.setCreativeAgeDescription(draft.data.creativeAgeDescription || '')
-      storeActions.setIntroMessage(draft.data.introMessage || '')
-      storeActions.setCreatedBy({
-        id: draft.data.createdBy?.id || undefined,
-        name: draft.data.createdBy?.name || '',
-        contributionCount: draft.data.createdBy?.contributionCount || 1,
+      storeActions.loadDraftSnapshot({
+        draftId: draft.data.draftId ?? null,
+        creationId:
+          typeof draft.data.creationId === 'string' &&
+          DRAFT_CREATION_ID_REGEX.test(draft.data.creationId)
+            ? draft.data.creationId
+            : createDraftCreationId(),
+        cloudRevision:
+          typeof draft.data.cloudRevision === 'number'
+            ? draft.data.cloudRevision
+            : draft.data.draftId
+              ? 1
+              : 0,
+        recipientName: draft.data.recipientName || '',
+        age: draft.data.age ?? null,
+        creativeAgeDescription: draft.data.creativeAgeDescription || '',
+        introMessage: draft.data.introMessage || '',
+        presentationSalt: draft.data.presentationSalt,
+        createdBy: {
+          id: draft.data.createdBy?.id || undefined,
+          name: draft.data.createdBy?.name || '',
+          contributionCount: draft.data.createdBy?.contributionCount || 1,
+        },
+        memories: Array.isArray(draft.data.memories) ? draft.data.memories : [],
+        messages: Array.isArray(draft.data.messages) ? draft.data.messages : [],
+        celebrationWishPhrases: Array.isArray(draft.data.celebrationWishPhrases)
+          ? draft.data.celebrationWishPhrases
+          : undefined,
+        currentStep:
+          typeof draft.data.currentStep === 'number' &&
+          draft.data.currentStep >= 1 &&
+          draft.data.currentStep <= 5
+            ? draft.data.currentStep
+            : 1,
+        markDirty: hasUnsaved,
       })
 
-      if (Array.isArray(draft.data.memories)) {
-        draft.data.memories.forEach((memory: IMemory) => storeActions.addMemory(memory))
-      }
-      if (Array.isArray(draft.data.messages)) {
-        draft.data.messages.forEach((message: IMessage) => storeActions.addMessage(message))
-      }
-      if (Array.isArray(draft.data.celebrationWishPhrases)) {
-        storeActions.setCelebrationWishPhrases(draft.data.celebrationWishPhrases)
-      }
-      if (
-        typeof draft.data.currentStep === 'number' &&
-        draft.data.currentStep >= 1 &&
-        draft.data.currentStep <= 5
-      ) {
-        storeActions.setCurrentStep(draft.data.currentStep)
-      }
-
-      storeActions.bumpDraftGeneration()
       setDraftFoundScope(null)
 
       toast({
@@ -286,7 +312,17 @@ export function useAutoSave(): UseAutoSaveReturn {
       return
     }
 
+    if (!storeState.isDirtyForCloudSync && !storeState.localChangesPendingSync) {
+      return
+    }
+
     const scheduledScope = storageScope
+    const scheduledDraftId = storeState.draftId
+    const scheduledCreationId = storeState.creationId
+    const scheduledCloudRevision = storeState.cloudRevision
+    const scheduledDraftGeneration = storeState.draftGeneration
+    const scheduledSyncEditSeq = storeState.syncEditSeq
+
     const rafId = requestAnimationFrame(() => {
       if (activeScopeRef.current === scheduledScope) {
         setAutoSavingScope(scheduledScope)
@@ -298,11 +334,14 @@ export function useAutoSave(): UseAutoSaveReturn {
       let unregisterAbort: (() => void) | null = null
 
       try {
+        const preflightState = useWishBloomStore.getState()
         if (
           activeScopeRef.current !== scheduledScope ||
           getActiveStorageScope() !== scheduledScope ||
           !isHydratedScopeReady(scheduledScope) ||
-          isScopeTransitionInProgress()
+          isScopeTransitionInProgress() ||
+          preflightState.creationId !== scheduledCreationId ||
+          preflightState.draftGeneration !== scheduledDraftGeneration
         ) {
           return
         }
@@ -310,7 +349,22 @@ export function useAutoSave(): UseAutoSaveReturn {
         const draftKey = getScopedDraftKey(scheduledScope)
         if (!draftKey) return
 
-        const localPayload = sanitizeDraftForLocalStorage(storeState)
+        const localPayload = sanitizeDraftForLocalStorage({
+          draftId: scheduledDraftId,
+          creationId: scheduledCreationId,
+          cloudRevision: scheduledCloudRevision,
+          recipientName: storeState.recipientName,
+          age: storeState.age,
+          creativeAgeDescription: storeState.creativeAgeDescription,
+          introMessage: storeState.introMessage,
+          presentationSalt: storeState.presentationSalt,
+          createdBy: storeState.createdBy,
+          memories: storeState.memories,
+          messages: storeState.messages,
+          celebrationWishPhrases: storeState.celebrationWishPhrases,
+          currentStep: storeState.currentStep,
+          localChangesPendingSync: storeState.localChangesPendingSync,
+        })
         const draft = {
           timestamp: new Date().toISOString(),
           data: localPayload,
@@ -319,7 +373,7 @@ export function useAutoSave(): UseAutoSaveReturn {
         window.localStorage.setItem(draftKey, JSON.stringify(draft))
 
         if (scheduledScope.startsWith('acct_') && session?.user) {
-          setSyncState({ scope: scheduledScope, status: 'syncing' })
+          setSyncState({ scope: scheduledScope, status: 'syncing', error: null })
 
           abortController = new AbortController()
           saveAbortControllerRef.current = abortController
@@ -334,6 +388,19 @@ export function useAutoSave(): UseAutoSaveReturn {
           ].reduce((a, b) => a + b, 0)
           const progress = Math.round((completedItems / totalSteps) * 100)
 
+          const cloudPayload = sanitizeDraftForLocalStorage({
+            recipientName: storeState.recipientName,
+            age: storeState.age,
+            creativeAgeDescription: storeState.creativeAgeDescription,
+            introMessage: storeState.introMessage,
+            presentationSalt: storeState.presentationSalt,
+            createdBy: storeState.createdBy,
+            memories: storeState.memories,
+            messages: storeState.messages,
+            celebrationWishPhrases: storeState.celebrationWishPhrases,
+            currentStep: storeState.currentStep,
+          })
+
           const response = await fetch('/api/drafts', {
             method: 'POST',
             signal: abortController.signal,
@@ -342,32 +409,87 @@ export function useAutoSave(): UseAutoSaveReturn {
               [ACCOUNT_SCOPE_HEADER]: scheduledScope,
             },
             body: JSON.stringify({
+              draftId: scheduledDraftId,
+              creationId: scheduledCreationId,
+              expectedRevision: scheduledCloudRevision,
               step: storeState.currentStep,
               progress,
-              payload: localPayload,
+              payload: cloudPayload,
             }),
           })
 
-          // Discard stale response if user switched accounts or signed out mid-flight
+          const responseData = (await response.json().catch(() => null)) as {
+            success?: boolean
+            code?: string
+            error?: string
+            draft?: {
+              id?: string
+              creationId?: string | null
+              revision?: number
+            }
+          } | null
+
+          // Discard stale response if user switched accounts, signed out, or resumed/reset draft mid-flight
+          const currentStore = useWishBloomStore.getState()
           if (
             abortController.signal.aborted ||
             activeScopeRef.current !== scheduledScope ||
-            !isHydratedScopeReady(scheduledScope)
+            !isHydratedScopeReady(scheduledScope) ||
+            currentStore.creationId !== scheduledCreationId ||
+            currentStore.draftGeneration !== scheduledDraftGeneration
           ) {
             return
           }
 
-          if (response.ok) {
-            useWishBloomStore.getState().markCloudSynced()
-            setSyncState({ scope: scheduledScope, status: 'synced' })
+          if (response.ok && responseData?.success) {
+            const savedId = responseData.draft?.id ?? scheduledDraftId
+            const savedCreationId = responseData.draft?.creationId || scheduledCreationId
+            const savedRevision =
+              typeof responseData.draft?.revision === 'number'
+                ? responseData.draft.revision
+                : scheduledCloudRevision + 1
+
+            currentStore.markCloudSynced({
+              draftId: savedId,
+              creationId: savedCreationId,
+              revision: savedRevision,
+              syncedEditSeq: scheduledSyncEditSeq,
+            })
+
+            const updatedLocalSnapshot = {
+              timestamp: new Date().toISOString(),
+              data: {
+                ...localPayload,
+                draftId: savedId,
+                creationId: savedCreationId,
+                cloudRevision: savedRevision,
+                localChangesPendingSync:
+                  useWishBloomStore.getState().localChangesPendingSync,
+              },
+            }
+            window.localStorage.setItem(draftKey, JSON.stringify(updatedLocalSnapshot))
+
+            setSyncState({ scope: scheduledScope, status: 'synced', error: null })
             syncStatusTimeoutRef.current = setTimeout(() => {
               if (activeScopeRef.current === scheduledScope) {
-                setSyncState({ scope: scheduledScope, status: 'idle' })
+                setSyncState({ scope: scheduledScope, status: 'idle', error: null })
               }
             }, 2000)
           } else {
-            setSyncState({ scope: scheduledScope, status: 'error' })
-            console.warn('Backend draft save failed, localStorage backup active')
+            const isConflictOrMissing =
+              response.status === 404 ||
+              responseData?.code === 'DRAFT_NOT_FOUND' ||
+              responseData?.code === 'DRAFT_CONFLICT' ||
+              responseData?.code === 'DRAFT_IDENTITY_MISMATCH'
+
+            setSyncState({
+              scope: scheduledScope,
+              status: isConflictOrMissing ? 'conflict' : 'error',
+              error:
+                responseData?.error ||
+                'Could not save changes to your account. Your local draft content is preserved.',
+            })
+            console.warn('Backend draft save failed, localStorage backup preserved')
           }
         }
 
@@ -381,7 +503,11 @@ export function useAutoSave(): UseAutoSaveReturn {
         }
         console.error('Error auto-saving draft:', error)
         if (activeScopeRef.current === scheduledScope) {
-          setSyncState({ scope: scheduledScope, status: 'error' })
+          setSyncState({
+            scope: scheduledScope,
+            status: 'error',
+            error: 'Network error while syncing draft. Your edits are preserved locally.',
+          })
           setAutoSavingScope(null)
         }
       } finally {
@@ -403,7 +529,18 @@ export function useAutoSave(): UseAutoSaveReturn {
         saveAbortControllerRef.current = null
       }
     }
-  }, [storeState, storageScope, session])
+  }, [storeState, storageScope, session, retryTrigger])
+
+  const retrySync = useCallback(() => {
+    setSyncState({ scope: activeScopeRef.current, status: 'idle', error: null })
+    setRetryTrigger((n) => n + 1)
+  }, [])
+
+  const saveAsNewDraft = useCallback(() => {
+    useWishBloomStore.getState().detachCloudDraftIdentity()
+    setSyncState({ scope: activeScopeRef.current, status: 'idle', error: null })
+    setRetryTrigger((n) => n + 1)
+  }, [])
 
   const clearDraft = useCallback(() => {
     try {
@@ -428,6 +565,9 @@ export function useAutoSave(): UseAutoSaveReturn {
     restoreDraft,
     clearDraft,
     syncStatus,
+    syncError,
+    retrySync,
+    saveAsNewDraft,
     storageScope,
     hasLegacyUnscopedDraft: legacyUnscopedDetected,
     recoveryNotice: LOCAL_DRAFT_RECOVERY_NOTICE,

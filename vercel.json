@@ -4,7 +4,8 @@
     "deploymentEnabled": {
       "main": true,
       "fix/wb-001-security": false,
-      "fix/wb-011-dependencies": false
+      "fix/wb-011-dependencies": false,
+      "fix/wb-011-next15": false
     }
   }
 }

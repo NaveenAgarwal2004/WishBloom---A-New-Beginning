@@ -8,7 +8,7 @@
 [![Next.js 14](https://img.shields.io/badge/Next.js-14.2%20App%20Router-black?style=for-the-badge&logo=next.js&logoColor=white)](https://nextjs.org/)
 [![TypeScript 5](https://img.shields.io/badge/TypeScript-5.4-3178C6?style=for-the-badge&logo=typescript&logoColor=white)](https://www.typescriptlang.org/)
 [![MongoDB Atlas](https://img.shields.io/badge/MongoDB-Atlas-47A248?style=for-the-badge&logo=mongodb&logoColor=white)](https://www.mongodb.com/)
-[![Node.js](https://img.shields.io/badge/Node.js-20%20LTS-339933?style=for-the-badge&logo=nodedotjs&logoColor=white)](https://nodejs.org/)
+[![Node.js](https://img.shields.io/badge/Node.js-22%20LTS-339933?style=for-the-badge&logo=nodedotjs&logoColor=white)](https://nodejs.org/)
 [![CI Status](https://img.shields.io/badge/CI%2FCD-Ubuntu%2022.04%20Passing-brightgreen?style=for-the-badge&logo=githubactions&logoColor=white)](https://github.com/NaveenAgarwal2004/WishBloom---A-New-Beginning/actions)
 [![License: MIT](https://img.shields.io/badge/License-MIT-F5A623?style=for-the-badge)](./LICENSE)
 
@@ -158,7 +158,7 @@ A step-by-step creation flow (`/create`) designed to guide users from blank page
 - **State Management:** [Zustand 5](https://github.com/pmndrs/zustand) + [React Hook Form 7](https://react-hook-form.com/) + [Zod 3.25](https://zod.dev/)
 
 ### Backend, Database & Infrastructure
-- **Runtime:** Node.js 20 LTS
+- **Runtime:** Node.js 22 LTS
 - **Database:** [MongoDB Atlas](https://www.mongodb.com/) via [Mongoose 8.19](https://mongoosejs.com/)
 - **Authentication:** [NextAuth.js 4](https://next-auth.js.org/) (Credentials + Google OAuth provider)
 - **Media CDN:** [Cloudinary 2.8](https://cloudinary.com/) (Signed uploads, image optimization, audio transcoding)
@@ -180,7 +180,7 @@ A step-by-step creation flow (`/create`) designed to guide users from blank page
 ## 🚀 Quick Start & Installation
 
 ### Prerequisites
-- **Node.js:** 20.x LTS ([Download Node.js](https://nodejs.org/))
+- **Node.js:** 22.x LTS ([Download Node.js](https://nodejs.org/))
 - **npm:** 10.x+
 - **MongoDB:** MongoDB Atlas account or local MongoDB instance (v6.0+)
 - **Git:** Installed on your system

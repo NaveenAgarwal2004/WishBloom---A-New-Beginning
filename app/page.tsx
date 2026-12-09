@@ -1,18 +1,16 @@
 
 import type { Metadata } from 'next'
-import dynamic from 'next/dynamic'
 import Hero from '@/components/Hero'
 import IntroMessage from '@/components/IntroMessage'
+import MemoryGallery from '@/components/MemoryGallery'
+import MessagesSection from '@/components/MessagesSection'
+import CelebrationSection from '@/components/CelebrationSection'
 import Footer from '@/components/Footer'
 import MusicControl from '@/components/MusicControl'
 import HomepageHero from '@/components/HomepageHero'
 import HomepageFAQ from '@/components/HomepageFAQ'
 import { sampleWishBloom } from '@/lib/sampleData'
 import { AudioProvider } from '@/context/AudioContext'
-
-const MemoryGallery = dynamic(() => import('@/components/MemoryGallery'))
-const MessagesSection = dynamic(() => import('@/components/MessagesSection'))
-const CelebrationSection = dynamic(() => import('@/components/CelebrationSection'))
 
 export const metadata: Metadata = {
   title: 'Free Birthday Memory Book Creator Online | WishBloom',

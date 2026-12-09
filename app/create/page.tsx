@@ -12,11 +12,27 @@ import { Button } from '@/components/ui/button'
 import Link from 'next/link'
 import { useRef, useState, useSyncExternalStore } from 'react'
 
-const Step2Memories = dynamic(() => import('./steps/Step2Memories'))
-const Step3Messages = dynamic(() => import('./steps/Step3Messages'))
-const Step4Wishes = dynamic(() => import('./steps/Step4Wishes'))
-const Step5Preview = dynamic(() => import('./steps/Step5Preview'))
-const Step6Publish = dynamic(() => import('./steps/Step6Publish'))
+const stepLoadingFallback = () => (
+  <div className="py-12 text-center text-body font-body text-warmCream-700" role="status">
+    Loading step...
+  </div>
+)
+
+const Step2Memories = dynamic(() => import('./steps/Step2Memories'), {
+  loading: stepLoadingFallback,
+})
+const Step3Messages = dynamic(() => import('./steps/Step3Messages'), {
+  loading: stepLoadingFallback,
+})
+const Step4Wishes = dynamic(() => import('./steps/Step4Wishes'), {
+  loading: stepLoadingFallback,
+})
+const Step5Preview = dynamic(() => import('./steps/Step5Preview'), {
+  loading: stepLoadingFallback,
+})
+const Step6Publish = dynamic(() => import('./steps/Step6Publish'), {
+  loading: stepLoadingFallback,
+})
 import {
   ACCOUNT_SCOPE_HEADER,
   DRAFT_CREATION_ID_REGEX,

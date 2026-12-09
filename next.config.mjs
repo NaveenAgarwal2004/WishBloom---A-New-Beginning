@@ -179,9 +179,11 @@ const nextConfig = {
     contentSecurityPolicy: "default-src 'self'; script-src 'none'; sandbox;",
   },
 
+  // ✅ Server external packages (graduated from experimental in Next.js 15)
+  serverExternalPackages: ['mongodb', 'mongoose'],
+
   // ✅ Experimental features for better performance
   experimental: {
-    serverComponentsExternalPackages: ['mongodb', 'mongoose'],
     optimizeCss: true, // Optimize CSS in production
   },
 

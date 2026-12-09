@@ -7,17 +7,18 @@ import BlogEditorForm from '@/components/blog/BlogEditorForm'
 export const dynamic = 'force-dynamic'
 export const revalidate = 0
 
-export default async function EditBlogPostPage({ params }: { params: { slug: string } }) {
+export default async function EditBlogPostPage({ params }: { params: Promise<{ slug: string }> }) {
+  const { slug } = await params
   const authResult = await authorizeBlogAdmin()
   if (!authResult.authorized) {
     if (authResult.status === 401) {
-      redirect(`/api/auth/signin?callbackUrl=/dashboard/blog/edit/${encodeURIComponent(params.slug)}`)
+      redirect(`/api/auth/signin?callbackUrl=/dashboard/blog/edit/${encodeURIComponent(slug)}`)
     }
     redirect('/dashboard')
   }
 
   await dbConnect()
-  const post = await BlogPost.findOne({ slug: params.slug }).select('-author.email').lean().exec()
+  const post = await BlogPost.findOne({ slug }).select('-author.email').lean().exec()
 
   if (!post) {
     notFound()

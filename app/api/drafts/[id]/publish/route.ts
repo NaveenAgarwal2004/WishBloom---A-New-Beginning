@@ -19,7 +19,7 @@ import { logger } from '@/lib/logger'
 
 export async function POST(
   request: Request,
-  { params }: { params: { id: string } }
+  { params }: { params: Promise<{ id: string }> }
 ) {
   const originCheck = verifySameOrigin(request)
   if (!originCheck.ok) {
@@ -50,7 +50,7 @@ export async function POST(
         }
 
         const owner = authState.owner
-        const draftId = params.id
+        const { id: draftId } = await params
         if (!isValidObjectId(draftId)) {
           return jsonNoStore(
             { success: false, error: 'Invalid draft ID' },

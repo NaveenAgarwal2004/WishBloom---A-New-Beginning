@@ -672,7 +672,7 @@ describe('WB-001-R1 Remediation Verification Suite', () => {
       expect(
         (
           await getBlogPost(makeRequest('/api/blog/draft-guide'), {
-            params: { slug: 'draft-guide' },
+            params: Promise.resolve({ slug: 'draft-guide' }),
           })
         ).status
       ).toBe(404)
@@ -689,13 +689,13 @@ describe('WB-001-R1 Remediation Verification Suite', () => {
           method: 'PATCH',
           body: { published: true, author: { name: 'Spoofed', email: 'x@y.z' } },
         }),
-        { params: { slug: 'draft-guide' } }
+        { params: Promise.resolve({ slug: 'draft-guide' }) }
       )
       expect(badPatch.status).toBe(400)
 
       const goodDelete = await deleteBlogPost(
         makeRequest('/api/blog/draft-guide', { method: 'DELETE' }),
-        { params: { slug: 'draft-guide' } }
+        { params: Promise.resolve({ slug: 'draft-guide' }) }
       )
       expect(goodDelete.status).toBe(200)
     })
@@ -803,14 +803,14 @@ describe('WB-001-R1 Remediation Verification Suite', () => {
       expect(credList.drafts).toHaveLength(0)
 
       expect(
-        (await getDraft(makeRequest(`/api/drafts/${googleDraftId}`), { params: { id: googleDraftId } }))
+        (await getDraft(makeRequest(`/api/drafts/${googleDraftId}`), { params: Promise.resolve({ id: googleDraftId }) }))
           .status
       ).toBe(404)
       expect(
         (
           await deleteDraft(
             makeRequest(`/api/drafts/${googleDraftId}`, { method: 'DELETE' }),
-            { params: { id: googleDraftId } }
+            { params: Promise.resolve({ id: googleDraftId }) }
           )
         ).status
       ).toBe(404)
@@ -818,7 +818,7 @@ describe('WB-001-R1 Remediation Verification Suite', () => {
         (
           await publishDraft(
             makeRequest(`/api/drafts/${googleDraftId}/publish`, { method: 'POST' }),
-            { params: { id: googleDraftId } }
+            { params: Promise.resolve({ id: googleDraftId }) }
           )
         ).status
       ).toBe(404)
@@ -827,7 +827,7 @@ describe('WB-001-R1 Remediation Verification Suite', () => {
       expect(
         (
           await getDraft(makeRequest(`/api/drafts/${legacyId.toHexString()}`), {
-            params: { id: legacyId.toHexString() },
+            params: Promise.resolve({ id: legacyId.toHexString() }),
           })
         ).status
       ).toBe(404)
@@ -835,7 +835,7 @@ describe('WB-001-R1 Remediation Verification Suite', () => {
         (
           await deleteDraft(
             makeRequest(`/api/drafts/${legacyId.toHexString()}`, { method: 'DELETE' }),
-            { params: { id: legacyId.toHexString() } }
+            { params: Promise.resolve({ id: legacyId.toHexString() }) }
           )
         ).status
       ).toBe(404)
@@ -1016,7 +1016,7 @@ describe('WB-001-R1 Remediation Verification Suite', () => {
       ]) {
         const res = await patchWishBloom(
           makeRequest('/api/wishblooms/attrbloom1', { method: 'PATCH', body: blockedPatch }),
-          { params: { id: 'attrbloom1' } }
+          { params: Promise.resolve({ id: 'attrbloom1' }) }
         )
         expect(res.status).toBe(400)
       }
@@ -1027,7 +1027,7 @@ describe('WB-001-R1 Remediation Verification Suite', () => {
           method: 'PATCH',
           body: { recipientName: 'Aarav V.' },
         }),
-        { params: { id: 'attrbloom1' } }
+        { params: Promise.resolve({ id: 'attrbloom1' }) }
       )
       expect(metaPatch.status).toBe(200)
       const metaJson = await metaPatch.json()

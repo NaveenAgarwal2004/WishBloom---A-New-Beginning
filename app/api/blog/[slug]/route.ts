@@ -28,15 +28,16 @@ const PatchBlogPostSchema = z
 // GET — Fetch a single blog post by slug (unpublished/scheduled posts require admin auth)
 export async function GET(
   _request: Request,
-  { params }: { params: { slug: string } }
+  { params }: { params: Promise<{ slug: string }> }
 ) {
   try {
-    if (!params.slug || !BLOG_SLUG_REGEX.test(params.slug)) {
+    const { slug } = await params
+    if (!slug || !BLOG_SLUG_REGEX.test(slug)) {
       return jsonNoStore({ error: 'Invalid post slug' }, { status: 400 })
     }
 
     await dbConnect()
-    const post = await BlogPost.findOne({ slug: params.slug })
+    const post = await BlogPost.findOne({ slug })
       .select('-author.email')
       .lean()
       .exec()
@@ -68,7 +69,7 @@ export async function GET(
 // PATCH — Update allowlisted blog post fields
 export async function PATCH(
   request: Request,
-  { params }: { params: { slug: string } }
+  { params }: { params: Promise<{ slug: string }> }
 ) {
   const originCheck = verifySameOrigin(request)
   if (!originCheck.ok) {
@@ -84,7 +85,8 @@ export async function PATCH(
   }
 
   try {
-    if (!params.slug || !BLOG_SLUG_REGEX.test(params.slug)) {
+    const { slug } = await params
+    if (!slug || !BLOG_SLUG_REGEX.test(slug)) {
       return jsonNoStore({ error: 'Invalid post slug' }, { status: 400, varyAuth: true })
     }
 
@@ -128,7 +130,7 @@ export async function PATCH(
     await dbConnect()
 
     const post = await BlogPost.findOneAndUpdate(
-      { slug: params.slug },
+      { slug },
       { $set: updates },
       { new: true, runValidators: true }
     )
@@ -150,7 +152,7 @@ export async function PATCH(
 // DELETE — Delete a blog post
 export async function DELETE(
   request: Request,
-  { params }: { params: { slug: string } }
+  { params }: { params: Promise<{ slug: string }> }
 ) {
   const originCheck = verifySameOrigin(request)
   if (!originCheck.ok) {
@@ -166,12 +168,13 @@ export async function DELETE(
   }
 
   try {
-    if (!params.slug || !BLOG_SLUG_REGEX.test(params.slug)) {
+    const { slug } = await params
+    if (!slug || !BLOG_SLUG_REGEX.test(slug)) {
       return jsonNoStore({ error: 'Invalid post slug' }, { status: 400, varyAuth: true })
     }
 
     await dbConnect()
-    const post = await BlogPost.findOneAndDelete({ slug: params.slug }).exec()
+    const post = await BlogPost.findOneAndDelete({ slug }).exec()
 
     if (!post) {
       return jsonNoStore({ error: 'Post not found' }, { status: 404, varyAuth: true })

@@ -15,15 +15,16 @@ import { serializePublicWishBloom } from '@/lib/wishbloom-serializer'
 import { logger } from '@/lib/logger'
 
 interface RouteParams {
-  params: {
+  params: Promise<{
     id: string
-  }
+  }>
 }
 
 // GET - Fetch sanitized public WishBloom by uniqueUrl or valid ObjectId
 export async function GET(_request: Request, { params }: RouteParams) {
   try {
-    const idFilter = buildIdentifierFilter(params.id)
+    const { id } = await params
+    const idFilter = buildIdentifierFilter(id)
     if (!idFilter) {
       return jsonNoStore(
         { success: false, error: 'Invalid WishBloom identifier' },
@@ -93,7 +94,8 @@ export async function PATCH(request: Request, { params }: RouteParams) {
         }
 
         const owner = authState.owner
-        const idFilter = buildIdentifierFilter(params.id)
+        const { id } = await params
+        const idFilter = buildIdentifierFilter(id)
         if (!idFilter) {
           return jsonNoStore(
             { success: false, error: 'Invalid WishBloom identifier' },
@@ -237,7 +239,8 @@ export async function DELETE(request: Request, { params }: RouteParams) {
         }
 
         const owner = authState.owner
-        const idFilter = buildIdentifierFilter(params.id)
+        const { id } = await params
+        const idFilter = buildIdentifierFilter(id)
         if (!idFilter) {
           return jsonNoStore(
             { success: false, error: 'Invalid WishBloom identifier' },

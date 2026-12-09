@@ -447,18 +447,18 @@ describe('WB-001 Auth, SSR Serialization & HTTP Security Suite', () => {
       )
 
       // Malformed & archived IDs trigger notFound and noindex metadata
-      await expect(WishBloomPage({ params: { id: 'bad!id' } })).rejects.toThrow('NEXT_NOT_FOUND')
-      await expect(WishBloomPage({ params: { id: 'archsora1' } })).rejects.toThrow('NEXT_NOT_FOUND')
+      await expect(WishBloomPage({ params: Promise.resolve({ id: 'bad!id' }) })).rejects.toThrow('NEXT_NOT_FOUND')
+      await expect(WishBloomPage({ params: Promise.resolve({ id: 'archsora1' }) })).rejects.toThrow('NEXT_NOT_FOUND')
 
-      const badMeta = await generateMetadata({ params: { id: 'bad!id' } })
+      const badMeta = await generateMetadata({ params: Promise.resolve({ id: 'bad!id' }) })
       expect(badMeta.title).toBe('WishBloom Not Found')
       expect(badMeta.robots).toEqual({ index: false, follow: false })
 
-      const archMeta = await generateMetadata({ params: { id: 'archsora1' } })
+      const archMeta = await generateMetadata({ params: Promise.resolve({ id: 'archsora1' }) })
       expect(archMeta.title).toBe('WishBloom Not Found')
 
       // Active page passes sanitized PublicWishBloomDTO over RSC boundary
-      const element = await WishBloomPage({ params: { id: 'sorabloom1' } })
+      const element = await WishBloomPage({ params: Promise.resolve({ id: 'sorabloom1' }) })
       const serializedTree = JSON.stringify(element)
       expect(serializedTree).toContain('sorabloom1')
       expect(serializedTree).not.toContain('hidden-sub')
@@ -466,7 +466,7 @@ describe('WB-001 Auth, SSR Serialization & HTTP Security Suite', () => {
       expect(serializedTree).not.toContain('viewCount')
       expect(serializedTree).not.toContain('isArchived')
 
-      const validMeta = await generateMetadata({ params: { id: 'sorabloom1' } })
+      const validMeta = await generateMetadata({ params: Promise.resolve({ id: 'sorabloom1' }) })
       expect(validMeta.robots).toEqual({ index: false, follow: false })
       expect(JSON.stringify(validMeta)).not.toContain('yuki-hidden@example.com')
     })

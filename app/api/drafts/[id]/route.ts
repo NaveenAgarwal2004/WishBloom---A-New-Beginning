@@ -12,7 +12,7 @@ import { jsonNoStore, verifySameOrigin } from '@/lib/http-security'
 
 export async function GET(
   request: Request,
-  { params }: { params: { id: string } }
+  { params }: { params: Promise<{ id: string }> }
 ) {
   try {
     const session = await getServerSession(authOptions)
@@ -34,7 +34,7 @@ export async function GET(
       return contextCheck.response
     }
 
-    const draftId = params.id
+    const { id: draftId } = await params
     if (!isValidObjectId(draftId)) {
       return jsonNoStore(
         { success: false, error: 'Invalid draft ID' },
@@ -84,7 +84,7 @@ export async function GET(
 
 export async function DELETE(
   request: Request,
-  { params }: { params: { id: string } }
+  { params }: { params: Promise<{ id: string }> }
 ) {
   const originCheck = verifySameOrigin(request)
   if (!originCheck.ok) {
@@ -111,7 +111,7 @@ export async function DELETE(
       return contextCheck.response
     }
 
-    const draftId = params.id
+    const { id: draftId } = await params
     if (!isValidObjectId(draftId)) {
       return jsonNoStore(
         { success: false, error: 'Invalid draft ID' },

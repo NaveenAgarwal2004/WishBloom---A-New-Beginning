@@ -747,7 +747,7 @@ describe('WB-001 Security Route Suite', () => {
       // Invalid ObjectId -> 400 cleanly
       const badIdRes = await publishDraft(
         makeRequest('/api/drafts/not-an-oid/publish', { method: 'POST' }),
-        { params: { id: 'not-an-oid' } }
+        { params: Promise.resolve({ id: 'not-an-oid' }) }
       )
       expect(badIdRes.status).toBe(400)
 
@@ -757,7 +757,7 @@ describe('WB-001 Security Route Suite', () => {
           method: 'POST',
           origin: 'https://evil.example',
         }),
-        { params: { id: ownDraftId.toHexString() } }
+        { params: Promise.resolve({ id: ownDraftId.toHexString() }) }
       )
       expect(csrfDraftRes.status).toBe(403)
 
@@ -766,7 +766,7 @@ describe('WB-001 Security Route Suite', () => {
       currentSession = null
       const unauthDraftRes = await publishDraft(
         makeRequest(`/api/drafts/${ownDraftId.toHexString()}/publish`, { method: 'POST' }),
-        { params: { id: ownDraftId.toHexString() } }
+        { params: Promise.resolve({ id: ownDraftId.toHexString() }) }
       )
       expect(unauthDraftRes.status).toBe(401)
       currentSession = savedSession
@@ -774,7 +774,7 @@ describe('WB-001 Security Route Suite', () => {
       // Other user's draft -> 404 (atomic ownership filter avoids existence oracle)
       const crossUserRes = await publishDraft(
         makeRequest(`/api/drafts/${otherDraftId.toHexString()}/publish`, { method: 'POST' }),
-        { params: { id: otherDraftId.toHexString() } }
+        { params: Promise.resolve({ id: otherDraftId.toHexString() }) }
       )
       expect(crossUserRes.status).toBe(404)
       expect(draftDocs).toHaveLength(2)
@@ -782,7 +782,7 @@ describe('WB-001 Security Route Suite', () => {
       // Own draft -> 201 with verified google ownership and draft removed
       const okRes = await publishDraft(
         makeRequest(`/api/drafts/${ownDraftId.toHexString()}/publish`, { method: 'POST' }),
-        { params: { id: ownDraftId.toHexString() } }
+        { params: Promise.resolve({ id: ownDraftId.toHexString() }) }
       )
       const okBody = await okRes.json()
       expect(okBody.details).toBeUndefined()
@@ -867,7 +867,7 @@ describe('WB-001 Security Route Suite', () => {
           origin: 'https://evil.example',
           body: { recipientName: 'Hacked' },
         }),
-        { params: { id: 'ownedbloom1' } }
+        { params: Promise.resolve({ id: 'ownedbloom1' }) }
       )
       expect(csrfPatch.status).toBe(403)
 
@@ -878,13 +878,13 @@ describe('WB-001 Security Route Suite', () => {
           method: 'PATCH',
           body: { recipientName: 'Anon Mutate' },
         }),
-        { params: { id: 'ownedbloom1' } }
+        { params: Promise.resolve({ id: 'ownedbloom1' }) }
       )
       expect(unauthPatch.status).toBe(401)
 
       const unauthDelete = await deleteWishBloom(
         makeRequest('/api/wishblooms/ownedbloom1', { method: 'DELETE' }),
-        { params: { id: 'ownedbloom1' } }
+        { params: Promise.resolve({ id: 'ownedbloom1' }) }
       )
       expect(unauthDelete.status).toBe(401)
 
@@ -900,7 +900,7 @@ describe('WB-001 Security Route Suite', () => {
           method: 'PATCH',
           body: { recipientName: 'Collision Attempt' },
         }),
-        { params: { id: 'ownedbloom1' } }
+        { params: Promise.resolve({ id: 'ownedbloom1' }) }
       )
       expect(collisionPatch.status).toBe(404)
 
@@ -916,7 +916,7 @@ describe('WB-001 Security Route Suite', () => {
           method: 'PATCH',
           body: { recipientName: 'Claim Legacy' },
         }),
-        { params: { id: 'legacybook1' } }
+        { params: Promise.resolve({ id: 'legacybook1' }) }
       )
       expect(legacyPatch.status).toBe(404)
 
@@ -926,7 +926,7 @@ describe('WB-001 Security Route Suite', () => {
           method: 'PATCH',
           body: { recipientName: 'Valid' },
         }),
-        { params: { id: 'bad!id' } }
+        { params: Promise.resolve({ id: 'bad!id' }) }
       )
       expect(malformedPatch.status).toBe(400)
 
@@ -943,7 +943,7 @@ describe('WB-001 Security Route Suite', () => {
             createdBy: { id: 'attacker', name: 'Attacker', email: 'a@b.com' },
           },
         }),
-        { params: { id: 'ownedbloom1' } }
+        { params: Promise.resolve({ id: 'ownedbloom1' }) }
       )
       expect(protectedPatch.status).toBe(400)
       expect(wishbloomDocs[0].recipientName).toBe('Original Name')
@@ -958,7 +958,7 @@ describe('WB-001 Security Route Suite', () => {
           },
           body: '{invalid-json',
         }),
-        { params: { id: 'ownedbloom1' } }
+        { params: Promise.resolve({ id: 'ownedbloom1' }) }
       )
       expect(badJsonPatch.status).toBe(400)
 
@@ -967,7 +967,7 @@ describe('WB-001 Security Route Suite', () => {
           method: 'PATCH',
           body: { recipientName: '', introMessage: 'short' },
         }),
-        { params: { id: 'ownedbloom1' } }
+        { params: Promise.resolve({ id: 'ownedbloom1' }) }
       )
       expect(invalidLenPatch.status).toBe(422)
 
@@ -977,7 +977,7 @@ describe('WB-001 Security Route Suite', () => {
           method: 'PATCH',
           body: { recipientName: 'Updated Name' },
         }),
-        { params: { id: 'ownedbloom1' } }
+        { params: Promise.resolve({ id: 'ownedbloom1' }) }
       )
       expect(okPatch.status).toBe(200)
       const patchJson = await okPatch.json()
@@ -993,19 +993,19 @@ describe('WB-001 Security Route Suite', () => {
           method: 'DELETE',
           origin: 'https://evil.example',
         }),
-        { params: { id: 'ownedbloom1' } }
+        { params: Promise.resolve({ id: 'ownedbloom1' }) }
       )
       expect(csrfDelete.status).toBe(403)
 
       const badDelete = await deleteWishBloom(
         makeRequest('/api/wishblooms/bad!id', { method: 'DELETE' }),
-        { params: { id: 'bad!id' } }
+        { params: Promise.resolve({ id: 'bad!id' }) }
       )
       expect(badDelete.status).toBe(400)
 
       const legacyDelete = await deleteWishBloom(
         makeRequest('/api/wishblooms/legacybook1', { method: 'DELETE' }),
-        { params: { id: 'legacybook1' } }
+        { params: Promise.resolve({ id: 'legacybook1' }) }
       )
       expect(legacyDelete.status).toBe(404)
 
@@ -1017,7 +1017,7 @@ describe('WB-001 Security Route Suite', () => {
       })
       const wrongProviderDelete = await deleteWishBloom(
         makeRequest('/api/wishblooms/ownedbloom1', { method: 'DELETE' }),
-        { params: { id: 'ownedbloom1' } }
+        { params: Promise.resolve({ id: 'ownedbloom1' }) }
       )
       expect(wrongProviderDelete.status).toBe(404)
 
@@ -1031,7 +1031,7 @@ describe('WB-001 Security Route Suite', () => {
       // 10. Verified owner DELETE by ObjectId -> 200 & sets isArchived: true atomically
       const okDelete = await deleteWishBloom(
         makeRequest(`/api/wishblooms/${targetOid.toHexString()}`, { method: 'DELETE' }),
-        { params: { id: targetOid.toHexString() } }
+        { params: Promise.resolve({ id: targetOid.toHexString() }) }
       )
       expect(okDelete.status).toBe(200)
       expect(wishbloomDocs[0].isArchived).toBe(true)
@@ -1039,7 +1039,7 @@ describe('WB-001 Security Route Suite', () => {
       // 11. Public GET & subsequent PATCH/DELETE after archive -> 404
       const afterGet = await getWishBloom(
         makeRequest('/api/wishblooms/ownedbloom1'),
-        { params: { id: 'ownedbloom1' } }
+        { params: Promise.resolve({ id: 'ownedbloom1' }) }
       )
       expect(afterGet.status).toBe(404)
 
@@ -1048,7 +1048,7 @@ describe('WB-001 Security Route Suite', () => {
           method: 'PATCH',
           body: { recipientName: 'Too Late' },
         }),
-        { params: { id: 'ownedbloom1' } }
+        { params: Promise.resolve({ id: 'ownedbloom1' }) }
       )
       expect(afterPatch.status).toBe(404)
     })
@@ -1098,12 +1098,12 @@ describe('WB-001 Security Route Suite', () => {
       })
 
       const badGet = await getWishBloom(makeRequest('/api/wishblooms/not%20valid!'), {
-        params: { id: 'not valid!' },
+        params: Promise.resolve({ id: 'not valid!' }),
       })
       expect(badGet.status).toBe(400)
 
       const res = await getWishBloom(makeRequest('/api/wishblooms/priyabloom99'), {
-        params: { id: 'priyabloom99' },
+        params: Promise.resolve({ id: 'priyabloom99' }),
       })
       expect(res.status).toBe(200)
       expect(res.headers.get('cache-control')).toContain('no-store')
@@ -1317,18 +1317,18 @@ describe('WB-001 Security Route Suite', () => {
       expect(listBody.drafts).toHaveLength(0)
 
       const badGet = await getDraft(makeRequest('/api/drafts/not-oid'), {
-        params: { id: 'not-oid' },
+        params: Promise.resolve({ id: 'not-oid' }),
       })
       expect(badGet.status).toBe(400)
 
       const otherGet = await getDraft(makeRequest(`/api/drafts/${otherId.toHexString()}`), {
-        params: { id: otherId.toHexString() },
+        params: Promise.resolve({ id: otherId.toHexString() }),
       })
       expect(otherGet.status).toBe(404)
 
       const otherDelete = await removeDraft(
         makeRequest(`/api/drafts/${otherId.toHexString()}`, { method: 'DELETE' }),
-        { params: { id: otherId.toHexString() } }
+        { params: Promise.resolve({ id: otherId.toHexString() }) }
       )
       expect(otherDelete.status).toBe(404)
       expect(draftDocs).toHaveLength(1)

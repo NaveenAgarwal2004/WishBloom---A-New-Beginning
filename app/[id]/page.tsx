@@ -11,9 +11,9 @@ export const dynamic = 'force-dynamic'
 export const revalidate = 0
 
 interface WishBloomPageProps {
-  params: {
+  params: Promise<{
     id: string
-  }
+  }>
 }
 
 /**
@@ -21,7 +21,7 @@ interface WishBloomPageProps {
  * Preserves noindex privacy directives on shared keepsake links.
  */
 export async function generateMetadata({ params }: WishBloomPageProps): Promise<Metadata> {
-  const { id } = params
+  const { id } = await params
   const idFilter = buildIdentifierFilter(id)
 
   if (!idFilter) {
@@ -114,7 +114,7 @@ export async function generateMetadata({ params }: WishBloomPageProps): Promise<
  * or account identifiers are ever serialized to recipient browsers.
  */
 export default async function WishBloomPage({ params }: WishBloomPageProps) {
-  const { id } = params
+  const { id } = await params
   const idFilter = buildIdentifierFilter(id)
 
   if (!idFilter) {

@@ -684,7 +684,7 @@ describe('WB-001-R3: Targeted Regressions & Release Safeguards', () => {
             makeHttpRequest(`/api/drafts/${draftId}`, {
               headers: { [ACCOUNT_SCOPE_HEADER]: scopeA },
             }),
-            { params: { id: draftId } }
+            { params: Promise.resolve({ id: draftId }) }
           )
         ).status
       ).toBe(409)
@@ -695,7 +695,7 @@ describe('WB-001-R3: Targeted Regressions & Release Safeguards', () => {
               method: 'DELETE',
               headers: { [ACCOUNT_SCOPE_HEADER]: scopeA },
             }),
-            { params: { id: draftId } }
+            { params: Promise.resolve({ id: draftId }) }
           )
         ).status
       ).toBe(409)
@@ -706,7 +706,7 @@ describe('WB-001-R3: Targeted Regressions & Release Safeguards', () => {
               method: 'POST',
               headers: { [ACCOUNT_SCOPE_HEADER]: scopeA },
             }),
-            { params: { id: draftId } }
+            { params: Promise.resolve({ id: draftId }) }
           )
         ).status
       ).toBe(409)

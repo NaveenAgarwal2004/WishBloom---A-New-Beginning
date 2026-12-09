@@ -56,10 +56,11 @@ export async function generateStaticParams() {
   }
 }
 
-export async function generateMetadata({ params }: { params: { slug: string } }): Promise<Metadata> {
+export async function generateMetadata({ params }: { params: Promise<{ slug: string }> }): Promise<Metadata> {
   try {
+    const { slug } = await params
     await dbConnect()
-    const post = await BlogPost.findOne({ slug: params.slug, published: true }).lean().exec() as unknown as BlogPostDetail | null
+    const post = await BlogPost.findOne({ slug, published: true }).lean().exec() as unknown as BlogPostDetail | null
     
     if (!post) {
       return {
@@ -97,14 +98,15 @@ export async function generateMetadata({ params }: { params: { slug: string } })
   }
 }
 
-export default async function BlogPostPage({ params }: { params: { slug: string } }) {
+export default async function BlogPostPage({ params }: { params: Promise<{ slug: string }> }) {
   let post: BlogPostDetail | null = null
 
   try {
+    const { slug } = await params
     await dbConnect()
     const now = new Date()
     post = await BlogPost.findOne({
-      slug: params.slug,
+      slug,
       published: true,
       $or: [
         { publishedAt: { $exists: false } },

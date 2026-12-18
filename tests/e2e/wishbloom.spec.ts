@@ -722,3 +722,180 @@ test.describe('Draft Integrity & Dashboard Lifecycle Regressions', () => {
     )
   })
 })
+
+test.describe('Stage 1A — Privacy, Consent Withdrawal & Email Capability Protection', () => {
+  test('blocks Monetag, external SaaSHub CDN, and telemetry pre-consent and after withdrawal across / and /blog', async ({
+    browser,
+  }) => {
+    const context = await browser.newContext({ viewport: { width: 1280, height: 720 } })
+    const page = await context.newPage()
+    const observedRequests: string[] = []
+
+    page.on('request', (req) => {
+      observedRequests.push(req.url())
+    })
+
+    const hasForbiddenRequest = (urls: string[]) =>
+      urls.some((u) =>
+        /nap5k\.com|n6wxm\.com|3nbf4\.com|cdn-b\.saashub\.com|va\.vercel-scripts\.com|\/_vercel\/insights/i.test(
+          u
+        )
+      )
+
+    try {
+      // 1. Pre-consent homepage and blog visit -> zero ad/badge/analytics requests
+      await page.goto('/', { waitUntil: 'domcontentloaded' })
+      await page.goto('/blog', { waitUntil: 'domcontentloaded' })
+      await expect(page.getByTestId('cookie-consent-banner')).toBeVisible({ timeout: 10000 })
+      expect(hasForbiddenRequest(observedRequests)).toBe(false)
+      expect(observedRequests.some((u) => u.includes('/api/analytics/vitals'))).toBe(false)
+
+      const metaMonetagCount = await page.locator('meta[name="monetag"]').count()
+      const monetagScriptCount = await page.locator('script#monetag-inpage-push').count()
+      expect(metaMonetagCount).toBe(0)
+      expect(monetagScriptCount).toBe(0)
+
+      // 2. Select Essential Only -> zero analytics or ad traffic across navigation
+      await page.getByTestId('cookie-essential-btn').click()
+      await expect(page.getByTestId('cookie-consent-banner')).toBeHidden()
+      expect(
+        await page.evaluate(() => window.localStorage.getItem('wishbloom_cookie_consent'))
+      ).toBe('essential')
+      expect(await page.evaluate(() => document.cookie)).toContain('wishbloom_consent=essential')
+
+      observedRequests.length = 0
+      await page.goto('/create', { waitUntil: 'domcontentloaded' })
+      await page.goto('/blog', { waitUntil: 'domcontentloaded' })
+      expect(hasForbiddenRequest(observedRequests)).toBe(false)
+      expect(observedRequests.some((u) => u.includes('/api/analytics/vitals'))).toBe(false)
+
+      // 3. Accept All -> still zero Monetag ads or external SaaSHub CDN requests
+      await page.getByRole('button', { name: 'Cookie Preferences' }).click()
+      await expect(page.getByTestId('cookie-consent-banner')).toBeVisible()
+      await page.getByTestId('cookie-accept-btn').click()
+      await expect(page.getByTestId('cookie-consent-banner')).toBeHidden()
+      expect(
+        await page.evaluate(() => window.localStorage.getItem('wishbloom_cookie_consent'))
+      ).toBe('accepted')
+
+      observedRequests.length = 0
+      await page.goto('/', { waitUntil: 'domcontentloaded' })
+      expect(hasForbiddenRequest(observedRequests)).toBe(false)
+
+      // 4. Withdraw back to Essential Only via Footer "Cookie Preferences" -> persisted & clean
+      await page.getByRole('button', { name: 'Cookie Preferences' }).click()
+      await page.getByTestId('cookie-essential-btn').click()
+      await expect(page.getByTestId('cookie-consent-banner')).toBeHidden()
+      expect(
+        await page.evaluate(() => window.localStorage.getItem('wishbloom_cookie_consent'))
+      ).toBe('essential')
+      expect(await page.evaluate(() => document.cookie)).toContain('wishbloom_consent=essential')
+    } finally {
+      await context.close()
+    }
+  })
+
+  test('enforces capability/ownership restrictions on /api/email without breaking legitimate Step 6 sharing token issuance', async ({
+    page,
+    baseURL,
+  }) => {
+    const origin = baseURL || 'http://127.0.0.1:3000'
+
+    // Publish an anonymous WishBloom via API and confirm emailCapabilityToken is minted
+    const createRes = await page.request.post(`${origin}/api/wishblooms`, {
+      headers: { origin },
+      data: {
+        recipientName: 'Stage 1A Recipient',
+        introMessage: 'Celebrating Stage 1A security verification.',
+        createdBy: { name: 'Stage 1A Sender' },
+        memories: [
+          {
+            title: 'Memory 1',
+            description: 'Warm sunset walk by the coastline.',
+            date: '2024-03-10',
+            type: 'standard',
+            contributor: { name: 'Stage 1A Sender' },
+          },
+          {
+            title: 'Memory 2',
+            description: 'Coffee shop laughter on a rainy afternoon.',
+            date: '2024-04-12',
+            type: 'standard',
+            contributor: { name: 'Friend B' },
+          },
+          {
+            title: 'Memory 3',
+            description: 'Group photo after the surprise party.',
+            date: '2024-06-15',
+            type: 'featured',
+            contributor: { name: 'Stage 1A Sender' },
+          },
+        ],
+        messages: [
+          {
+            type: 'letter',
+            date: '2024-12-01',
+            content: 'Wishing you another joyful year surrounded by love.',
+            contributor: { name: 'Stage 1A Sender' },
+          },
+        ],
+      },
+    })
+    expect(createRes.status()).toBe(201)
+    const createData = await createRes.json()
+    const slug = createData.wishbloom.uniqueUrl as string
+    const shareToken = createData.wishbloom.emailCapabilityToken as string
+    expect(shareToken).toMatch(/^wb_email_v1\./)
+
+    // Unauthenticated call without capability token -> 401
+    const unauthRes = await page.request.post(`${origin}/api/email`, {
+      headers: { origin },
+      data: {
+        recipientEmail: 'recipient@example.com',
+        recipientName: 'Stage 1A Recipient',
+        wishbloomUrl: `${origin}/${slug}`,
+        senderName: 'Attacker',
+      },
+    })
+    expect(unauthRes.status()).toBe(401)
+
+    // External phishing URL rejected -> 400
+    const phishingRes = await page.request.post(`${origin}/api/email`, {
+      headers: { origin },
+      data: {
+        recipientEmail: 'recipient@example.com',
+        recipientName: 'Stage 1A Recipient',
+        wishbloomUrl: `https://evil-phish.example/${slug}`,
+        senderName: 'Stage 1A Sender',
+        shareToken,
+      },
+    })
+    expect(phishingRes.status()).toBe(400)
+
+    // Cross-origin request rejected -> 403
+    const crossOriginRes = await page.request.post(`${origin}/api/email`, {
+      headers: { origin: 'https://evil.example' },
+      data: {
+        recipientEmail: 'recipient@example.com',
+        recipientName: 'Stage 1A Recipient',
+        wishbloomUrl: `${origin}/${slug}`,
+        senderName: 'Stage 1A Sender',
+        shareToken,
+      },
+    })
+    expect(crossOriginRes.status()).toBe(403)
+
+    // Tampered capability token rejected -> 403
+    const badTokenRes = await page.request.post(`${origin}/api/email`, {
+      headers: { origin },
+      data: {
+        recipientEmail: 'recipient@example.com',
+        recipientName: 'Stage 1A Recipient',
+        wishbloomUrl: `${origin}/${slug}`,
+        senderName: 'Stage 1A Sender',
+        shareToken: `${shareToken}tamper`,
+      },
+    })
+    expect(badTokenRes.status()).toBe(403)
+  })
+})

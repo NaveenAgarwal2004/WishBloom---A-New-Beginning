@@ -2,59 +2,52 @@
 
 import { useEffect } from 'react'
 import { usePathname } from 'next/navigation'
+import { getStoredConsent } from '@/lib/consent'
 
 /**
- * Monetag Ad Script — Blog-Only DOM Injector
+ * Monetag Ad Script — Temporarily Disabled Across All Routes
  *
- * This component is mounted exclusively via app/blog/layout.tsx.
- * It should NEVER be imported into app/layout.tsx (root) or any
- * non-blog segment layout.
- *
- * The pathname guard below is a defence-in-depth fallback only —
- * structural isolation via Next.js segment layouts is the primary control.
- *
- * Ads are ALLOWED on:
- *   ✅ /blog          — blog index
- *   ✅ /blog/*        — individual blog posts
- *
- * Ads are BLOCKED on (fallback guard):
- *   🚫 /              — homepage (trust-critical: "100% free of ads" promise)
- *   🚫 /[id]/*        — personal WishBloom memory books
- *   🚫 /create/*      — creation flow
- *   🚫 /dashboard/*   — admin dashboard
- *   🚫 /auth/*        — authentication
- *   🚫 /api/*         — API routes
- *   🚫 Everything else not explicitly in the blog allow-list
+ * Retained in source only for a potential future, separately approved and
+ * explicitly consent-gated advertising release. Execution is hard-disabled
+ * (`MONETAG_ENABLED = false`) and unmounted from app/blog/layout.tsx in Stage 1A.
  */
+export const MONETAG_ENABLED = false
 
-/** ONLY blog routes are permitted — this is intentionally narrow */
-const AD_ALLOWED_PATHS = [
-  '/blog',
-]
+const AD_ALLOWED_PATHS = ['/blog']
 
-function isAdAllowed(pathname: string | null): boolean {
+export function isAdAllowed(pathname: string | null): boolean {
   if (!pathname) return false
-
-  // Allow /blog (index)
   if (AD_ALLOWED_PATHS.includes(pathname)) return true
-
-  // Allow /blog/* (individual posts)
   if (pathname.startsWith('/blog/')) return true
-
-  // Block everything else — defence-in-depth fallback
   return false
+}
+
+function removeInjectedMonetagScripts(): void {
+  if (typeof document === 'undefined') return
+  const existing = document.getElementById('monetag-inpage-push')
+  if (existing) {
+    existing.remove()
+  }
+  document
+    .querySelectorAll('script[src*="nap5k.com"], script[src*="n6wxm.com"], script[src*="3nbf4.com"]')
+    .forEach((node) => node.remove())
 }
 
 export default function MonetagScript() {
   const pathname = usePathname()
 
   useEffect(() => {
-    // Only inject on allowed public routes
-    if (!isAdAllowed(pathname)) {
+    // Hard kill-switch: Monetag execution is temporarily disabled
+    if (!MONETAG_ENABLED) {
+      removeInjectedMonetagScripts()
       return
     }
 
-    // 1. In-Page Push (Banner) — Zone 11946408
+    if (!isAdAllowed(pathname) || getStoredConsent() !== 'accepted') {
+      removeInjectedMonetagScripts()
+      return
+    }
+
     if (!document.getElementById('monetag-inpage-push')) {
       const s1 = document.createElement('script')
       s1.id = 'monetag-inpage-push'
@@ -64,6 +57,9 @@ export default function MonetagScript() {
       document.body.appendChild(s1)
     }
 
+    return () => {
+      removeInjectedMonetagScripts()
+    }
   }, [pathname])
 
   return null

@@ -126,15 +126,17 @@ const withPWA = withPWAInit({
  * Content Security Policy for WishBloom
  * ✅ Part 8: Protects against XSS, clickjacking, and code injection attacks
  */
+const isProdBuild = process.env.NODE_ENV === 'production'
+
 const cspHeader = `
   default-src 'self';
-  script-src 'self' 'unsafe-eval' 'unsafe-inline' https://va.vercel-scripts.com https://vercel.live https://assets.vercel.com https://cdnjs.cloudflare.com https://nap5k.com https://n6wxm.com https://3nbf4.com https://*.com https://*.net;
-  style-src 'self' 'unsafe-inline' https://fonts.googleapis.com https://vercel.live https://assets.vercel.com https://*.com;
+  script-src 'self' ${isProdBuild ? '' : "'unsafe-eval' "}'unsafe-inline' https://va.vercel-scripts.com https://vercel.live https://assets.vercel.com https://cdnjs.cloudflare.com;
+  style-src 'self' 'unsafe-inline' https://fonts.googleapis.com https://vercel.live https://assets.vercel.com;
   img-src 'self' data: https: blob:;
   font-src 'self' data: https://fonts.gstatic.com https://cdn.jsdelivr.net https://vercel.live https://assets.vercel.com;
   media-src 'self' data: blob: https://res.cloudinary.com https://*.cloudinary.com;
-  connect-src 'self' data: blob: https://va.vercel-scripts.com https://vercel.live https://assets.vercel.com https://*.mongodb.net https://*.cloudinary.com https://*.upstash.io https://fonts.gstatic.com https://cdn.jsdelivr.net https://nap5k.com https://n6wxm.com https://3nbf4.com https://*.com https://*.net;
-  frame-src 'self' https://vercel.live https://assets.vercel.com https://nap5k.com https://n6wxm.com https://3nbf4.com https://*.com https://*.net;
+  connect-src 'self' data: blob: https://va.vercel-scripts.com https://vercel.live https://assets.vercel.com https://*.mongodb.net https://*.cloudinary.com https://*.upstash.io https://fonts.gstatic.com https://fonts.googleapis.com https://cdn.jsdelivr.net;
+  frame-src 'self' https://vercel.live https://assets.vercel.com;
   object-src 'none';
   base-uri 'self';
   form-action 'self';

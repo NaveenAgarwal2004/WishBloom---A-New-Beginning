@@ -546,9 +546,9 @@ export default function CreatePage() {
 
         {/* 2. Content Area
             - flex-1: Pushes footer down if content is short
-            - pb-60: Adds bottom clearance above mobile nav & consent banner
+            - pb-72: Adds bottom clearance above mobile nav & consent banner
         */}
-        <main id="main-content" tabIndex={-1} className="flex-1 px-5 py-6 pb-60 focus:outline-none">
+        <main id="main-content" tabIndex={-1} className="flex-1 px-5 py-6 pb-72 focus:outline-none">
           {renderStatusBanners('mb-6')}
           <AnimatePresence mode="wait">
             <motion.div
@@ -568,7 +568,7 @@ export default function CreatePage() {
 
   // 💻 DESKTOP LAYOUT
   return (
-    <main id="main-content" tabIndex={-1} className="min-h-screen bg-gradient-to-b from-warmCream-100 to-rosePetal/10 py-16 pb-40 px-4 md:px-8 focus:outline-none">
+    <main id="main-content" tabIndex={-1} className="min-h-screen bg-gradient-to-b from-warmCream-100 to-rosePetal/10 py-16 pb-56 px-4 md:px-8 focus:outline-none">
       <div className="text-center mb-12">
         <h1 className="text-h1 md:text-display font-heading font-bold text-sepiaInk mb-4">
           Create a WishBloom

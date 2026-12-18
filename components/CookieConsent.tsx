@@ -83,7 +83,7 @@ export default function CookieConsent() {
           </h2>
 
           <p className="text-caption font-body text-warmCream-700 leading-snug">
-            WishBloom uses essential cookies for sign-in sessions and optional analytics to improve page performance.{' '}
+            Essential storage keeps sessions and isolated drafts working. Optional analytics only measure public pages.{' '}
             <Link
               href="/privacy"
               className="underline font-medium text-burntSienna hover:text-sepiaInk transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-burntSienna rounded"

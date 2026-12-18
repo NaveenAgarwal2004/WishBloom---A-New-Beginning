@@ -1,9 +1,14 @@
 'use client'
 
-import { useSyncExternalStore } from 'react'
+import { useEffect, useSyncExternalStore } from 'react'
 import { Analytics } from '@vercel/analytics/next'
 import { WebVitals } from '@/app/web-vitals'
-import { CONSENT_CHANGE_EVENT, getStoredConsent } from '@/lib/consent'
+import {
+  CONSENT_CHANGE_EVENT,
+  getStoredConsent,
+  revokeAnalyticsGlobals,
+  sanitizeAnalyticsEvent,
+} from '@/lib/consent'
 
 function subscribeConsent(callback: () => void): () => void {
   window.addEventListener(CONSENT_CHANGE_EVENT, callback)
@@ -25,6 +30,8 @@ function getServerAnalyticsSnapshot(): boolean {
 /**
  * Mounts non-essential performance telemetry and Vercel Analytics only
  * when the visitor has explicitly opted into analytics tracking.
+ * Strips sensitive paths (personal /[id] keepsakes, /dashboard, /auth) and
+ * disarms analytics globals immediately upon consent withdrawal.
  */
 export default function ConsentAwareAnalytics() {
   const hasAnalyticsConsent = useSyncExternalStore(
@@ -33,6 +40,12 @@ export default function ConsentAwareAnalytics() {
     getServerAnalyticsSnapshot
   )
 
+  useEffect(() => {
+    if (!hasAnalyticsConsent) {
+      revokeAnalyticsGlobals()
+    }
+  }, [hasAnalyticsConsent])
+
   if (!hasAnalyticsConsent) {
     return null
   }
@@ -40,7 +53,9 @@ export default function ConsentAwareAnalytics() {
   return (
     <>
       <WebVitals />
-      {process.env.NODE_ENV === 'production' && <Analytics />}
+      {process.env.NODE_ENV === 'production' && (
+        <Analytics beforeSend={(event) => sanitizeAnalyticsEvent(event)} />
+      )}
     </>
   )
 }

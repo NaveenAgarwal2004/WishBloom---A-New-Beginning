@@ -53,7 +53,7 @@ export default function PrivacyPolicyPage() {
             Your memories are precious. Here&apos;s how we protect them.
           </p>
           <p className="text-caption font-body text-warmCream-700 mt-2">
-            Last Updated: December 2024
+            Last Updated: December 2026
           </p>
         </header>
 
@@ -135,7 +135,7 @@ export default function PrivacyPolicyPage() {
             </p>
             <ul className="space-y-3 text-body font-body text-warmCream-700">
               <li><strong>With Your Consent:</strong> When you share a WishBloom link, recipients can view that specific content</li>
-              <li><strong>Service Providers:</strong> Cloudinary (image hosting), MongoDB Atlas (database), Brevo (email notifications)</li>
+              <li><strong>Infrastructure &amp; Delivery Providers:</strong> MongoDB Atlas (database storage), Cloudinary (uploaded photo and voice note CDN), Brevo (explicit gift notification emails), Vercel (application hosting and opt-in public-page analytics), Upstash Redis (rate-limiting security controls when enabled), Google OAuth (optional sign-in), and Google Gemini API (optional AI birthday wish drafting)</li>
               <li><strong>Legal Requirements:</strong> If required by law, court order, or government request</li>
               <li><strong>Business Transfers:</strong> In case of merger, acquisition, or sale of assets</li>
             </ul>
@@ -182,17 +182,25 @@ export default function PrivacyPolicyPage() {
 
           {/* Cookies and Tracking */}
           <section className="bg-white/60 backdrop-blur-sm rounded-2xl p-8 border border-warmCream-200 shadow-soft">
-            <h2 className="text-h3 font-heading text-sepiaInk mb-4">Cookies and Tracking</h2>
-            <p className="text-body font-body text-warmCream-700 mb-4">
-              We use essential cookies to:
+            <h2 className="text-h3 font-heading text-sepiaInk mb-4">Cookies, Local Storage &amp; Optional Analytics</h2>
+            <p className="text-body font-body text-warmCream-700 mb-3">
+              <strong>Essential Cookies &amp; Browser Storage (Always Active):</strong>
+            </p>
+            <ul className="space-y-2 text-body font-body text-warmCream-700 mb-6">
+              <li>🔐 Authentication session and CSRF protection cookies (NextAuth.js) to keep your creator sign-in secure</li>
+              <li>💾 Your cookie consent choice (<code className="text-sm">wishbloom_consent</code>)</li>
+              <li>📝 Account-isolated local draft storage (<code className="text-sm">wishbloom-draft::*</code> and <code className="text-sm">wishbloom-storage::*</code>) partitioned strictly by verified sign-in scope and cleared upon explicit sign-out</li>
+            </ul>
+            <p className="text-body font-body text-warmCream-700 mb-3">
+              <strong>Optional Performance Analytics (Consent Required):</strong>
             </p>
             <ul className="space-y-2 text-body font-body text-warmCream-700">
-              <li>🔐 Keep you logged in</li>
-              <li>💾 Remember your preferences</li>
-              <li>📊 Analyze site performance (via Vercel Analytics)</li>
+              <li>📊 Vercel Analytics and Web Vitals telemetry are loaded <strong>only</strong> after you click &ldquo;Accept All&rdquo;</li>
+              <li>🛡️ Personal shared keepsake paths (<code className="text-sm">/[id]</code>), creator dashboard routes (<code className="text-sm">/dashboard/*</code>), authentication pages (<code className="text-sm">/auth/*</code>), and URL query parameters are automatically filtered and excluded from analytics events</li>
+              <li>🚫 Third-party advertising scripts are currently disabled across WishBloom; recipient keepsakes and core creation pages remain completely ad-free</li>
             </ul>
             <p className="text-body font-body text-warmCream-700 mt-4">
-              You can control cookies through your browser settings. However, disabling cookies may affect site functionality.
+              You can select &ldquo;Essential Only&rdquo; or withdraw analytics consent at any time via &ldquo;Cookie Preferences&rdquo; in the footer, which immediately disables telemetry transmission and removes analytics scripts.
             </p>
           </section>
 

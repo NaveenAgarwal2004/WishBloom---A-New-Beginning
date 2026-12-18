@@ -4,6 +4,7 @@
  */
 
 import { logger } from './logger'
+import { getStoredConsent } from './consent'
 
 export type Metric = {
   id: string
@@ -43,9 +44,23 @@ interface WindowWithGtag extends Window {
 }
 
 /**
- * Report Web Vitals to analytics
+ * Returns true only when executing in a browser whose visitor has actively
+ * accepted optional analytics consent. Checked at transmission time so
+ * previously registered PerformanceObservers cannot leak after withdrawal.
+ */
+export function canTransmitTelemetry(): boolean {
+  if (typeof window === 'undefined') return false
+  return getStoredConsent() === 'accepted'
+}
+
+/**
+ * Report Web Vitals to analytics (consent-enforced at point of transmission)
  */
 export function reportWebVitals(metric: Metric) {
+  if (!canTransmitTelemetry()) {
+    return
+  }
+
   const { name, value, id } = metric
   const rating = getRating(name, value)
 

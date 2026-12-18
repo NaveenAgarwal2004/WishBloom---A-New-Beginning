@@ -112,7 +112,6 @@ export default function Footer({ contributors = [], createdDate }: FooterProps) 
               <li>
                 <span className="text-warmCream-700 text-xs block pt-2">
                   🔒 Your WishBloom is 100% private &amp; always free of ads.
-                  This public blog may be supported by advertising.
                 </span>
               </li>
             </ul>
@@ -157,23 +156,26 @@ export default function Footer({ contributors = [], createdDate }: FooterProps) 
               </a>
             </div>
 
-            {/* SaaSHub Approved Badge */}
+            {/* SaaSHub Approved Badge (locally rendered to prevent external CDN requests) */}
             <div className="pt-3">
               <a
                 href="https://www.saashub.com/wishbloom?utm_source=badge&utm_campaign=badge&utm_content=wishbloom&badge_variant=color&badge_kind=approved"
                 target="_blank"
                 rel="noopener noreferrer"
-                className="inline-block hover:opacity-90 transition-opacity"
+                aria-label="WishBloom approved badge on SaaSHub"
+                className="inline-flex items-center gap-2 rounded-lg border border-warmCream-300 bg-warmCream-50 px-3 py-1.5 text-xs font-body font-semibold text-sepiaInk shadow-xs hover:border-fadedGold hover:bg-white transition-all"
               >
-                {/* eslint-disable-next-line @next/next/no-img-element */}
-                <img
-                  src="https://cdn-b.saashub.com/img/badges/approved-color.png?v=1"
-                  alt="WishBloom badge on SaaSHub"
-                  width={130}
-                  height={42}
-                  className="max-w-[130px] h-auto"
-                  loading="lazy"
-                />
+                <svg
+                  className="w-4 h-4 text-mossGreen shrink-0"
+                  viewBox="0 0 24 24"
+                  fill="none"
+                  stroke="currentColor"
+                  strokeWidth="2.2"
+                  aria-hidden="true"
+                >
+                  <path strokeLinecap="round" strokeLinejoin="round" d="M9 12l2 2 4-4m6 2a9 9 0 11-18 0 9 9 0 0118 0z" />
+                </svg>
+                <span>Approved on SaaSHub</span>
               </a>
             </div>
           </div>

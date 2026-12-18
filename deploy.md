@@ -214,6 +214,35 @@ vercel rollback [deployment-url]
 2. Each entry must use the format `google:<verified_google_session_user_id>`, matching `session.user.id` as resolved by NextAuth `MongoDBAdapter` (`users._id` string linked to `provider: 'google'` in `accounts.userId`) in `lib/auth.ts` / `lib/ownership.ts` — **not** an assumed Google `providerAccountId`.
 3. Never configure credentials-based accounts or raw email addresses in `ADMIN_OWNER_KEYS`; unverified credentials identities sharing the admin email remain rejected (`403`).
 
+### Server-Enforced Session Lifecycle & Revocation (Stage 1B)
+
+1. **Collection (`authsessions` / `models/AuthSession.ts`):**
+   - Stores only minimal non-PII session metadata: `_id` (`sid_<random>` issued strictly at sign-in), `ownerKey` (`<provider>:<accountId>`), `provider`, `accountId`, `status` (`active` | `revoked`), `issuedAt`, `expiresAt`, and optional `revokedAt`.
+   - Raw JWTs, session cookies, passwords, emails, IP addresses, and User-Agents are **never** stored.
+2. **Expiration, Renewal & Retention Policy (Deliberate Tightening):**
+   - Sessions follow the existing 7-day (`604800s`) lifetime policy **as a fixed server-enforced ceiling from `issuedAt`** (`expiresAt = issuedAt + 7 days`). Unlike NextAuth's default sliding JWT `exp`, `/api/auth/session` refreshes never extend `AuthSession.expiresAt` past 7 days and never recreate or reactivate a revoked/unknown/expired session.
+   - Explicit sign-out (`POST /api/auth/signout`) atomically transitions `status` from `active` to `revoked` before NextAuth acknowledges logout (returning `503` fail-closed if revocation persistence fails), and sets tombstone `expiresAt = max(existing.expiresAt, revokedAt + 7 days)` so even a JWT refreshed immediately prior to logout cannot outlive its revocation record before natural JWT expiry.
+   - **Legacy pre-Stage 1B cookies:** Tokens issued before server `sid` tracking lack `token.sid` and fail closed with `401 SESSION_RENEWAL_REQUIRED` (on APIs) or redirect to `/auth/signin?error=SessionRenewalRequired` (on SSR) rather than falling back to anonymous access; users must re-authenticate cleanly once after deployment.
+3. **Rollback Behavior:**
+   - Rolling back to a build without `AuthSession` leaves existing active/revoked cookies valid under stateless JWT signature rules until natural expiry unless `NEXTAUTH_SECRET` is rotated; before rolling back across Stage 1B, plan cookie/secret rotation if strict immediate invalidation of prior sessions is required.
+
+### Index Migration Runbook (Isolated Verification Prerequisite — Do NOT Run Blindly in Production)
+
+`AuthSessionSchema` and `EmailQuotaSchema` use `autoIndex: false` so application instances never issue background index DDL at runtime. Provision these indexes explicitly in MongoDB during an approved maintenance window (verified against isolated local MongoDB via `npm run db:indexes`, not yet executed in production):
+
+```javascript
+// Run in mongosh against the target database, OR run `npm run db:indexes`
+db.authsessions.createIndex({ expiresAt: 1 }, { expireAfterSeconds: 0, name: "auth_session_expires_ttl" });
+db.authsessions.createIndex({ ownerKey: 1, status: 1 }, { name: "auth_session_owner_status" });
+db.emailquotas.createIndex({ expiresAt: 1 }, { expireAfterSeconds: 0, name: "email_quota_expires_ttl" });
+```
+
+### Remaining Pre-Production Release Prerequisites
+
+- **Redis rate-limit identifier digest:** Replace raw public gift slugs in `app/api/email/route.ts` (`email:pub:${target.slug}`) with a keyed/hashed digest (`hashBurstKey`) before production deployment so third-party Redis telemetry/keys do not store raw public gift slugs.
+- **Stage 1C:** Atomic idempotent publication enforcement across direct & draft-based `WishBloom` creation.
+- **Founder-controlled ops:** Historical `.env` credential rotation (prior commit `89957f2fd7f45f012b72c5784ca941479a965145`), verified Google `ADMIN_OWNER_KEYS` configuration in production, and completion of WB-002 before lifting the self-serve account deletion gate.
+
 ## Performance Optimization
 
 ### Edge Caching

@@ -7,7 +7,8 @@
       "fix/wb-011-dependencies": false,
       "fix/wb-011-next15": false,
       "fix/wb-release-stage1a": false,
-      "fix/wb-release-stage1a-r1": false
+      "fix/wb-release-stage1a-r1": false,
+      "fix/wb-release-stage1b": false
     }
   }
 }

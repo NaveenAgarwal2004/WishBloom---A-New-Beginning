@@ -9,6 +9,15 @@ import bcrypt from 'bcryptjs'
 import dbConnect from './mongodb'
 import User from '@/models/User'
 import { isTrustedAdminSession } from './admin-identity'
+import { getAuthRouteTrace } from './auth-route-context'
+import {
+  SESSION_MAX_AGE_SECONDS,
+  createServerSession,
+  deriveSessionUiTag,
+  isValidServerSessionId,
+  revokeServerSession,
+  verifyServerSession,
+} from './session-registry'
 
 // Proper type definitions instead of `any`
 export interface ExtendedUser {
@@ -66,50 +75,176 @@ export const authOptions: NextAuthOptions = {
   ],
   session: {
     strategy: 'jwt',
-    maxAge: 7 * 24 * 60 * 60, // ✅ Part 8: 7 days (more secure than 30)
-    updateAge: 24 * 60 * 60, // ✅ Refresh every 24 hours
+    maxAge: SESSION_MAX_AGE_SECONDS, // 7-day server-enforced session policy
+    updateAge: 24 * 60 * 60, // Refresh JWT every 24 hours without extending DB expiry
   },
   pages: {
     signIn: '/auth/signin',
     error: '/auth/error',
   },
+  events: {
+    async signOut({ token }) {
+      const trace = getAuthRouteTrace()
+      const sid = token && typeof token.sid === 'string' ? token.sid : undefined
+      if (!sid) {
+        if (trace) {
+          trace.signout = { status: 'noop' }
+        }
+        return
+      }
+
+      const result = await revokeServerSession({ sid })
+      if (trace) {
+        trace.signout = result.ok
+          ? { status: 'revoked', sid }
+          : { status: 'failed', sid }
+      }
+      if (!result.ok) {
+        throw new Error(result.error || 'Failed to revoke session')
+      }
+    },
+  },
   callbacks: {
     async jwt({ token, user, account, trigger, session }) {
+      const trace = getAuthRouteTrace()
+
+      // Fresh authentication: mint a cryptographically random, durable server session ID (sid)
       if (user) {
         const extendedUser = user as ExtendedUser
-        const resolvedId = extendedUser.id || token.sub
-        if (resolvedId) {
-          token.id = resolvedId
+        const resolvedId = (extendedUser.id || token.sub || '').trim()
+        const provider =
+          account?.provider === 'google' || account?.provider === 'credentials'
+            ? account.provider
+            : undefined
+
+        if (!resolvedId || !provider) {
+          throw new Error('Verified authentication provider identity is required')
         }
+
+        const created = await createServerSession({
+          provider,
+          accountId: resolvedId,
+        })
+
+        token.id = resolvedId
+        token.provider = provider
         token.role = extendedUser.role || 'user'
+        token.sid = created.sid
+        token.sessionIssuedAt = created.issuedAt.getTime()
+        token.sessionExpiresAt = created.expiresAt.getTime()
+        delete token.__sessionError
+
+        return token
       }
 
-      if (account?.provider === 'google' || account?.provider === 'credentials') {
-        token.provider = account.provider
-      } else if (user && token.provider !== 'google' && token.provider !== 'credentials') {
+      // Existing token verification / refresh: NEVER create or reactivate a session here.
+      const resolvedId = (
+        (typeof token.id === 'string' ? token.id : '') ||
+        (typeof token.sub === 'string' ? token.sub : '')
+      ).trim()
+      const provider =
+        token.provider === 'google' || token.provider === 'credentials'
+          ? token.provider
+          : undefined
+      const sid = token.sid
+
+      if (!resolvedId || !provider || !isValidServerSessionId(sid)) {
+        token.__sessionError = 'ambiguous'
+        delete token.sid
         delete token.provider
+        if (trace) {
+          trace.sessionCheck = { status: 'ambiguous' }
+        }
+        return token
       }
 
-      if (trigger === 'update' && session?.name && typeof session.name === 'string') {
-        const nextName = session.name.trim().slice(0, 100)
-        if (nextName) {
-          token.name = nextName
+      const verification = await verifyServerSession({
+        sid,
+        provider,
+        accountId: resolvedId,
+      })
+
+      if (verification.status === 'active') {
+        delete token.__sessionError
+        if (trace) {
+          trace.sessionCheck = {
+            status: 'active',
+            sid,
+            provider,
+            accountId: resolvedId,
+          }
+        }
+
+        if (trigger === 'update' && session?.name && typeof session.name === 'string') {
+          const nextName = session.name.trim().slice(0, 100)
+          if (nextName) {
+            token.name = nextName
+          }
+        }
+
+        return token
+      }
+
+      if (verification.status === 'unavailable') {
+        token.__sessionError = 'unavailable'
+        if (trace) {
+          trace.sessionCheck = {
+            status: 'unavailable',
+            sid,
+            provider,
+            accountId: resolvedId,
+          }
+        }
+        return token
+      }
+
+      // Revoked, expired, unknown, or mismatched session fails closed permanently
+      token.__sessionError = 'revoked'
+      if (trace) {
+        trace.sessionCheck = {
+          status: 'revoked',
+          sid,
+          provider,
+          accountId: resolvedId,
         }
       }
-
       return token
     },
     async session({ session, token }) {
+      if (token.__sessionError) {
+        return {
+          expires: session.expires,
+          authError: token.__sessionError,
+        } as unknown as typeof session
+      }
+
+      const provider =
+        token.provider === 'google' || token.provider === 'credentials'
+          ? token.provider
+          : undefined
+      const id = (
+        (typeof token.id === 'string' ? token.id : '') ||
+        (typeof token.sub === 'string' ? token.sub : '')
+      ).trim()
+
+      if (!provider || !id || !isValidServerSessionId(token.sid)) {
+        return {
+          expires: session.expires,
+          authError: 'ambiguous',
+        } as unknown as typeof session
+      }
+
       if (session.user) {
         const extendedSession = session as typeof session & {
           user: ExtendedUser
+          sessionTag?: string
         }
-        extendedSession.user.id = (token.id || token.sub || '') as string
+        extendedSession.user.id = id
         extendedSession.user.role = (token.role as string) || 'user'
-        if (token.provider === 'google' || token.provider === 'credentials') {
-          extendedSession.user.provider = token.provider
-        } else {
-          delete extendedSession.user.provider
+        extendedSession.user.provider = provider
+        const sessionTag = deriveSessionUiTag(token.sid)
+        if (sessionTag) {
+          extendedSession.sessionTag = sessionTag
         }
       }
       return session

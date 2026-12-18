@@ -11,6 +11,7 @@ export const ACCOUNT_SCOPE_HEADER = 'x-wishbloom-account-scope'
 const OPAQUE_CONTRIBUTOR_ID_REGEX = /^contrib_[a-f0-9]{16}$/
 export const DRAFT_CREATION_ID_REGEX = /^[a-zA-Z0-9_-]{6,64}$/
 const CROSS_TAB_CHANNEL_NAME = 'wishbloom-auth-sync'
+const AUTH_SYNC_SIGNAL_KEY = 'wishbloom-auth-sync-signal'
 
 export type AuthProviderNamespace = 'google' | 'credentials'
 export type SessionAuthStatus = 'loading' | 'authenticated' | 'unauthenticated'
@@ -454,8 +455,27 @@ let pendingScopeSync: {
 } | null = null
 const scopeListeners = new Set<() => void>()
 const activeAbortControllers = new Set<AbortController>()
-const crossTabListeners = new Set<(eventType: string) => void>()
+const crossTabListeners = new Set<(eventType: string, meta?: { revokedTag?: string }) => void>()
+const localSignOutListeners = new Set<(revokedTag?: string) => void>()
+const revokedSessionTags = new Set<string>()
 const TAB_INSTANCE_ID = `tab-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`
+
+export function markClientSessionTagRevoked(tag: unknown): void {
+  if (typeof tag === 'string' && tag.trim()) {
+    revokedSessionTags.add(tag.trim())
+  }
+}
+
+export function isClientSessionTagRevoked(tag: unknown): boolean {
+  return typeof tag === 'string' && revokedSessionTags.has(tag.trim())
+}
+
+export function subscribeLocalSignOut(listener: (revokedTag?: string) => void): () => void {
+  localSignOutListeners.add(listener)
+  return () => {
+    localSignOutListeners.delete(listener)
+  }
+}
 
 function emitScopeChange(): void {
   scopeRevision += 1
@@ -464,34 +484,83 @@ function emitScopeChange(): void {
   }
 }
 
-export function broadcastScopeInvalidation(eventType: 'sign-out' | 'account-switch'): void {
-  if (typeof globalThis === 'undefined' || !('BroadcastChannel' in globalThis)) {
-    return
+export function broadcastScopeInvalidation(
+  eventType: 'sign-out' | 'account-switch',
+  meta?: { revokedTag?: string }
+): void {
+  const payload = {
+    type: eventType,
+    ts: Date.now(),
+    senderId: TAB_INSTANCE_ID,
+    ...(meta?.revokedTag ? { revokedTag: meta.revokedTag } : {}),
   }
-  try {
-    const channel = new globalThis.BroadcastChannel(CROSS_TAB_CHANNEL_NAME)
-    channel.postMessage({ type: eventType, ts: Date.now(), senderId: TAB_INSTANCE_ID })
-    channel.close()
-  } catch {
-    // BroadcastChannel unavailable
+
+  if (typeof globalThis !== 'undefined' && 'BroadcastChannel' in globalThis) {
+    try {
+      const channel = new globalThis.BroadcastChannel(CROSS_TAB_CHANNEL_NAME)
+      channel.postMessage(payload)
+      channel.close()
+    } catch {
+      // BroadcastChannel unavailable
+    }
+  }
+
+  if (
+    eventType === 'sign-out' &&
+    typeof window !== 'undefined' &&
+    isBrowserStorageAvailable(window.localStorage)
+  ) {
+    try {
+      window.localStorage.setItem(AUTH_SYNC_SIGNAL_KEY, JSON.stringify(payload))
+      window.localStorage.removeItem(AUTH_SYNC_SIGNAL_KEY)
+    } catch {
+      // Restricted storage contexts must not block sign-out
+    }
   }
 }
 
 export function subscribeCrossTabScopeInvalidation(
-  listener: (eventType: string) => void
+  listener: (eventType: string, meta?: { revokedTag?: string }) => void
 ): () => void {
   crossTabListeners.add(listener)
 
   let channel: BroadcastChannel | null = null
   const onChannelMessage = (ev: MessageEvent) => {
-    const payload = ev.data as { type?: string; senderId?: string } | null | undefined
+    const payload = ev.data as
+      | { type?: string; senderId?: string; revokedTag?: string }
+      | null
+      | undefined
     if (!payload?.type || payload.senderId === TAB_INSTANCE_ID) {
       return
     }
-    listener(payload.type)
+    if (payload.revokedTag) {
+      markClientSessionTagRevoked(payload.revokedTag)
+    }
+    listener(payload.type, payload.revokedTag ? { revokedTag: payload.revokedTag } : undefined)
   }
 
   const onStorageChange = (ev: StorageEvent) => {
+    if (ev.key === AUTH_SYNC_SIGNAL_KEY) {
+      if (!ev.newValue) return
+      try {
+        const payload = JSON.parse(ev.newValue) as {
+          type?: string
+          senderId?: string
+          revokedTag?: string
+        }
+        if (!payload?.type || payload.senderId === TAB_INSTANCE_ID) {
+          return
+        }
+        if (payload.revokedTag) {
+          markClientSessionTagRevoked(payload.revokedTag)
+        }
+        listener(payload.type, payload.revokedTag ? { revokedTag: payload.revokedTag } : undefined)
+      } catch {
+        // ignore malformed signal
+      }
+      return
+    }
+
     if (
       ev.key === null ||
       ev.key === LEGACY_STORAGE_KEY ||
@@ -670,11 +739,21 @@ export async function syncClientDraftScope({
  * Execute an explicit sign-out reset cleanly, aborting in-flight requests,
  * purging all local draft partitions + sessionStorage handoffs, and notifying tabs.
  */
-export function resetClientDraftsForSignOut(resetInMemoryStore: () => void): string[] {
+export function resetClientDraftsForSignOut(
+  resetInMemoryStore: () => void,
+  revokedTag?: string
+): string[] {
   syncSequence += 1
   pendingScopeSync = null
   transitionInProgress = true
   abortRegisteredDraftRequests()
+
+  if (revokedTag) {
+    markClientSessionTagRevoked(revokedTag)
+  }
+  for (const listener of localSignOutListeners) {
+    listener(revokedTag)
+  }
 
   let removed: string[] = []
   try {
@@ -685,7 +764,7 @@ export function resetClientDraftsForSignOut(resetInMemoryStore: () => void): str
     removed = clearLocalDraftsOnSignOut()
     activeStorageScope = 'anonymous'
     hydratedScope = 'anonymous'
-    broadcastScopeInvalidation('sign-out')
+    broadcastScopeInvalidation('sign-out', revokedTag ? { revokedTag } : undefined)
   } finally {
     transitionInProgress = false
     emitScopeChange()
@@ -703,6 +782,7 @@ export function resetStorageScopeCoordinatorForTesting(
   syncSequence += 1
   pendingScopeSync = null
   abortRegisteredDraftRequests()
+  revokedSessionTags.clear()
   transitionInProgress = false
   activeStorageScope = initialScope
   hydratedScope = initialScope === 'loading' ? null : initialScope

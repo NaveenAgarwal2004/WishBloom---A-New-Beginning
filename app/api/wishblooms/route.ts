@@ -9,6 +9,7 @@ import { withRateLimit, rateLimiters } from '@/lib/rate-limit'
 import { moderateWishBloomContent } from '@/lib/moderation'
 import { jsonNoStore, verifySameOrigin } from '@/lib/http-security'
 import {
+  buildAuthFailureResponse,
   buildServerPublicationData,
   buildVerifiedOwnerFilter,
   resolveSessionOwnershipState,
@@ -30,16 +31,8 @@ export async function POST(request: Request) {
   const session = await getServerSession(authOptions)
   const authState = resolveSessionOwnershipState(session)
 
-  if (authState.status === 'ambiguous') {
-    return jsonNoStore(
-      {
-        success: false,
-        code: 'SESSION_RENEWAL_REQUIRED',
-        error: 'Session verification required',
-        message: authState.reason,
-      },
-      { status: 401, varyAuth: true }
-    )
+  if (authState.status !== 'authenticated' && authState.status !== 'anonymous') {
+    return buildAuthFailureResponse(authState)
   }
 
   const contextCheck = verifyExpectedAccountContext(request, authState)
@@ -174,26 +167,11 @@ export async function GET(request: Request) {
   const session = await getServerSession(authOptions)
   const authState = resolveSessionOwnershipState(session)
 
-  if (authState.status === 'ambiguous') {
-    return jsonNoStore(
-      {
-        success: false,
-        code: 'SESSION_RENEWAL_REQUIRED',
-        error: 'Session verification required',
-        message: authState.reason,
-      },
-      { status: 401, varyAuth: true }
-    )
+  if (authState.status !== 'authenticated') {
+    return buildAuthFailureResponse(authState)
   }
 
-  const owner = authState.status === 'authenticated' ? authState.owner : null
-
-  if (!owner) {
-    return jsonNoStore(
-      { success: false, error: 'Authentication required' },
-      { status: 401, varyAuth: true }
-    )
-  }
+  const owner = authState.owner
 
   const contextCheck = verifyExpectedAccountContext(request, authState)
   if (!contextCheck.ok) {

@@ -3,6 +3,7 @@ import { authOptions } from '@/lib/auth'
 import dbConnect from '@/lib/mongodb'
 import Draft from '@/models/Draft'
 import {
+  buildAuthFailureResponse,
   buildVerifiedDraftOwnerFilter,
   isValidObjectId,
   resolveSessionOwnershipState,
@@ -19,14 +20,7 @@ export async function GET(
     const authState = resolveSessionOwnershipState(session)
 
     if (authState.status !== 'authenticated') {
-      return jsonNoStore(
-        {
-          success: false,
-          ...(authState.status === 'ambiguous' ? { code: 'SESSION_RENEWAL_REQUIRED' } : {}),
-          error: 'Authentication required',
-        },
-        { status: 401, varyAuth: true }
-      )
+      return buildAuthFailureResponse(authState)
     }
 
     const contextCheck = verifyExpectedAccountContext(request, authState)
@@ -96,14 +90,7 @@ export async function DELETE(
     const authState = resolveSessionOwnershipState(session)
 
     if (authState.status !== 'authenticated') {
-      return jsonNoStore(
-        {
-          success: false,
-          ...(authState.status === 'ambiguous' ? { code: 'SESSION_RENEWAL_REQUIRED' } : {}),
-          error: 'Authentication required',
-        },
-        { status: 401, varyAuth: true }
-      )
+      return buildAuthFailureResponse(authState)
     }
 
     const contextCheck = verifyExpectedAccountContext(request, authState)

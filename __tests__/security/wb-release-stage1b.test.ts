@@ -1,0 +1,789 @@
+import fs from 'node:fs'
+import path from 'node:path'
+import mongoose from 'mongoose'
+import type { Session } from 'next-auth'
+import { beforeEach, describe, expect, it, jest } from '@jest/globals'
+
+type DocRecord = Record<string, unknown>
+
+const authSessionDocs: DocRecord[] = []
+const wishbloomDocs: DocRecord[] = []
+const draftDocs: DocRecord[] = []
+const blogDocs: DocRecord[] = []
+const emailQuotaDocs: DocRecord[] = []
+
+let currentSession: Session | null = null
+let injectAuthDbErrorOnce: Error | null = null
+let simulateToctouRevokeBetweenJwtAndEncode = false
+let simulatedNextAuthResponse: (() => Promise<Response>) | null = null
+let capturedNextAuthHeaders = new Headers()
+
+function deepClone<T>(val: T): T {
+  if (val === null || val === undefined) return val
+  if (val instanceof Date) return new Date(val.getTime()) as unknown as T
+  if (val instanceof mongoose.Types.ObjectId) {
+    return new mongoose.Types.ObjectId(val.toHexString()) as unknown as T
+  }
+  if (Array.isArray(val)) return val.map((item) => deepClone(item)) as unknown as T
+  if (typeof val === 'object') {
+    const out: Record<string, unknown> = {}
+    for (const [k, v] of Object.entries(val as Record<string, unknown>)) {
+      out[k] = deepClone(v)
+    }
+    return out as T
+  }
+  return val
+}
+
+function getByPath(obj: unknown, dotPath: string): unknown {
+  const parts = dotPath.split('.')
+  let cur: unknown = obj
+  for (const part of parts) {
+    if (cur === null || cur === undefined || typeof cur !== 'object') return undefined
+    cur = (cur as Record<string, unknown>)[part]
+  }
+  return cur
+}
+
+function setByPath(obj: Record<string, unknown>, dotPath: string, value: unknown): void {
+  const parts = dotPath.split('.')
+  let cur: Record<string, unknown> = obj
+  for (let i = 0; i < parts.length - 1; i++) {
+    const key = parts[i]
+    const next = cur[key]
+    if (!next || typeof next !== 'object' || Array.isArray(next)) {
+      cur[key] = {}
+    }
+    cur = cur[key] as Record<string, unknown>
+  }
+  cur[parts[parts.length - 1]] = deepClone(value)
+}
+
+function valuesEqual(a: unknown, b: unknown): boolean {
+  if (a instanceof mongoose.Types.ObjectId || b instanceof mongoose.Types.ObjectId) {
+    return String(a) === String(b)
+  }
+  return a === b
+}
+
+function matchesFilter(doc: DocRecord, filter: Record<string, unknown>): boolean {
+  for (const [key, condition] of Object.entries(filter)) {
+    if (key === '$or' && Array.isArray(condition)) {
+      if (!condition.some((sub) => matchesFilter(doc, sub as Record<string, unknown>))) {
+        return false
+      }
+      continue
+    }
+    const actual = getByPath(doc, key)
+    if (
+      condition !== null &&
+      typeof condition === 'object' &&
+      !(condition instanceof Date) &&
+      !(condition instanceof mongoose.Types.ObjectId)
+    ) {
+      const ops = condition as Record<string, unknown>
+      if ('$ne' in ops && valuesEqual(actual, ops.$ne)) return false
+      if ('$exists' in ops && Boolean(ops.$exists) !== (actual !== undefined)) return false
+    } else if (!valuesEqual(actual, condition)) {
+      return false
+    }
+  }
+  return true
+}
+
+function makeQuery<T>(resolver: () => T) {
+  const query = {
+    select() {
+      return query
+    },
+    sort() {
+      return query
+    },
+    limit() {
+      return query
+    },
+    lean() {
+      return query
+    },
+    async exec() {
+      return resolver()
+    },
+    then(onFulfilled: (v: unknown) => unknown, onRejected?: (e: unknown) => unknown) {
+      return Promise.resolve().then(() => resolver()).then(onFulfilled, onRejected)
+    },
+  }
+  return query
+}
+
+function createCollectionMock(store: DocRecord[], throwOnOp?: () => Error | null) {
+  return {
+    async exists(filter: Record<string, unknown>) {
+      const err = throwOnOp?.()
+      if (err) throw err
+      const found = store.find((d) => matchesFilter(d, filter))
+      return found ? { _id: found._id } : null
+    },
+    async create(data: DocRecord) {
+      const err = throwOnOp?.()
+      if (err) throw err
+      const doc: DocRecord = {
+        ...deepClone(data),
+        _id: data._id || new mongoose.Types.ObjectId(),
+        createdDate: data.createdDate || new Date(),
+        createdAt: data.createdAt || new Date(),
+        updatedAt: new Date(),
+      }
+      store.push(doc)
+      return deepClone(doc)
+    },
+    find(filter: Record<string, unknown> = {}) {
+      return makeQuery(() => {
+        const err = throwOnOp?.()
+        if (err) throw err
+        return store.filter((d) => matchesFilter(d, filter)).map((d) => deepClone(d))
+      })
+    },
+    findOne(filter: Record<string, unknown> = {}) {
+      return makeQuery(() => {
+        const err = throwOnOp?.()
+        if (err) throw err
+        const found = store.find((d) => matchesFilter(d, filter))
+        return found ? deepClone(found) : null
+      })
+    },
+    findOneAndUpdate(
+      filter: Record<string, unknown>,
+      update: Record<string, unknown>,
+      options?: { new?: boolean }
+    ) {
+      return makeQuery(() => {
+        const err = throwOnOp?.()
+        if (err) throw err
+        const idx = store.findIndex((d) => matchesFilter(d, filter))
+        if (idx === -1) return null
+        const target = store[idx]
+        const before = deepClone(target)
+        if (update.$set && typeof update.$set === 'object') {
+          for (const [k, v] of Object.entries(update.$set as Record<string, unknown>)) {
+            setByPath(target, k, v)
+          }
+        }
+        if (update.$max && typeof update.$max === 'object') {
+          for (const [k, v] of Object.entries(update.$max as Record<string, unknown>)) {
+            const cur = getByPath(target, k)
+            const curMs = cur instanceof Date ? cur.getTime() : Number(cur || 0)
+            const nextMs = v instanceof Date ? v.getTime() : Number(v || 0)
+            if (nextMs > curMs) {
+              setByPath(target, k, v)
+            }
+          }
+        }
+        target.updatedAt = new Date()
+        return deepClone(options?.new ? target : before)
+      })
+    },
+    findOneAndDelete(filter: Record<string, unknown>) {
+      return makeQuery(() => {
+        const foundIdx = store.findIndex((d) => matchesFilter(d, filter))
+        if (foundIdx === -1) return null
+        const [removed] = store.splice(foundIdx, 1)
+        return deepClone(removed)
+      })
+    },
+    updateOne() {
+      return makeQuery(() => ({ matchedCount: 1, modifiedCount: 1 }))
+    },
+  }
+}
+
+jest.mock('@/lib/env', () => ({
+  __esModule: true,
+  isDev: false,
+  env: {
+    MONGODB_URI: 'mongodb://127.0.0.1:27017/wishbloom_stage1b_mock',
+    DB_NAME: 'wishbloom_stage1b_mock',
+    CLOUDINARY_CLOUD_NAME: 'test-cloud',
+    CLOUDINARY_API_KEY: 'test-key',
+    CLOUDINARY_API_SECRET: 'test-secret',
+    BREVO_API_KEY: 'test-brevo',
+    BREVO_SENDER_EMAIL: 'noreply@example.com',
+    BREVO_SENDER_NAME: 'WishBloom',
+    NEXTAUTH_SECRET: 'stage1b-test-nextauth-secret-min-32-chars',
+    NEXTAUTH_URL: 'https://wishblooms.in',
+    ALLOWED_ORIGINS: 'https://wishblooms.in',
+    NEXT_PUBLIC_BASE_URL: 'https://wishblooms.in',
+    ADMIN_OWNER_KEYS: 'google:admin-google-1',
+    GEMINI_API_KEY: '',
+    UPSTASH_REDIS_REST_URL: '',
+    UPSTASH_REDIS_REST_TOKEN: '',
+    NODE_ENV: 'test',
+  },
+  getEnv: () => ({
+    MONGODB_URI: 'mongodb://127.0.0.1:27017/wishbloom_stage1b_mock',
+    DB_NAME: 'wishbloom_stage1b_mock',
+    NEXT_PUBLIC_BASE_URL: 'https://wishblooms.in',
+    NODE_ENV: 'test',
+  }),
+}))
+
+jest.mock('@/lib/logger', () => ({
+  __esModule: true,
+  logger: { info: jest.fn(), warn: jest.fn(), error: jest.fn(), debug: jest.fn() },
+}))
+
+jest.mock('@/lib/mongodb', () => ({
+  __esModule: true,
+  default: jest.fn(async () => undefined),
+}))
+
+jest.mock('@/lib/mongodb-client', () => ({
+  __esModule: true,
+  default: Promise.resolve({}),
+}))
+
+jest.mock(
+  '@auth/mongodb-adapter',
+  () => ({ __esModule: true, MongoDBAdapter: jest.fn(() => ({})) }),
+  { virtual: true }
+)
+
+jest.mock('@/models/AuthSession', () => ({
+  __esModule: true,
+  default: createCollectionMock(authSessionDocs, () => {
+    const err = injectAuthDbErrorOnce
+    injectAuthDbErrorOnce = null
+    return err
+  }),
+}))
+
+jest.mock('@/models/WishBloom', () => ({
+  __esModule: true,
+  default: createCollectionMock(wishbloomDocs),
+}))
+
+jest.mock('@/models/Draft', () => ({
+  __esModule: true,
+  default: createCollectionMock(draftDocs),
+}))
+
+jest.mock('@/models/BlogPost', () => ({
+  __esModule: true,
+  default: createCollectionMock(blogDocs),
+}))
+
+jest.mock('@/models/EmailQuota', () => ({
+  __esModule: true,
+  default: createCollectionMock(emailQuotaDocs),
+}))
+
+jest.mock('@/lib/email-quota', () => ({
+  __esModule: true,
+  consumeEmailQuotas: jest.fn(async () => ({ allowed: true, bucketIds: [] })),
+  releaseEmailQuotas: jest.fn(async () => undefined),
+}))
+
+jest.mock('@/models/User', () => ({
+  __esModule: true,
+  default: { findOne: jest.fn() },
+}))
+
+jest.mock('@/lib/email/brevo', () => ({
+  __esModule: true,
+  brevoEmailService: {
+    sendWishBloomNotification: jest.fn(async () => ({ success: true, messageId: 'msg-1b' })),
+  },
+}))
+
+jest.mock('@/lib/rate-limit', () => ({
+  __esModule: true,
+  rateLimiters: {
+    authenticated: { limit: async () => ({ success: true, limit: 60, remaining: 59, reset: 0 }) },
+    public: { limit: async () => ({ success: true, limit: 30, remaining: 29, reset: 0 }) },
+    email: { limit: async () => ({ success: true, limit: 10, remaining: 9, reset: 0 }) },
+    emailPerPublication: { limit: async () => ({ success: true, limit: 12, remaining: 11, reset: 0 }) },
+    emailPerCreator: { limit: async () => ({ success: true, limit: 20, remaining: 19, reset: 0 }) },
+    emailPerCapability: { limit: async () => ({ success: true, limit: 1, remaining: 0, reset: 0 }) },
+    wishbloomCreationAuthenticated: {
+      limit: async () => ({ success: true, limit: 10, remaining: 9, reset: 0 }),
+    },
+    wishbloomCreationAnonymous: {
+      limit: async () => ({ success: true, limit: 3, remaining: 2, reset: 0 }),
+    },
+  },
+  checkRateLimit: jest.fn(async () => ({
+    success: true,
+    limit: 10,
+    remaining: 9,
+    reset: Date.now() + 60_000,
+  })),
+  withRateLimit: jest.fn(async (_req: Request, handler: () => Promise<Response>) => handler()),
+}))
+
+jest.mock('next-auth/next', () => ({
+  __esModule: true,
+  getServerSession: jest.fn(async () => currentSession),
+}))
+
+jest.mock('next-auth', () => ({
+  __esModule: true,
+  default: () => async () => {
+    if (simulatedNextAuthResponse) {
+      const res = await simulatedNextAuthResponse()
+      if (simulateToctouRevokeBetweenJwtAndEncode && authSessionDocs[0]) {
+        simulateToctouRevokeBetweenJwtAndEncode = false
+        authSessionDocs[0].status = 'revoked'
+      }
+      return res
+    }
+    return new Response(JSON.stringify({}), { status: 200, headers: capturedNextAuthHeaders })
+  },
+}))
+
+const mockRedirect = jest.fn((url: string) => {
+  const err = new Error(`NEXT_REDIRECT:${url}`) as Error & { digest?: string }
+  err.digest = `NEXT_REDIRECT;${url}`
+  throw err
+})
+
+jest.mock('next/navigation', () => ({
+  __esModule: true,
+  redirect: (url: string) => mockRedirect(url),
+}))
+
+jest.mock('@/app/dashboard/DashboardClient', () => ({
+  __esModule: true,
+  default: () => null,
+}))
+
+jest.mock('nanoid', () => ({
+  nanoid: (() => {
+    let i = 0
+    return () => `s1b_slug_${++i}`
+  })(),
+}))
+
+import { authOptions, getCurrentUser } from '@/lib/auth'
+import { getAuthRouteTrace } from '@/lib/auth-route-context'
+import {
+  SESSION_MAX_AGE_MS,
+  createServerSession,
+  deriveSessionUiTag,
+  revokeServerSession,
+  verifyServerSession,
+} from '@/lib/session-registry'
+import { resolveSessionOwnershipState } from '@/lib/ownership'
+import { issueEmailShareToken } from '@/lib/email-capability'
+import { GET as authGet, POST as authPost } from '@/app/api/auth/[...nextauth]/route'
+import { POST as createWishBloom, GET as listWishBlooms } from '@/app/api/wishblooms/route'
+import { GET as listDrafts, POST as saveDraft } from '@/app/api/drafts/route'
+import { POST as sendEmail } from '@/app/api/email/route'
+import { DELETE as deleteUser } from '@/app/api/user/delete/route'
+import { POST as createBlogPost } from '@/app/api/blog/route'
+import { GET as getGscStatus } from '@/app/api/admin/gsc/route'
+import DashboardPage from '@/app/dashboard/page'
+import {
+  isClientSessionTagRevoked,
+  resetClientDraftsForSignOut,
+  resetStorageScopeCoordinatorForTesting,
+  subscribeCrossTabScopeInvalidation,
+} from '@/lib/local-draft-storage'
+
+function makeRequest(
+  urlPath: string,
+  init: Omit<RequestInit, 'body'> & { body?: unknown } = {}
+): Request {
+  const { body, headers, ...rest } = init
+  const hdrs = new Headers(headers || {})
+  if (!hdrs.has('origin')) {
+    hdrs.set('origin', 'https://wishblooms.in')
+  }
+  if (body !== undefined && typeof body !== 'string' && !hdrs.has('content-type')) {
+    hdrs.set('content-type', 'application/json')
+  }
+  return new Request(`https://wishblooms.in${urlPath}`, {
+    ...rest,
+    headers: hdrs,
+    body: body === undefined ? undefined : typeof body === 'string' ? body : JSON.stringify(body),
+  })
+}
+
+function makeValidPublishPayload() {
+  return {
+    recipientName: 'Asha',
+    age: 28,
+    creativeAgeDescription: 'Twenty-Eight',
+    introMessage: 'Happy Birthday Asha, wishing you an extraordinary year filled with peace.',
+    createdBy: { id: 'creator-1', name: 'Neha' },
+    memories: [
+      {
+        title: 'M1',
+        description: 'Warm sunset walk by the sea together.',
+        date: '2025-01-01',
+        type: 'featured',
+        tags: ['milestone'],
+        contributor: { id: 'creator-1', name: 'Neha' },
+      },
+      {
+        title: 'M2',
+        description: 'Laughing over midnight coffee in winter.',
+        date: '2025-02-01',
+        type: 'standard',
+        tags: ['nostalgic'],
+        contributor: { id: 'friend-2', name: 'Karan' },
+      },
+      {
+        title: 'M3',
+        description: 'Birthday cake sparklers under string lights.',
+        date: '2025-03-01',
+        type: 'quote',
+        tags: ['celebration'],
+        contributor: { id: 'friend-2', name: 'Karan' },
+      },
+    ],
+    messages: [
+      {
+        type: 'letter',
+        content: 'Wishing you endless happiness, warmth, and peaceful mornings ahead!',
+        signature: 'Neha',
+        date: '2025-04-01',
+        contributor: { id: 'creator-1', name: 'Neha' },
+      },
+    ],
+    celebrationWishPhrases: ['More joy ahead'],
+  }
+}
+
+beforeEach(() => {
+  authSessionDocs.length = 0
+  wishbloomDocs.length = 0
+  draftDocs.length = 0
+  blogDocs.length = 0
+  emailQuotaDocs.length = 0
+  currentSession = null
+  injectAuthDbErrorOnce = null
+  simulateToctouRevokeBetweenJwtAndEncode = false
+  simulatedNextAuthResponse = null
+  capturedNextAuthHeaders = new Headers()
+  jest.clearAllMocks()
+})
+
+describe('Stage 1B — Server-Enforced Session Revocation & Authentication Integrity', () => {
+  it('issues server sid strictly at sign-in, preserves sid across refreshes, and enforces fixed 7-day expiry ceiling', async () => {
+    const jwtCb = authOptions.callbacks!.jwt!
+    const sessionCb = authOptions.callbacks!.session!
+
+    const loginToken = await jwtCb({
+      token: { sub: 'u-1', name: 'Alice', email: 'alice@example.com' },
+      user: { id: 'u-1', email: 'alice@example.com', name: 'Alice', role: 'user' },
+      account: { provider: 'credentials', type: 'credentials', providerAccountId: 'u-1' },
+    })
+
+    expect(typeof loginToken.sid).toBe('string')
+    expect(loginToken.sid).toMatch(/^sid_/)
+    expect(authSessionDocs).toHaveLength(1)
+    expect(authSessionDocs[0].status).toBe('active')
+    expect(authSessionDocs[0]).not.toHaveProperty('email')
+    expect(authSessionDocs[0]).not.toHaveProperty('jwt')
+
+    const originalExpiresAt = new Date(authSessionDocs[0].expiresAt as Date).getTime()
+    const originalIssuedAt = new Date(authSessionDocs[0].issuedAt as Date).getTime()
+    expect(originalExpiresAt - originalIssuedAt).toBe(SESSION_MAX_AGE_MS)
+
+    const refreshedToken = await jwtCb({
+      token: { ...loginToken, jti: 'rotated-jti-1' },
+      user: undefined as unknown as Parameters<typeof jwtCb>[0]['user'],
+      account: null,
+    })
+
+    expect(refreshedToken.sid).toBe(loginToken.sid)
+    expect(refreshedToken.__sessionError).toBeUndefined()
+    // Refresh NEVER creates a new DB session and NEVER extends expiresAt
+    expect(authSessionDocs).toHaveLength(1)
+    expect(new Date(authSessionDocs[0].expiresAt as Date).getTime()).toBe(originalExpiresAt)
+
+    const resolved = await sessionCb({
+      session: { user: { name: 'Alice', email: 'alice@example.com' }, expires: '2099-01-01T00:00:00.000Z' },
+      token: refreshedToken,
+      user: { id: 'u-1', email: 'alice@example.com', emailVerified: null },
+      newSession: undefined,
+      trigger: 'update',
+    })
+
+    expect((resolved as { sessionTag?: string }).sessionTag).toBe(deriveSessionUiTag(loginToken.sid))
+    expect(resolveSessionOwnershipState(resolved as Session).status).toBe('authenticated')
+  })
+
+  it('atomically & idempotently revokes sid on signout and prevents refresh resurrection', async () => {
+    const jwtCb = authOptions.callbacks!.jwt!
+    const sessionCb = authOptions.callbacks!.session!
+    const signOutEvent = authOptions.events!.signOut!
+
+    const loginToken = await jwtCb({
+      token: { sub: 'u-2', email: 'bob@example.com', name: 'Bob' },
+      user: { id: 'u-2', email: 'bob@example.com', name: 'Bob', role: 'user' },
+      account: { provider: 'google', type: 'oauth', providerAccountId: 'g-2' },
+    })
+
+    await signOutEvent({ token: loginToken, session: {} as Session })
+    expect(authSessionDocs[0].status).toBe('revoked')
+
+    // Repeated sign-out stays idempotent
+    await expect(signOutEvent({ token: loginToken, session: {} as Session })).resolves.toBeUndefined()
+    expect(authSessionDocs[0].status).toBe('revoked')
+
+    // Subsequent refresh / update with revoked token CANNOT recreate or reactivate session
+    const postRevokeRefresh = await jwtCb({
+      token: { ...loginToken },
+      user: undefined as unknown as Parameters<typeof jwtCb>[0]['user'],
+      account: null,
+      trigger: 'update',
+      session: { name: 'Bob Hijack' } as unknown as Session,
+    })
+
+    expect(postRevokeRefresh.__sessionError).toBe('revoked')
+    expect(authSessionDocs).toHaveLength(1)
+    expect(authSessionDocs[0].status).toBe('revoked')
+
+    const revokedSession = (await sessionCb({
+      session: { user: { name: 'Bob', email: 'bob@example.com' }, expires: '2099-01-01T00:00:00.000Z' },
+      token: postRevokeRefresh,
+      user: { id: 'u-2', email: 'bob@example.com', emailVerified: null },
+      newSession: undefined,
+      trigger: 'update',
+    })) as Session
+
+    expect(revokedSession.user).toBeUndefined()
+    expect(revokedSession.authError).toBe('revoked')
+    expect(resolveSessionOwnershipState(revokedSession).status).toBe('revoked')
+
+    currentSession = revokedSession
+    expect(await getCurrentUser()).toBeNull()
+  })
+
+  it('rejects missing, expired, malformed, unknown, and owner-mismatched sid values cleanly', async () => {
+    const jwtCb = authOptions.callbacks!.jwt!
+
+    // Legacy token lacking sid -> ambiguous
+    const legacy = await jwtCb({
+      token: { id: 'u-3', sub: 'u-3', provider: 'credentials' },
+      user: undefined as unknown as Parameters<typeof jwtCb>[0]['user'],
+      account: null,
+    })
+    expect(legacy.__sessionError).toBe('ambiguous')
+
+    // Unknown/deleted sid -> revoked
+    const unknown = await verifyServerSession({
+      sid: 'sid_abcdefghijklmnopqrstuvwxyz123456',
+      provider: 'credentials',
+      accountId: 'u-3',
+    })
+    expect(unknown).toEqual({ status: 'revoked', reason: 'not_found' })
+
+    // Malformed sid -> revoked
+    const malformed = await verifyServerSession({
+      sid: 'not-a-valid-sid',
+      provider: 'credentials',
+      accountId: 'u-3',
+    })
+    expect(malformed).toEqual({ status: 'revoked', reason: 'malformed_sid' })
+
+    // Expired sid -> revoked
+    const created = await createServerSession({ provider: 'credentials', accountId: 'u-3' })
+    authSessionDocs[0].expiresAt = new Date(Date.now() - 10_000)
+    const expired = await verifyServerSession({
+      sid: created.sid,
+      provider: 'credentials',
+      accountId: 'u-3',
+    })
+    expect(expired).toEqual({ status: 'revoked', reason: 'expired' })
+
+    // Owner / provider mismatch -> revoked
+    authSessionDocs[0].expiresAt = new Date(Date.now() + 60_000)
+    const mismatched = await verifyServerSession({
+      sid: created.sid,
+      provider: 'google',
+      accountId: 'u-3',
+    })
+    expect(mismatched).toEqual({ status: 'revoked', reason: 'owner_mismatch' })
+  })
+
+  it('isolates independent sessions per account and prevents revoked session downgrade to anonymous on mixed routes', async () => {
+    const s1 = await createServerSession({ provider: 'credentials', accountId: 'user-a' })
+    const s2 = await createServerSession({ provider: 'credentials', accountId: 'user-a' })
+    await revokeServerSession({ sid: s1.sid })
+
+    expect(
+      (await verifyServerSession({ sid: s1.sid, provider: 'credentials', accountId: 'user-a' })).status
+    ).toBe('revoked')
+    expect(
+      (await verifyServerSession({ sid: s2.sid, provider: 'credentials', accountId: 'user-a' })).status
+    ).toBe('active')
+
+    // Valid anonymous publication + email share capability works ONLY without revoked session
+    const createdAnon = await createWishBloom(
+      makeRequest('/api/wishblooms', { method: 'POST', body: makeValidPublishPayload() })
+    )
+    expect(createdAnon.status).toBe(201)
+    const createdJson = (await createdAnon.json()) as {
+      wishbloom: { uniqueUrl: string; emailCapabilityToken: string }
+    }
+    const shareToken = issueEmailShareToken({
+      uniqueUrl: createdJson.wishbloom.uniqueUrl,
+      scope: 'anonymous',
+    })
+
+    // Present revoked session on every protected/mixed/admin/SSR surface -> fail closed!
+    currentSession = { expires: '2099-01-01T00:00:00.000Z', authError: 'revoked' } as unknown as Session
+
+    const rDraftGet = await listDrafts(makeRequest('/api/drafts'))
+    const rDraftPost = await saveDraft(makeRequest('/api/drafts', { method: 'POST', body: {} }))
+    const rListBlooms = await listWishBlooms(makeRequest('/api/wishblooms'))
+    const rMixedPublish = await createWishBloom(
+      makeRequest('/api/wishblooms', { method: 'POST', body: makeValidPublishPayload() })
+    )
+    const rMixedEmail = await sendEmail(
+      makeRequest('/api/email', {
+        method: 'POST',
+        body: {
+          recipientEmail: 'friend@example.com',
+          recipientName: 'Asha',
+          wishbloomUrl: `https://wishblooms.in/${createdJson.wishbloom.uniqueUrl}`,
+          senderName: 'Neha',
+          shareToken,
+        },
+      })
+    )
+    const rDeleteUser = await deleteUser(makeRequest('/api/user/delete', { method: 'DELETE' }))
+    const rBlog = await createBlogPost(makeRequest('/api/blog', { method: 'POST', body: {} }))
+    const rGsc = await getGscStatus(makeRequest('/api/admin/gsc'))
+
+    for (const res of [rDraftGet, rDraftPost, rListBlooms, rMixedPublish, rMixedEmail, rDeleteUser, rBlog, rGsc]) {
+      expect(res.status).toBe(401)
+    }
+    expect((await rMixedPublish.json()).code).toBe('SESSION_REVOKED')
+    expect((await rMixedEmail.json()).code).toBe('SESSION_REVOKED')
+    expect(wishbloomDocs).toHaveLength(1) // revoked request did NOT publish as guest
+
+    await expect(DashboardPage()).rejects.toThrow(
+      'NEXT_REDIRECT:/auth/signin?error=SessionRevoked&callbackUrl=/dashboard'
+    )
+
+    // Genuine anonymous email with no session cookie STILL works cleanly
+    currentSession = null
+    const anonEmailRes = await sendEmail(
+      makeRequest('/api/email', {
+        method: 'POST',
+        body: {
+          recipientEmail: 'friend@example.com',
+          recipientName: 'Asha',
+          wishbloomUrl: `https://wishblooms.in/${createdJson.wishbloom.uniqueUrl}`,
+          senderName: 'Neha',
+          shareToken,
+        },
+      })
+    )
+    expect(anonEmailRes.status).toBe(200)
+  })
+
+  it('fails closed (503) on session verification / signout datastore outages without breaking anonymous flows', async () => {
+    injectAuthDbErrorOnce = new Error('MongoDB connection reset')
+    const resVerify = await verifyServerSession({
+      sid: 'sid_abcdefghijklmnopqrstuvwxyz123456',
+      provider: 'credentials',
+      accountId: 'user-1',
+    })
+    expect(resVerify.status).toBe('unavailable')
+
+    injectAuthDbErrorOnce = new Error('MongoDB write timeout')
+    const resRevoke = await revokeServerSession({
+      sid: 'sid_abcdefghijklmnopqrstuvwxyz123456',
+    })
+    expect(resRevoke.ok).toBe(false)
+
+    // Datastore outage propagated via Auth route wrapper
+    simulatedNextAuthResponse = async () => {
+      const trace = getAuthRouteTrace()
+      if (trace) {
+        trace.signout = { status: 'failed', sid: 'sid_123' }
+      }
+      return new Response(JSON.stringify({ url: 'https://wishblooms.in/' }), { status: 200 })
+    }
+    const signoutOutageRes = await authPost(
+      makeRequest('/api/auth/signout', { method: 'POST', body: '{}' }),
+      { params: Promise.resolve({ nextauth: ['signout'] }) }
+    )
+    expect(signoutOutageRes.status).toBe(503)
+    expect((await signoutOutageRes.json()).code).toBe('SIGNOUT_REVOCATION_UNAVAILABLE')
+
+    // Post-encode TOCTOU revocation guard on GET /api/auth/session suppresses minted cookies
+    const active = await createServerSession({ provider: 'credentials', accountId: 'user-toctou' })
+    simulateToctouRevokeBetweenJwtAndEncode = true
+    simulatedNextAuthResponse = async () => {
+      const trace = getAuthRouteTrace()
+      if (trace) {
+        trace.sessionCheck = {
+          status: 'active',
+          sid: active.sid,
+          provider: 'credentials',
+          accountId: 'user-toctou',
+        }
+      }
+      const hdrs = new Headers()
+      hdrs.append('Set-Cookie', 'next-auth.session-token=fresh-minted-jwt; Path=/; HttpOnly')
+      return new Response(JSON.stringify({ user: { id: 'user-toctou' } }), {
+        status: 200,
+        headers: hdrs,
+      })
+    }
+    const toctouRes = await authGet(makeRequest('/api/auth/session'), {
+      params: Promise.resolve({ nextauth: ['session'] }),
+    })
+    expect(toctouRes.status).toBe(200)
+    expect(await toctouRes.json()).toEqual({})
+    const setCookies = toctouRes.headers.getSetCookie().join('; ')
+    expect(setCookies).not.toContain('fresh-minted-jwt')
+    expect(setCookies).toContain('Max-Age=0')
+
+    // Unavailable session store suppresses session response & Dashboard SSR renders fail-closed screen
+    currentSession = { expires: '2099-01-01T00:00:00.000Z', authError: 'unavailable' } as unknown as Session
+    const draftOutageRes = await saveDraft(makeRequest('/api/drafts', { method: 'POST', body: {} }))
+    expect(draftOutageRes.status).toBe(503)
+    expect((await draftOutageRes.json()).code).toBe('SESSION_VERIFICATION_UNAVAILABLE')
+
+    const mixedPublishOutage = await createWishBloom(
+      makeRequest('/api/wishblooms', { method: 'POST', body: makeValidPublishPayload() })
+    )
+    expect(mixedPublishOutage.status).toBe(503)
+    expect(await DashboardPage()).toBeTruthy()
+  })
+
+  it('verifies Providers does not call update() during cross-tab signout, localStorage signal is non-persistent, and Middleware enforces sid structure', () => {
+    const root = process.cwd()
+    const providersSrc = fs.readFileSync(path.join(root, 'components/Providers.tsx'), 'utf8')
+    const middlewareSrc = fs.readFileSync(path.join(root, 'middleware.ts'), 'utf8')
+    const deploySrc = fs.readFileSync(path.join(root, 'deploy.md'), 'utf8')
+    const idxScriptSrc = fs.readFileSync(path.join(root, 'scripts/create-indexes.ts'), 'utf8')
+
+    expect(providersSrc).not.toContain('update()')
+    expect(providersSrc).toContain('isClientSessionTagRevoked')
+    expect(middlewareSrc).toContain('hasStructuralEdgeSessionToken')
+    expect(deploySrc).toContain('auth_session_expires_ttl')
+    expect(deploySrc).toContain('email_quota_expires_ttl')
+    expect(deploySrc).toContain('hashBurstKey')
+    expect(idxScriptSrc).toContain('auth_session_expires_ttl')
+    expect(idxScriptSrc).toContain('email_quota_expires_ttl')
+
+    resetStorageScopeCoordinatorForTesting('loading')
+    const received: Array<{ type: string; revokedTag?: string }> = []
+    const unsub = subscribeCrossTabScopeInvalidation((type, meta) => {
+      received.push({ type, revokedTag: meta?.revokedTag })
+    })
+    const removed = resetClientDraftsForSignOut(() => undefined, 'ui_tag_123456')
+    expect(Array.isArray(removed)).toBe(true)
+    expect(isClientSessionTagRevoked('ui_tag_123456')).toBe(true)
+    expect(received).toEqual([])
+    unsub()
+    resetStorageScopeCoordinatorForTesting('loading')
+    expect(isClientSessionTagRevoked('ui_tag_123456')).toBe(false)
+  })
+})

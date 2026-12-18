@@ -25,7 +25,8 @@ export default function Navigation() {
   const pathname = usePathname()
 
   const performCleanSignOut = async () => {
-    resetClientDraftsForSignOut(() => useWishBloomStore.getState().resetStore())
+    const sessionTag = (session as { sessionTag?: string } | null | undefined)?.sessionTag
+    resetClientDraftsForSignOut(() => useWishBloomStore.getState().resetStore(), sessionTag)
     await clearSensitiveBrowserCaches()
     await signOut({ callbackUrl: '/' })
   }

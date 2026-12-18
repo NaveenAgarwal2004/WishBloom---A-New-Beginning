@@ -7,6 +7,8 @@ declare module "next-auth" {
       role?: string
       provider?: 'google' | 'credentials'
     } & DefaultSession["user"]
+    sessionTag?: string
+    authError?: 'revoked' | 'ambiguous' | 'unavailable'
   }
 
   interface User {
@@ -20,5 +22,9 @@ declare module "next-auth/jwt" {
     id?: string
     role?: string
     provider?: 'google' | 'credentials'
+    sid?: string
+    sessionIssuedAt?: number
+    sessionExpiresAt?: number
+    __sessionError?: 'revoked' | 'ambiguous' | 'unavailable'
   }
 }

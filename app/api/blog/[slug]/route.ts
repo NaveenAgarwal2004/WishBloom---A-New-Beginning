@@ -79,7 +79,14 @@ export async function PATCH(
   const authResult = await authorizeBlogAdmin()
   if (!authResult.authorized) {
     return jsonNoStore(
-      { error: authResult.status === 401 ? 'Unauthorized' : 'Forbidden' },
+      {
+        error:
+          authResult.status === 503
+            ? 'Session verification unavailable'
+            : authResult.status === 401
+              ? 'Unauthorized'
+              : 'Forbidden',
+      },
       { status: authResult.status, varyAuth: true }
     )
   }
@@ -162,7 +169,14 @@ export async function DELETE(
   const authResult = await authorizeBlogAdmin()
   if (!authResult.authorized) {
     return jsonNoStore(
-      { error: authResult.status === 401 ? 'Unauthorized' : 'Forbidden' },
+      {
+        error:
+          authResult.status === 503
+            ? 'Session verification unavailable'
+            : authResult.status === 401
+              ? 'Unauthorized'
+              : 'Forbidden',
+      },
       { status: authResult.status, varyAuth: true }
     )
   }

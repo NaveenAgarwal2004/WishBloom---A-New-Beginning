@@ -20,6 +20,8 @@ export interface VerifiedOwner {
 export type SessionOwnershipState =
   | { status: 'anonymous' }
   | { status: 'ambiguous'; reason: string }
+  | { status: 'revoked'; reason: string }
+  | { status: 'unavailable'; reason: string }
   | { status: 'authenticated'; owner: VerifiedOwner }
 
 const OBJECT_ID_REGEX = /^[0-9a-fA-F]{24}$/
@@ -55,13 +57,35 @@ export function buildIdentifierFilter(rawId: string): Record<string, unknown> | 
 
 /**
  * Classify a NextAuth session into:
- * - `anonymous`: no authenticated session user exists
- * - `ambiguous`: session exists, but account ID or verified provider namespace is missing (fail closed)
+ * - `anonymous`: no authenticated session user exists and no server authError marker is attached
+ * - `revoked`: server-side session record was revoked, expired, unknown, or mismatched
+ * - `unavailable`: server-side revocation datastore failed/timed out (fail closed)
+ * - `ambiguous`: session exists, but sid, account ID, or verified provider namespace is missing (fail closed)
  * - `authenticated`: canonical `${provider}:${accountId}` owner resolved cleanly
  */
 export function resolveSessionOwnershipState(
   session: Session | null | undefined
 ): SessionOwnershipState {
+  const authError = (session as { authError?: unknown } | null | undefined)?.authError
+  if (authError === 'unavailable') {
+    return {
+      status: 'unavailable',
+      reason: 'Session verification is temporarily unavailable. Please try again shortly.',
+    }
+  }
+  if (authError === 'revoked') {
+    return {
+      status: 'revoked',
+      reason: 'Your session is no longer active. Please sign in again.',
+    }
+  }
+  if (authError === 'ambiguous') {
+    return {
+      status: 'ambiguous',
+      reason: 'Session verification required. Please sign in again.',
+    }
+  }
+
   if (!session?.user) {
     return { status: 'anonymous' }
   }
@@ -155,6 +179,35 @@ export function verifyExpectedAccountContext(
     }
   }
 
+  if (authState.status === 'unavailable') {
+    return {
+      ok: false,
+      response: jsonNoStore(
+        {
+          success: false,
+          code: 'SESSION_VERIFICATION_UNAVAILABLE',
+          error: 'Session verification is temporarily unavailable. Please try again shortly.',
+        },
+        { status: 503, varyAuth: true }
+      ),
+    }
+  }
+
+  if (authState.status === 'revoked') {
+    return {
+      ok: false,
+      response: jsonNoStore(
+        {
+          success: false,
+          code: 'SESSION_REVOKED',
+          error: 'Authentication required',
+          message: authState.reason,
+        },
+        { status: 401, varyAuth: true }
+      ),
+    }
+  }
+
   if (authState.status === 'ambiguous') {
     return {
       ok: false,
@@ -190,6 +243,56 @@ export function verifyExpectedAccountContext(
   }
 
   return { ok: true }
+}
+
+/**
+ * Build a standardized fail-closed HTTP response for unauthenticated, revoked,
+ * ambiguous, or unavailable session states on protected routes (and non-anonymous
+ * failures on mixed routes).
+ */
+export function buildAuthFailureResponse(
+  authState: Exclude<SessionOwnershipState, { status: 'authenticated' }>
+): Response {
+  if (authState.status === 'unavailable') {
+    return jsonNoStore(
+      {
+        success: false,
+        code: 'SESSION_VERIFICATION_UNAVAILABLE',
+        error: 'Session verification unavailable',
+        message: authState.reason,
+      },
+      { status: 503, varyAuth: true }
+    )
+  }
+
+  if (authState.status === 'revoked') {
+    return jsonNoStore(
+      {
+        success: false,
+        code: 'SESSION_REVOKED',
+        error: 'Authentication required',
+        message: authState.reason,
+      },
+      { status: 401, varyAuth: true }
+    )
+  }
+
+  if (authState.status === 'ambiguous') {
+    return jsonNoStore(
+      {
+        success: false,
+        code: 'SESSION_RENEWAL_REQUIRED',
+        error: 'Session verification required',
+        message: authState.reason,
+      },
+      { status: 401, varyAuth: true }
+    )
+  }
+
+  return jsonNoStore(
+    { success: false, error: 'Authentication required' },
+    { status: 401, varyAuth: true }
+  )
 }
 
 /**

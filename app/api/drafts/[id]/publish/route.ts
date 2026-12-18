@@ -9,6 +9,7 @@ import { moderateWishBloomContent } from '@/lib/moderation'
 import { withRateLimit, rateLimiters } from '@/lib/rate-limit'
 import { jsonNoStore, verifySameOrigin } from '@/lib/http-security'
 import {
+  buildAuthFailureResponse,
   buildServerPublicationData,
   buildVerifiedDraftOwnerFilter,
   isValidObjectId,
@@ -35,14 +36,7 @@ export async function POST(
         const authState = resolveSessionOwnershipState(session)
 
         if (authState.status !== 'authenticated') {
-          return jsonNoStore(
-            {
-              success: false,
-              ...(authState.status === 'ambiguous' ? { code: 'SESSION_RENEWAL_REQUIRED' } : {}),
-              error: 'Authentication required',
-            },
-            { status: 401, varyAuth: true }
-          )
+          return buildAuthFailureResponse(authState)
         }
 
         const contextCheck = verifyExpectedAccountContext(request, authState)

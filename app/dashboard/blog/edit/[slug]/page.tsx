@@ -11,6 +11,9 @@ export default async function EditBlogPostPage({ params }: { params: Promise<{ s
   const { slug } = await params
   const authResult = await authorizeBlogAdmin()
   if (!authResult.authorized) {
+    if (authResult.status === 503) {
+      redirect('/dashboard')
+    }
     if (authResult.status === 401) {
       redirect(`/api/auth/signin?callbackUrl=/dashboard/blog/edit/${encodeURIComponent(slug)}`)
     }

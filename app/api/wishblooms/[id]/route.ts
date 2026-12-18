@@ -7,6 +7,7 @@ import { withRateLimit, rateLimiters } from '@/lib/rate-limit'
 import { moderatePartialWishBloomContent } from '@/lib/moderation'
 import { jsonNoStore, verifySameOrigin } from '@/lib/http-security'
 import {
+  buildAuthFailureResponse,
   buildIdentifierFilter,
   buildVerifiedOwnerFilter,
   resolveSessionOwnershipState,
@@ -83,14 +84,7 @@ export async function PATCH(request: Request, { params }: RouteParams) {
         const session = await getServerSession(authOptions)
         const authState = resolveSessionOwnershipState(session)
         if (authState.status !== 'authenticated') {
-          return jsonNoStore(
-            {
-              success: false,
-              ...(authState.status === 'ambiguous' ? { code: 'SESSION_RENEWAL_REQUIRED' } : {}),
-              error: 'Authentication required',
-            },
-            { status: 401, varyAuth: true }
-          )
+          return buildAuthFailureResponse(authState)
         }
 
         const owner = authState.owner
@@ -228,14 +222,7 @@ export async function DELETE(request: Request, { params }: RouteParams) {
         const session = await getServerSession(authOptions)
         const authState = resolveSessionOwnershipState(session)
         if (authState.status !== 'authenticated') {
-          return jsonNoStore(
-            {
-              success: false,
-              ...(authState.status === 'ambiguous' ? { code: 'SESSION_RENEWAL_REQUIRED' } : {}),
-              error: 'Authentication required',
-            },
-            { status: 401, varyAuth: true }
-          )
+          return buildAuthFailureResponse(authState)
         }
 
         const owner = authState.owner

@@ -949,3 +949,173 @@ test.describe('Stage 1A — Privacy, Consent Withdrawal & Email Capability Prote
     expect(spoofedForwardRes.status()).toBe(400)
   })
 })
+
+test.describe('Stage 1B — Server-Enforced Session Revocation & Cross-Tab Integrity', () => {
+  test('revokes server session atomically on sign-out, blocks delayed refresh resurrection & replayed JWTs, and preserves fresh login', async ({
+    browser,
+    baseURL,
+  }) => {
+    const origin = baseURL || 'http://127.0.0.1:3000'
+    const uniqueSuffix = Date.now()
+    const emailA = `stage1b-a-${uniqueSuffix}@example.com`
+    const emailB = `stage1b-b-${uniqueSuffix}@example.com`
+    const password = 'Stage1BPassword123!'
+
+    const context = await browser.newContext({ viewport: { width: 1280, height: 720 } })
+    const tab1 = await context.newPage()
+    const tab2 = await context.newPage()
+
+    try {
+      expect((await tab1.request.post(`${origin}/api/auth/signup`, { data: { name: 'User A', email: emailA, password } })).status()).toBe(201)
+      expect((await tab1.request.post(`${origin}/api/auth/signup`, { data: { name: 'User B', email: emailB, password } })).status()).toBe(201)
+
+      await tab1.goto('/auth/signin?callbackUrl=/dashboard', { waitUntil: 'domcontentloaded' })
+      const essentialBtn = tab1.getByTestId('cookie-essential-btn')
+      if (await essentialBtn.isVisible({ timeout: 1000 }).catch(() => false)) {
+        await essentialBtn.click()
+      }
+      await expect(tab1.locator('form[data-ready="true"]')).toBeVisible({ timeout: 20000 })
+      await tab1.locator('input#email').fill(emailA)
+      await tab1.locator('input#password').fill(password)
+      await Promise.all([
+        tab1.waitForURL((u) => u.pathname.startsWith('/dashboard'), { timeout: 20000, waitUntil: 'domcontentloaded' }),
+        tab1.locator('form[data-testid="signin-form"] button[type="submit"]').click(),
+      ])
+
+      const preLogoutCookie = (await context.cookies()).find((c) => c.name === 'next-auth.session-token')
+      expect(preLogoutCookie?.value).toBeTruthy()
+
+      await tab2.goto('/create', { waitUntil: 'domcontentloaded' })
+      await expect(tab2.getByTestId('nav-signout-btn')).toBeVisible({ timeout: 15000 })
+
+      let markCaptured!: () => void
+      const capturedPromise = new Promise<void>((resolve) => {
+        markCaptured = resolve
+      })
+      let releaseDelayedRefresh!: () => void
+      const delayedRefreshBarrier = new Promise<void>((resolve) => {
+        releaseDelayedRefresh = resolve
+      })
+      let holdFirstSessionGet = true
+      let capturedRefreshedCookieVal: string | null = null
+      let postSessionRefreshCalls = 0
+
+      await tab2.route('**/api/auth/session', async (route) => {
+        const req = route.request()
+        if (holdFirstSessionGet && req.method() === 'GET') {
+          holdFirstSessionGet = false
+          const fetched = await route.fetch()
+          const status = fetched.status()
+          const body = await fetched.text()
+          const rawHeaders = await fetched.headersArray()
+          const headers: Record<string, string> = {}
+          for (const h of rawHeaders) {
+            const lower = h.name.toLowerCase()
+            if (
+              lower === 'transfer-encoding' ||
+              lower === 'content-length' ||
+              lower === 'content-encoding' ||
+              lower === 'connection'
+            ) {
+              continue
+            }
+            if (lower === 'set-cookie' && h.value.startsWith('next-auth.session-token=')) {
+              const eqIdx = h.value.indexOf('=')
+              const semiIdx = h.value.indexOf(';')
+              capturedRefreshedCookieVal =
+                semiIdx > eqIdx ? h.value.slice(eqIdx + 1, semiIdx) : h.value.slice(eqIdx + 1)
+            }
+            headers[h.name] = headers[h.name] ? `${headers[h.name]}\n${h.value}` : h.value
+          }
+          markCaptured()
+          await Promise.race([delayedRefreshBarrier, new Promise((r) => setTimeout(r, 15000))])
+          await route.fulfill({ status, headers, body })
+          return
+        }
+        if (req.method() === 'POST') {
+          postSessionRefreshCalls += 1
+        }
+        await route.continue()
+      })
+
+      await tab2.evaluate(() => {
+        Object.defineProperty(document, 'visibilityState', { value: 'visible', configurable: true })
+        document.dispatchEvent(new Event('visibilitychange'))
+      })
+      await capturedPromise
+
+      await tab1.getByTestId('nav-signout-btn').click()
+      await tab1.waitForURL((u) => u.pathname === '/', { timeout: 15000, waitUntil: 'domcontentloaded' })
+      await tab2.waitForTimeout(250)
+      await expect(tab2.getByTestId('nav-signout-btn')).toBeHidden()
+
+      releaseDelayedRefresh()
+      await tab2.waitForTimeout(250)
+      expect(capturedRefreshedCookieVal).toBeTruthy()
+      await context.addCookies([
+        {
+          name: 'next-auth.session-token',
+          value: capturedRefreshedCookieVal!,
+          url: origin,
+          httpOnly: true,
+          sameSite: 'Lax',
+        },
+      ])
+      await tab2.waitForTimeout(100)
+
+      expect(postSessionRefreshCalls).toBe(0)
+      await expect(tab2.getByTestId('nav-signout-btn')).toBeHidden()
+
+      const restoredWriteRes = await tab2.evaluate(async () => {
+        const res = await fetch('/api/drafts', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ draftId: null, payload: { recipientName: 'Restored Zombie' } }),
+        })
+        return { status: res.status, json: await res.json() }
+      })
+      expect(restoredWriteRes.status).toBe(401)
+      expect(restoredWriteRes.json.code).toBe('SESSION_REVOKED')
+
+      const restoredMixedRes = await tab2.evaluate(async () => {
+        const res = await fetch('/api/wishblooms', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ recipientName: 'Zombie Guest Fallback Check' }),
+        })
+        return { status: res.status, json: await res.json() }
+      })
+      expect(restoredMixedRes.status).toBe(401)
+      expect(restoredMixedRes.json.code).toBe('SESSION_REVOKED')
+
+      // Pre-logout cookie replay also stays rejected on isolated HTTP client
+      const replayCtx = await browser.newContext()
+      await replayCtx.addCookies([
+        {
+          name: 'next-auth.session-token',
+          value: preLogoutCookie!.value,
+          url: origin,
+          httpOnly: true,
+          sameSite: 'Lax',
+        },
+      ])
+      const replayPage = await replayCtx.newPage()
+      expect((await replayPage.request.get(`${origin}/api/drafts`)).status()).toBe(401)
+      await replayCtx.close()
+
+      // Fresh sign-in into User B still succeeds cleanly
+      await tab1.goto('/auth/signin?callbackUrl=/dashboard', { waitUntil: 'domcontentloaded' })
+      await expect(tab1.locator('form[data-ready="true"]')).toBeVisible({ timeout: 20000 })
+      await tab1.locator('input#email').fill(emailB)
+      await tab1.locator('input#password').fill(password)
+      await Promise.all([
+        tab1.waitForURL((u) => u.pathname.startsWith('/dashboard'), { timeout: 20000, waitUntil: 'domcontentloaded' }),
+        tab1.locator('form[data-testid="signin-form"] button[type="submit"]').click(),
+      ])
+      expect((await tab1.request.get(`${origin}/api/drafts`)).status()).toBe(200)
+    } finally {
+      await tab2.unrouteAll({ behavior: 'ignoreErrors' }).catch(() => {})
+      await context.close()
+    }
+  })
+})

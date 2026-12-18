@@ -21,14 +21,33 @@ export const revalidate = 0
 export default async function DashboardPage() {
   // Get user session
   const session = await getServerSession(authOptions)
+  const authState = resolveSessionOwnershipState(session)
 
-  if (!session || !session.user) {
-    redirect('/api/auth/signin?callbackUrl=/dashboard')
+  if (authState.status === 'unavailable') {
+    return (
+      <main id="main-content" className="min-h-screen bg-warmCream-100 pt-24 px-4">
+        <div className="max-w-lg mx-auto rounded-2xl border border-warmCream-300 bg-white p-8 text-center shadow-sm">
+          <h1 className="font-heading text-h4 font-bold text-sepiaInk mb-3">
+            Session Verification Temporarily Unavailable
+          </h1>
+          <p className="font-body text-body text-warmCream-700 mb-6">
+            We could not verify your active session with the authentication store. No dashboard data was loaded. Please refresh in a moment or sign in again.
+          </p>
+        </div>
+      </main>
+    )
   }
 
-  const authState = resolveSessionOwnershipState(session)
-  if (authState.status !== 'authenticated') {
+  if (authState.status === 'revoked') {
+    redirect('/auth/signin?error=SessionRevoked&callbackUrl=/dashboard')
+  }
+
+  if (authState.status === 'ambiguous') {
     redirect('/auth/signin?error=SessionRenewalRequired&callbackUrl=/dashboard')
+  }
+
+  if (authState.status !== 'authenticated' || !session?.user) {
+    redirect('/api/auth/signin?callbackUrl=/dashboard')
   }
 
   const owner = authState.owner

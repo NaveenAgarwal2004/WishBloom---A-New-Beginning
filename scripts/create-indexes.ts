@@ -13,6 +13,8 @@ import dbConnect from '../lib/mongodb'
 import WishBloom from '../models/WishBloom'
 import User from '../models/User'
 import Draft from '../models/Draft'
+import AuthSession from '../models/AuthSession'
+import EmailQuota from '../models/EmailQuota'
 
 mongoose.set('strictQuery', false)
 async function createIndexes() {
@@ -63,6 +65,28 @@ async function createIndexes() {
         }
       )
       console.log('✅ Draft indexes created')
+    }
+
+    if (AuthSession) {
+      console.log('📊 Creating AuthSession indexes...')
+      await AuthSession.collection.createIndex(
+        { expiresAt: 1 },
+        { expireAfterSeconds: 0, name: 'auth_session_expires_ttl' }
+      )
+      await AuthSession.collection.createIndex(
+        { ownerKey: 1, status: 1 },
+        { name: 'auth_session_owner_status' }
+      )
+      console.log('✅ AuthSession indexes created')
+    }
+
+    if (EmailQuota) {
+      console.log('📊 Creating EmailQuota indexes...')
+      await EmailQuota.collection.createIndex(
+        { expiresAt: 1 },
+        { expireAfterSeconds: 0, name: 'email_quota_expires_ttl' }
+      )
+      console.log('✅ EmailQuota indexes created')
     }
 
     // List all indexes to verify

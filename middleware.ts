@@ -43,8 +43,22 @@ function matchesRoute(pathname: string, routes: string[]): boolean {
   })
 }
 
+function hasStructuralEdgeSessionToken(token: unknown): boolean {
+  if (!token || typeof token !== 'object') return false
+  const candidate = token as { sid?: unknown; provider?: unknown; id?: unknown; sub?: unknown }
+  const sidValid =
+    typeof candidate.sid === 'string' && /^sid_[A-Za-z0-9_-]{24,64}$/.test(candidate.sid)
+  const providerValid = candidate.provider === 'google' || candidate.provider === 'credentials'
+  const idValid =
+    (typeof candidate.id === 'string' && candidate.id.trim().length > 0) ||
+    (typeof candidate.sub === 'string' && candidate.sub.trim().length > 0)
+  return sidValid && providerValid && idValid
+}
+
 /**
  * Main middleware function
+ * Edge middleware performs a fail-closed structural pre-check only; authoritative
+ * MongoDB revocation validation executes in Node runtime on every protected route.
  */
 export default withAuth(
   function middleware(req) {
@@ -70,11 +84,18 @@ export default withAuth(
     // Check if route is protected
     const isProtectedRoute = protectedRoutes.some(route => pathname.startsWith(route))
 
-    // If accessing protected route without authentication, redirect to signin
-    if (isProtectedRoute && !token) {
+    // If accessing protected route without valid structural token claims, redirect cleanly
+    if (isProtectedRoute && !hasStructuralEdgeSessionToken(token)) {
       const signInUrl = new URL('/auth/signin', req.url)
       signInUrl.searchParams.set('callbackUrl', pathname)
       return NextResponse.redirect(signInUrl)
+    }
+
+    if (isProtectedRoute) {
+      const res = NextResponse.next()
+      res.headers.set('Cache-Control', 'no-store, no-cache, must-revalidate, proxy-revalidate')
+      res.headers.set('Vary', 'Cookie, Authorization')
+      return res
     }
 
     // Allow the request to proceed
@@ -113,10 +134,10 @@ export default withAuth(
           return true
         }
 
-        // For protected routes, require authentication
+        // For protected routes, enforce structural token claims at Edge; Node SSR verifies MongoDB revocation
         const isProtectedRoute = protectedRoutes.some(route => pathname.startsWith(route))
         if (isProtectedRoute) {
-          return !!token
+          return hasStructuralEdgeSessionToken(token)
         }
 
         // Default: allow

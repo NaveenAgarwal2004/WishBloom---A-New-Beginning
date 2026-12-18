@@ -9,6 +9,7 @@ import { checkRateLimit, rateLimiters, withRateLimit } from '@/lib/rate-limit'
 import { moderateText } from '@/lib/moderation'
 import { AUTH_NO_CACHE_HEADERS, jsonNoStore, verifySameOrigin } from '@/lib/http-security'
 import {
+  buildAuthFailureResponse,
   buildVerifiedOwnerFilter,
   resolveSessionOwnershipState,
   verifyExpectedAccountContext,
@@ -59,16 +60,8 @@ export async function POST(request: Request) {
         const session = await getServerSession(authOptions)
         const authState = resolveSessionOwnershipState(session)
 
-        if (authState.status === 'ambiguous') {
-          return jsonNoStore(
-            {
-              success: false,
-              code: 'SESSION_RENEWAL_REQUIRED',
-              error: 'Session verification required',
-              message: authState.reason,
-            },
-            { status: 401, varyAuth: true }
-          )
+        if (authState.status !== 'authenticated' && authState.status !== 'anonymous') {
+          return buildAuthFailureResponse(authState)
         }
 
         const contextCheck = verifyExpectedAccountContext(request, authState)

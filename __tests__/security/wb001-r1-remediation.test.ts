@@ -16,6 +16,7 @@ const wishbloomDocs: DocRecord[] = []
 const draftDocs: DocRecord[] = []
 const blogDocs: DocRecord[] = []
 const userDocs: DocRecord[] = []
+const authSessionDocs: DocRecord[] = []
 let currentSession: Session | null = null
 let nanoidCounter = 0
 
@@ -334,6 +335,11 @@ jest.mock('@/models/User', () => ({
   default: createModelMock(userDocs),
 }))
 
+jest.mock('@/models/AuthSession', () => ({
+  __esModule: true,
+  default: createModelMock(authSessionDocs),
+}))
+
 jest.mock('@/lib/rate-limit', () => ({
   __esModule: true,
   rateLimiters: {
@@ -538,6 +544,7 @@ beforeEach(() => {
   draftDocs.length = 0
   blogDocs.length = 0
   userDocs.length = 0
+  authSessionDocs.length = 0
   currentSession = null
   nanoidCounter = 0
   delete process.env.ADMIN_OWNER_KEYS

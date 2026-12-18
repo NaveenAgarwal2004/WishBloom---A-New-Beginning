@@ -8,16 +8,20 @@ export { isTrustedAdminSession, parseTrustedAdminOwnerKeys } from '@/lib/admin-i
 
 export type AdminAuthResult =
   | { authorized: true; status: 200; session: Session; owner: VerifiedOwner }
-  | { authorized: false; status: 401 | 403; session: null }
+  | { authorized: false; status: 401 | 403 | 503; session: null }
 
 /**
  * Authorize the current request as a verified site/blog administrator.
- * Fail-closed across unauthenticated, provider-ambiguous, credentials-only,
- * and non-allowlisted sessions.
+ * Fail-closed across unauthenticated, revoked, datastore-unavailable,
+ * provider-ambiguous, credentials-only, and non-allowlisted sessions.
  */
 export async function authorizeBlogAdmin(): Promise<AdminAuthResult> {
   const session = await getServerSession(authOptions)
   const authState = resolveSessionOwnershipState(session)
+
+  if (authState.status === 'unavailable') {
+    return { authorized: false, status: 503, session: null }
+  }
 
   if (authState.status !== 'authenticated') {
     return { authorized: false, status: 401, session: null }

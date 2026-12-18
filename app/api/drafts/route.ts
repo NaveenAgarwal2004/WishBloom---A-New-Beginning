@@ -6,6 +6,7 @@ import Draft, { type IDraftOwnership } from '@/models/Draft'
 import { z } from 'zod'
 import { jsonNoStore, verifySameOrigin } from '@/lib/http-security'
 import {
+  buildAuthFailureResponse,
   buildVerifiedDraftOwnerFilter,
   isValidObjectId,
   resolveSessionOwnershipState,
@@ -308,14 +309,7 @@ export async function POST(request: Request) {
     const authState = resolveSessionOwnershipState(session)
 
     if (authState.status !== 'authenticated') {
-      return jsonNoStore(
-        {
-          success: false,
-          ...(authState.status === 'ambiguous' ? { code: 'SESSION_RENEWAL_REQUIRED' } : {}),
-          error: 'Authentication required',
-        },
-        { status: 401, varyAuth: true }
-      )
+      return buildAuthFailureResponse(authState)
     }
 
     const contextCheck = verifyExpectedAccountContext(request, authState)
@@ -606,14 +600,7 @@ export async function GET(request: Request) {
     const authState = resolveSessionOwnershipState(session)
 
     if (authState.status !== 'authenticated') {
-      return jsonNoStore(
-        {
-          success: false,
-          ...(authState.status === 'ambiguous' ? { code: 'SESSION_RENEWAL_REQUIRED' } : {}),
-          error: 'Authentication required',
-        },
-        { status: 401, varyAuth: true }
-      )
+      return buildAuthFailureResponse(authState)
     }
 
     const contextCheck = verifyExpectedAccountContext(request, authState)

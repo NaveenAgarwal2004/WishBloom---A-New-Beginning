@@ -11,6 +11,7 @@ import path from 'node:path'
 type DocRecord = Record<string, unknown>
 
 const wishbloomDocs: DocRecord[] = []
+const authSessionDocs: DocRecord[] = []
 let currentSession: Session | null = null
 
 function getByPath(obj: unknown, dotPath: string): unknown {
@@ -136,6 +137,19 @@ jest.mock('@/models/User', () => ({
   default: { findOne: jest.fn() },
 }))
 
+jest.mock('@/models/AuthSession', () => ({
+  __esModule: true,
+  default: {
+    async create(doc: DocRecord) {
+      const saved = { ...doc, createdAt: new Date(), updatedAt: new Date() }
+      authSessionDocs.push(saved)
+      return saved
+    },
+    findOne: (filter: Record<string, unknown>) =>
+      makeQuery(() => authSessionDocs.find((d) => matchesFilter(d, filter)) || null),
+  },
+}))
+
 jest.mock('next-auth/next', () => ({
   __esModule: true,
   getServerSession: jest.fn(async () => currentSession),
@@ -198,6 +212,7 @@ import DashboardPage from '@/app/dashboard/page'
 
 beforeEach(() => {
   wishbloomDocs.length = 0
+  authSessionDocs.length = 0
   currentSession = null
   jest.clearAllMocks()
 })

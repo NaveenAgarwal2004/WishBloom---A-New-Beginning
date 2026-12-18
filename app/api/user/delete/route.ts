@@ -2,7 +2,7 @@ import { getServerSession } from 'next-auth/next'
 import { authOptions } from '@/lib/auth'
 import { withRateLimit, rateLimiters } from '@/lib/rate-limit'
 import { jsonNoStore, verifySameOrigin } from '@/lib/http-security'
-import { resolveSessionOwnershipState } from '@/lib/ownership'
+import { buildAuthFailureResponse, resolveSessionOwnershipState } from '@/lib/ownership'
 import { logger } from '@/lib/logger'
 
 const SUPPORT_DELETION_EMAIL = 'agarwalnaveen9001@gmail.com'
@@ -32,14 +32,7 @@ export async function DELETE(request: Request) {
       const authState = resolveSessionOwnershipState(session)
 
       if (authState.status !== 'authenticated') {
-        return jsonNoStore(
-          {
-            success: false,
-            ...(authState.status === 'ambiguous' ? { code: 'SESSION_RENEWAL_REQUIRED' } : {}),
-            error: 'Authentication required',
-          },
-          { status: 401, varyAuth: true }
-        )
+        return buildAuthFailureResponse(authState)
       }
 
       const owner = authState.owner

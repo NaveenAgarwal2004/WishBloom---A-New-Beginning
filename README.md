@@ -231,6 +231,9 @@ NEXTAUTH_URL=http://localhost:3000
 GOOGLE_CLIENT_ID=your_google_client_id
 GOOGLE_CLIENT_SECRET=your_google_client_secret
 
+# Trusted Admin Owner Keys (fail-closed when unset; requires verified Google session user.id, not providerAccountId)
+ADMIN_OWNER_KEYS=google:your_verified_google_session_user_id
+
 # ========================================
 # AI CREATIVITY (Optional - has mock fallback)
 # ========================================
@@ -418,7 +421,7 @@ Our `.github/workflows/ci.yml` pipeline runs on every push and pull request acro
 - **Double Validation Barrier:** All inputs are validated on both client (React Hook Form) and server (Zod schemas) before hitting the database.
 - **Automated Content Moderation:** Sanitizes user-generated text against profanity and malicious HTML payloads.
 - **Microphone Privacy:** Audio captured during breath detection is processed strictly inside an in-memory client-side `AudioContext` buffer and is **never** recorded or transmitted to any server.
-- **Role-Based Admin Protection:** Protected admin routes verify Google session emails on the server before granting access to blog creation or Google Search Console inspection APIs.
+- **Admin Owner-Key Protection (`ADMIN_OWNER_KEYS`):** Protected admin routes and UI (`lib/blogAdmin.ts`, `lib/admin-identity.ts`) fail closed unless `ADMIN_OWNER_KEYS` matches the verified Google session `user.id` (`google:<session.user.id>` resolved via `MongoDBAdapter` `users._id`, not `providerAccountId`) — email matching and credentials accounts are never trusted for admin elevation.
 
 ---
 

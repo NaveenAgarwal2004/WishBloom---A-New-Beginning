@@ -25,9 +25,14 @@ NODE_ENV=production
 UPSTASH_REDIS_REST_URL=https://...upstash.io
 UPSTASH_REDIS_REST_TOKEN=your_token
 
-# Optional (for OAuth)
+# Optional (for OAuth & Admin)
 GOOGLE_CLIENT_ID=your_google_id
 GOOGLE_CLIENT_SECRET=your_google_secret
+
+# Trusted Administrators (comma-separated, fails closed when unset)
+# Must use the verified Google session `user.id` (MongoDB adapter users._id -> google:<user.id>),
+# NOT the Google OAuth `providerAccountId`.
+ADMIN_OWNER_KEYS=google:<verified_google_session_user_id>
 ```
 
 ### 2. Database Setup
@@ -173,9 +178,14 @@ vercel rollback [deployment-url]
 
 ### Performance Monitoring
 
-- Vercel Analytics (built-in)
+- Vercel Analytics (consent-gated via `beforeSend` path allowlisting and query/referrer redaction)
 - Google Lighthouse CI
-- Custom Web Vitals endpoint at `/api/analytics/vitals`
+- Custom Web Vitals endpoint at `/api/analytics/vitals` (consent-gated on public routes only)
+
+#### Known Measurement & Telemetry Track Limitations (Deferred)
+- **Missing INP metric collection:** `app/web-vitals.tsx` uses legacy `getFID` from `web-vitals` rather than `INP` (`onINP`/`getINP`), so `THRESHOLDS.INP` in `lib/performance.ts` is not actively measured.
+- **`CLS` rounding loss:** `lib/performance.ts` (`reportWebVitals`) applies `Math.round(value)` to all metrics, truncating decimal `CLS` scores (e.g. `0.12`) to `0`.
+- **Telemetry endpoint input validation:** `app/api/analytics/vitals/route.ts` forwards destructured JSON fields (`name`, `value`, `rating`, `id`, `timestamp`) to `logger.info` without Zod schema/allowlist validation.
 
 ### Uptime Monitoring
 
@@ -196,6 +206,13 @@ vercel rollback [deployment-url]
 - [ ] NextAuth secret is secure (32+ characters)
 - [ ] API routes have proper authentication
 - [ ] Input validation enabled (Zod schemas)
+- [ ] `ADMIN_OWNER_KEYS` configured with `google:<verified_google_session_user_id>` (matching `session.user.id` / adapter `users._id`, **not** `providerAccountId`) for admin Blog/GSC access
+
+### Administrator Identity Runbook (`ADMIN_OWNER_KEYS`)
+
+1. Administrative endpoints (`/api/blog`, `/api/blog/[slug]`, `/api/admin/gsc`) and admin dashboard views fail closed unless `ADMIN_OWNER_KEYS` is explicitly set.
+2. Each entry must use the format `google:<verified_google_session_user_id>`, matching `session.user.id` as resolved by NextAuth `MongoDBAdapter` (`users._id` string linked to `provider: 'google'` in `accounts.userId`) in `lib/auth.ts` / `lib/ownership.ts` — **not** an assumed Google `providerAccountId`.
+3. Never configure credentials-based accounts or raw email addresses in `ADMIN_OWNER_KEYS`; unverified credentials identities sharing the admin email remain rejected (`403`).
 
 ## Performance Optimization
 

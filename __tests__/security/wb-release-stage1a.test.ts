@@ -206,6 +206,62 @@ jest.mock('nanoid', () => ({
   },
 }))
 
+const emailQuotaDocs: DocRecord[] = []
+
+function createEmailQuotaMock(store: DocRecord[]) {
+  return {
+    async updateOne(
+      filter: { _id: string },
+      update: { $setOnInsert?: Record<string, unknown> },
+      options: { upsert?: boolean } = {}
+    ) {
+      const idx = store.findIndex((d) => d._id === filter._id)
+      if (idx === -1 && options.upsert) {
+        store.push({
+          _id: filter._id,
+          ...(update.$setOnInsert ? deepClone(update.$setOnInsert) : {}),
+        })
+      }
+      return { acknowledged: true }
+    },
+    findOneAndUpdate(
+      filter: { _id: string; count?: { $lt?: number; $gt?: number } },
+      update: { $inc?: { count?: number }; $setOnInsert?: Record<string, unknown> },
+      options: { upsert?: boolean; new?: boolean } = {}
+    ) {
+      const execute = () => {
+        const idx = store.findIndex((d) => d._id === filter._id)
+        if (idx === -1) {
+          if (!options.upsert) return null
+          const doc: DocRecord = {
+            _id: filter._id,
+            ...(update.$setOnInsert ? deepClone(update.$setOnInsert) : {}),
+            count: update.$inc?.count ?? 0,
+          }
+          store.push(doc)
+          return deepClone(doc)
+        }
+
+        const current = store[idx]
+        const curCount = Number(current.count || 0)
+        if (filter.count?.$lt !== undefined && !(curCount < filter.count.$lt)) {
+          return null
+        }
+        if (filter.count?.$gt !== undefined && !(curCount > filter.count.$gt)) {
+          return null
+        }
+        current.count = curCount + Number(update.$inc?.count ?? 0)
+        return deepClone(current)
+      }
+
+      const promise = Promise.resolve().then(execute)
+      return Object.assign(promise, {
+        lean: () => promise,
+      })
+    },
+  }
+}
+
 jest.mock('@/lib/mongodb', () => ({
   __esModule: true,
   default: jest.fn(async () => undefined),
@@ -234,6 +290,11 @@ jest.mock('@/models/WishBloom', () => ({
 jest.mock('@/models/Draft', () => ({
   __esModule: true,
   default: createCollectionMock(draftDocs),
+}))
+
+jest.mock('@/models/EmailQuota', () => ({
+  __esModule: true,
+  default: createEmailQuotaMock(emailQuotaDocs),
 }))
 
 const mockRedirect = jest.fn((url: string) => {
@@ -269,6 +330,9 @@ jest.mock('@/lib/rate-limit', () => ({
     authenticated: { limit: async () => ({ success: true, limit: 60, remaining: 59, reset: 0 }) },
     public: { limit: async () => ({ success: true, limit: 30, remaining: 29, reset: 0 }) },
     email: { limit: async () => ({ success: true, limit: 10, remaining: 9, reset: 0 }) },
+    emailPerCreator: { limit: async () => ({ success: true, limit: 10, remaining: 9, reset: 0 }) },
+    emailPerPublication: { limit: async () => ({ success: true, limit: 10, remaining: 9, reset: 0 }) },
+    emailPerCapability: { limit: async () => ({ success: true, limit: 5, remaining: 4, reset: 0 }) },
     wishbloomCreationAuthenticated: {
       limit: async () => ({ success: true, limit: 10, remaining: 9, reset: 0 }),
     },
@@ -276,6 +340,12 @@ jest.mock('@/lib/rate-limit', () => ({
       limit: async () => ({ success: true, limit: 3, remaining: 2, reset: 0 }),
     },
   },
+  checkRateLimit: jest.fn(async () => ({
+    success: true,
+    limit: 10,
+    remaining: 9,
+    reset: Date.now() + 60_000,
+  })),
   withRateLimit: jest.fn(async (_req: Request, handler: () => Promise<Response>) => handler()),
 }))
 
@@ -375,6 +445,7 @@ describe('WishBloom Stage 1A Security, Email Capability, Privacy & Legacy Compat
   beforeEach(() => {
     wishbloomDocs.length = 0
     draftDocs.length = 0
+    emailQuotaDocs.length = 0
     currentSession = null
     nanoidCounter = 0
     mockRedirect.mockClear()

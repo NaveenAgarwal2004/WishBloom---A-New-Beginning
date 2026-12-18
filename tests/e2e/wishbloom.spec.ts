@@ -724,38 +724,50 @@ test.describe('Draft Integrity & Dashboard Lifecycle Regressions', () => {
 })
 
 test.describe('Stage 1A — Privacy, Consent Withdrawal & Email Capability Protection', () => {
-  test('blocks Monetag, external SaaSHub CDN, and telemetry pre-consent and after withdrawal across / and /blog', async ({
+  test('blocks Monetag, external SaaSHub CDN, and telemetry pre-consent and after withdrawal across navigation, reload, multi-tab and re-consent', async ({
     browser,
   }) => {
     const context = await browser.newContext({ viewport: { width: 1280, height: 720 } })
     const page = await context.newPage()
     const observedRequests: string[] = []
+    const telemetryRequests: string[] = []
 
-    page.on('request', (req) => {
-      observedRequests.push(req.url())
-    })
+    const attachMonitors = (targetPage: typeof page) => {
+      targetPage.on('request', (req) => {
+        const u = req.url()
+        observedRequests.push(u)
+        if (/va\.vercel-scripts\.com|\/_vercel\/insights|\/api\/analytics\/vitals/i.test(u)) {
+          telemetryRequests.push(u)
+        }
+      })
+    }
+    attachMonitors(page)
 
-    const hasForbiddenRequest = (urls: string[]) =>
-      urls.some((u) =>
-        /nap5k\.com|n6wxm\.com|3nbf4\.com|cdn-b\.saashub\.com|va\.vercel-scripts\.com|\/_vercel\/insights/i.test(
-          u
-        )
-      )
+    const hasAlwaysForbiddenRequest = (urls: string[]) =>
+      urls.some((u) => /nap5k\.com|n6wxm\.com|3nbf4\.com|cdn-b\.saashub\.com/i.test(u))
+
+    const reopenCookieBannerReliably = async (targetPage: typeof page) => {
+      const prefsBtn = targetPage.getByTestId('footer-cookie-preferences-btn')
+      await prefsBtn.scrollIntoViewIfNeeded()
+      await expect(prefsBtn).toHaveAttribute('data-hydrated', 'true')
+      await prefsBtn.click()
+      await expect(targetPage.getByTestId('cookie-consent-banner')).toBeVisible()
+    }
 
     try {
       // 1. Pre-consent homepage and blog visit -> zero ad/badge/analytics requests
       await page.goto('/', { waitUntil: 'domcontentloaded' })
       await page.goto('/blog', { waitUntil: 'domcontentloaded' })
       await expect(page.getByTestId('cookie-consent-banner')).toBeVisible({ timeout: 10000 })
-      expect(hasForbiddenRequest(observedRequests)).toBe(false)
-      expect(observedRequests.some((u) => u.includes('/api/analytics/vitals'))).toBe(false)
+      expect(hasAlwaysForbiddenRequest(observedRequests)).toBe(false)
+      expect(telemetryRequests).toHaveLength(0)
 
       const metaMonetagCount = await page.locator('meta[name="monetag"]').count()
       const monetagScriptCount = await page.locator('script#monetag-inpage-push').count()
       expect(metaMonetagCount).toBe(0)
       expect(monetagScriptCount).toBe(0)
 
-      // 2. Select Essential Only -> zero analytics or ad traffic across navigation
+      // 2. Select Essential Only -> zero analytics or ad traffic across navigation and reload
       await page.getByTestId('cookie-essential-btn').click()
       await expect(page.getByTestId('cookie-consent-banner')).toBeHidden()
       expect(
@@ -764,14 +776,15 @@ test.describe('Stage 1A — Privacy, Consent Withdrawal & Email Capability Prote
       expect(await page.evaluate(() => document.cookie)).toContain('wishbloom_consent=essential')
 
       observedRequests.length = 0
+      telemetryRequests.length = 0
       await page.goto('/create', { waitUntil: 'domcontentloaded' })
       await page.goto('/blog', { waitUntil: 'domcontentloaded' })
-      expect(hasForbiddenRequest(observedRequests)).toBe(false)
-      expect(observedRequests.some((u) => u.includes('/api/analytics/vitals'))).toBe(false)
+      await page.reload({ waitUntil: 'domcontentloaded' })
+      expect(hasAlwaysForbiddenRequest(observedRequests)).toBe(false)
+      expect(telemetryRequests).toHaveLength(0)
 
-      // 3. Accept All -> still zero Monetag ads or external SaaSHub CDN requests
-      await page.getByRole('button', { name: 'Cookie Preferences' }).click()
-      await expect(page.getByTestId('cookie-consent-banner')).toBeVisible()
+      // 3. Accept All -> reopen reliably after Footer hydration, navigate client-side, verify still zero Monetag/SaaSHub
+      await reopenCookieBannerReliably(page)
       await page.getByTestId('cookie-accept-btn').click()
       await expect(page.getByTestId('cookie-consent-banner')).toBeHidden()
       expect(
@@ -779,17 +792,37 @@ test.describe('Stage 1A — Privacy, Consent Withdrawal & Email Capability Prote
       ).toBe('accepted')
 
       observedRequests.length = 0
+      await page.locator('footer a[href="/about"]').first().click()
+      await page.waitForURL((u) => u.pathname === '/about', { timeout: 15000 })
       await page.goto('/', { waitUntil: 'domcontentloaded' })
-      expect(hasForbiddenRequest(observedRequests)).toBe(false)
+      expect(hasAlwaysForbiddenRequest(observedRequests)).toBe(false)
 
-      // 4. Withdraw back to Essential Only via Footer "Cookie Preferences" -> persisted & clean
-      await page.getByRole('button', { name: 'Cookie Preferences' }).click()
-      await page.getByTestId('cookie-essential-btn').click()
-      await expect(page.getByTestId('cookie-consent-banner')).toBeHidden()
+      // 4. Open second tab & withdraw consent in Tab 2 -> both tabs reflect Essential Only with zero post-withdrawal telemetry
+      const secondTab = await context.newPage()
+      attachMonitors(secondTab)
+      await secondTab.goto('/privacy', { waitUntil: 'domcontentloaded' })
+      await reopenCookieBannerReliably(secondTab)
+      await secondTab.getByTestId('cookie-essential-btn').click()
+      await expect(secondTab.getByTestId('cookie-consent-banner')).toBeHidden()
+
+      telemetryRequests.length = 0
+      await page.reload({ waitUntil: 'domcontentloaded' })
+      await secondTab.goto('/blog', { waitUntil: 'domcontentloaded' })
       expect(
         await page.evaluate(() => window.localStorage.getItem('wishbloom_cookie_consent'))
       ).toBe('essential')
       expect(await page.evaluate(() => document.cookie)).toContain('wishbloom_consent=essential')
+      expect(telemetryRequests).toHaveLength(0)
+      expect(hasAlwaysForbiddenRequest(observedRequests)).toBe(false)
+
+      // 5. Re-consent cleanly after withdrawal
+      await reopenCookieBannerReliably(page)
+      await page.getByTestId('cookie-accept-btn').click()
+      await expect(page.getByTestId('cookie-consent-banner')).toBeHidden()
+      expect(
+        await page.evaluate(() => window.localStorage.getItem('wishbloom_cookie_consent'))
+      ).toBe('accepted')
+      await secondTab.close()
     } finally {
       await context.close()
     }
@@ -897,5 +930,22 @@ test.describe('Stage 1A — Privacy, Consent Withdrawal & Email Capability Prote
       },
     })
     expect(badTokenRes.status()).toBe(403)
+
+    // Spoofed X-Forwarded-Host origin attack rejected -> 403/400
+    const spoofedForwardRes = await page.request.post(`${origin}/api/email`, {
+      headers: {
+        origin,
+        'x-forwarded-host': 'phishing.evil.example',
+        'x-forwarded-proto': 'https',
+      },
+      data: {
+        recipientEmail: 'recipient@example.com',
+        recipientName: 'Stage 1A Recipient',
+        wishbloomUrl: `https://phishing.evil.example/${slug}`,
+        senderName: 'Stage 1A Sender',
+        shareToken,
+      },
+    })
+    expect(spoofedForwardRes.status()).toBe(400)
   })
 })

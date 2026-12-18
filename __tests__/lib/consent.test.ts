@@ -3,13 +3,18 @@ import {
   CONSENT_COOKIE_NAME,
   CONSENT_STORAGE_KEY,
   buildConsentCookieString,
+  closeCookieSettings,
+  getCookieSettingsOpenSnapshot,
   getStoredConsent,
   isAllowedAnalyticsPathname,
   isValidConsentChoice,
+  openCookieSettings,
   revokeAnalyticsGlobals,
   sanitizeAnalyticsEvent,
+  sanitizeAnalyticsReferrer,
   sanitizeAnalyticsUrl,
   saveConsent,
+  subscribeCookieSettings,
 } from '@/lib/consent'
 import { canTransmitTelemetry, reportWebVitals, type Metric } from '@/lib/performance'
 
@@ -214,6 +219,66 @@ describe('Cookie Consent, URL Redaction & Telemetry Withdrawal Utilities', () =>
 
       revokeAnalyticsGlobals()
       expect(mockVa).toHaveBeenCalledTimes(2)
+    })
+
+    it('drops sensitive gift/auth referrers, blocks private-path WebVitals, and keeps cookie settings store race-free', () => {
+      // Referrer scrubbing
+      expect(
+        sanitizeAnalyticsReferrer('https://wishblooms.in/secret-gift-slug?token=abc', 'https://wishblooms.in/create')
+      ).toBeUndefined()
+      expect(
+        sanitizeAnalyticsReferrer('https://wishblooms.in/dashboard?tab=drafts', 'https://wishblooms.in/create')
+      ).toBeUndefined()
+      expect(
+        sanitizeAnalyticsReferrer('https://wishblooms.in/blog/my-post?utm=123', 'https://wishblooms.in/')
+      ).toBe('https://wishblooms.in/blog/my-post')
+      expect(
+        sanitizeAnalyticsReferrer('https://google.com/search?q=secret+name', 'https://wishblooms.in/')
+      ).toBe('https://google.com')
+
+      expect(
+        sanitizeAnalyticsEvent(
+          {
+            type: 'pageview',
+            url: 'https://wishblooms.in/create?draftId=999',
+            referrer: 'https://wishblooms.in/emma-25th-birthday?invite=1',
+          },
+          'accepted'
+        )
+      ).toEqual({
+        type: 'pageview',
+        url: 'https://wishblooms.in/create',
+      })
+
+      // Disallowed pathname blocks WebVitals even when consent is accepted
+      saveConsent('accepted')
+      ;((globalThis as Record<string, unknown>).window as { location: { protocol: string; pathname?: string } }).location.pathname =
+        '/emma-private-keepsake'
+      expect(canTransmitTelemetry()).toBe(false)
+      reportWebVitals({
+        id: 'v1-cls',
+        name: 'CLS',
+        value: 0.05,
+        rating: 'good',
+        delta: 0.05,
+        entries: [],
+      })
+      expect(mockFetch).not.toHaveBeenCalled()
+
+      // Cookie settings store remembers reopen requests before late subscribers attach
+      closeCookieSettings()
+      expect(getCookieSettingsOpenSnapshot()).toBe(false)
+      openCookieSettings()
+      expect(getCookieSettingsOpenSnapshot()).toBe(true)
+
+      const notifications: boolean[] = []
+      const unsub = subscribeCookieSettings(() => {
+        notifications.push(getCookieSettingsOpenSnapshot())
+      })
+      saveConsent('essential')
+      expect(getCookieSettingsOpenSnapshot()).toBe(false)
+      expect(notifications).toContain(false)
+      unsub()
     })
   })
 })

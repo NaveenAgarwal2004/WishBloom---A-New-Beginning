@@ -42,6 +42,7 @@ export default function Step6Publish() {
   const [publishing, setPublishing] = useState(false)
   const [publishError, setPublishError] = useState<{ message: string; details?: { field: string; message: string }[] } | null>(null)
   const [publishedUrl, setPublishedUrl] = useState<string | null>(null)
+  const [emailCapabilityToken, setEmailCapabilityToken] = useState<string | null>(null)
 
   const [emailForm, setEmailForm] = useState({
     recipientEmail: '',
@@ -99,7 +100,7 @@ export default function Step6Publish() {
         return
       }
 
-      let data: (Record<string, unknown> & { success?: boolean; wishbloom?: { uniqueUrl?: string }; error?: string; message?: string; details?: unknown }) | null = null
+      let data: (Record<string, unknown> & { success?: boolean; wishbloom?: { uniqueUrl?: string; emailCapabilityToken?: string }; error?: string; message?: string; details?: unknown }) | null = null
       try {
         data = await response.json()
       } catch {
@@ -113,6 +114,7 @@ export default function Step6Publish() {
         // "go back to preview" screen instead of silently republishing.
         store.markCloudSynced()
         store.setSessionPublishInitiated(false)
+        setEmailCapabilityToken(data.wishbloom.emailCapabilityToken ?? null)
         setPublishedUrl(fullUrl)
       } else {
         const errorMsg = data?.error || data?.message || `Failed to publish (Status: ${response.status})`
@@ -157,13 +159,19 @@ export default function Step6Publish() {
     try {
       const response = await fetch('/api/email', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: {
+          'Content-Type': 'application/json',
+          ...(storageScope === 'anonymous' || storageScope.startsWith('acct_')
+            ? { [ACCOUNT_SCOPE_HEADER]: storageScope }
+            : {}),
+        },
         body: JSON.stringify({
           recipientEmail: emailForm.recipientEmail,
           recipientName: store.recipientName,
           wishbloomUrl: publishedUrl,
           senderName: store.createdBy.name,
           customMessage: emailForm.customMessage,
+          ...(emailCapabilityToken ? { shareToken: emailCapabilityToken } : {}),
         }),
       })
 

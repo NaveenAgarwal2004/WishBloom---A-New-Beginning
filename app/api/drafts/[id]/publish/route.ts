@@ -15,6 +15,7 @@ import {
   resolveSessionOwnershipState,
   verifyExpectedAccountContext,
 } from '@/lib/ownership'
+import { issueEmailShareToken } from '@/lib/email-capability'
 import { logger } from '@/lib/logger'
 
 export async function POST(
@@ -141,6 +142,11 @@ export async function POST(
 
         await Draft.findOneAndDelete({ _id: draftId, ...ownerFilter })
 
+        const emailCapabilityToken = issueEmailShareToken({
+          uniqueUrl: wishbloom.uniqueUrl,
+          scope: owner.ownerKey,
+        })
+
         return jsonNoStore(
           {
             success: true,
@@ -149,6 +155,7 @@ export async function POST(
               uniqueUrl: wishbloom.uniqueUrl,
               createdDate: wishbloom.createdDate,
               ownershipType: wishbloom.ownership?.type || 'authenticated',
+              emailCapabilityToken,
             },
           },
           { status: 201, varyAuth: true }

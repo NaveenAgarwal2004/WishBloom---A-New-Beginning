@@ -28,7 +28,7 @@ function parseOrigin(value: string | null | undefined): string | null {
   }
 }
 
-function getAllowedOrigins(request: Request): Set<string> {
+export function getAllowedOrigins(request: Request): Set<string> {
   const origins = new Set<string>()
 
   const envOrigins = (process.env.ALLOWED_ORIGINS || '')

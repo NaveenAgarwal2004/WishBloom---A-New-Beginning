@@ -83,6 +83,9 @@ export const rateLimiters = {
 
   // Image uploads - reasonable limit
   upload: buildRateLimiter('1 m', 10),
+
+  // Gift sharing emails - prevent open relay abuse while allowing creator retries
+  email: buildRateLimiter('15 m', 10),
 }
 
 // Helper to get identifier from request

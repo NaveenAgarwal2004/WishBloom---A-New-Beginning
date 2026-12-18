@@ -144,17 +144,20 @@ export const UpdateWishBloomSchema = PatchWishBloomSchema
 
 // Email Schema
 export const SendEmailSchema = z.object({
-  recipientEmail: z.string().email(ERROR_MESSAGES.INVALID_EMAIL),
+  recipientEmail: z.string().trim().email(ERROR_MESSAGES.INVALID_EMAIL),
   recipientName: z
     .string()
+    .trim()
     .min(1, ERROR_MESSAGES.REQUIRED_FIELD)
     .max(VALIDATION_LIMITS.CONTRIBUTOR_NAME_MAX),
-  wishbloomUrl: z.string().url(ERROR_MESSAGES.INVALID_URL),
+  wishbloomUrl: z.string().trim().url(ERROR_MESSAGES.INVALID_URL),
   senderName: z
     .string()
+    .trim()
     .min(1, ERROR_MESSAGES.REQUIRED_FIELD)
     .max(VALIDATION_LIMITS.CONTRIBUTOR_NAME_MAX),
-  customMessage: z.string().max(VALIDATION_LIMITS.EMAIL_CUSTOM_MESSAGE_MAX).optional(),
+  customMessage: z.string().trim().max(VALIDATION_LIMITS.EMAIL_CUSTOM_MESSAGE_MAX).optional(),
+  shareToken: z.string().trim().min(10).max(512).optional(),
 })
 
 // Image Upload Schema

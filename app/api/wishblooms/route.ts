@@ -14,6 +14,7 @@ import {
   resolveSessionOwnershipState,
   verifyExpectedAccountContext,
 } from '@/lib/ownership'
+import { issueEmailShareToken } from '@/lib/email-capability'
 import { logger } from '@/lib/logger'
 
 const DEFAULT_PAGE_LIMIT = 20
@@ -132,6 +133,10 @@ export async function POST(request: Request) {
         })
 
         const wishbloom = await WishBloom.create(publicationData)
+        const emailCapabilityToken = issueEmailShareToken({
+          uniqueUrl: wishbloom.uniqueUrl,
+          scope: owner ? owner.ownerKey : 'anonymous',
+        })
 
         return jsonNoStore(
           {
@@ -141,6 +146,7 @@ export async function POST(request: Request) {
               uniqueUrl: wishbloom.uniqueUrl,
               createdDate: wishbloom.createdDate,
               ownershipType: wishbloom.ownership?.type || 'anonymous',
+              emailCapabilityToken,
             },
           },
           { status: 201, varyAuth: true }

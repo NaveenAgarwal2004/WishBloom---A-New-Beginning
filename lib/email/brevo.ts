@@ -86,6 +86,15 @@ class BrevoEmailService {
     }
   }
 
+  private escapeHtml(value: string): string {
+    return value
+      .replace(/&/g, '&amp;')
+      .replace(/</g, '&lt;')
+      .replace(/>/g, '&gt;')
+      .replace(/"/g, '&quot;')
+      .replace(/'/g, '&#39;')
+  }
+
   // Simple HTML to text conversion for fallback
   private htmlToText(html: string): string {
     return html
@@ -139,6 +148,11 @@ class BrevoEmailService {
     senderName: string
     customMessage?: string
   }): string {
+    const safeRecipient = this.escapeHtml(recipientName)
+    const safeSender = this.escapeHtml(senderName)
+    const safeCustomMessage = customMessage ? this.escapeHtml(customMessage) : ''
+    const safeUrl = this.escapeHtml(wishbloomUrl)
+
     return `
       <!DOCTYPE html>
       <html>
@@ -239,16 +253,16 @@ class BrevoEmailService {
             </div>
             
             <div class="content">
-              <div class="greeting">Dear ${recipientName},</div>
+              <div class="greeting">Dear ${safeRecipient},</div>
               
               <div class="message">
                 Someone special has created a beautiful collection of memories just for you! 
-                ${senderName} has gathered heartfelt moments, messages, and wishes to celebrate you.
+                ${safeSender} has gathered heartfelt moments, messages, and wishes to celebrate you.
               </div>
               
-              ${customMessage ? `
+              ${safeCustomMessage ? `
                 <div class="custom-message">
-                  "${customMessage}"
+                  "${safeCustomMessage}"
                 </div>
               ` : ''}
               
@@ -258,11 +272,11 @@ class BrevoEmailService {
               </div>
               
               <div class="cta">
-                <a href="${wishbloomUrl}" class="button">🌸 Open Your WishBloom</a>
+                <a href="${safeUrl}" class="button">🌸 Open Your WishBloom</a>
               </div>
               
               <div class="signature">
-                — With love, ${senderName}
+                — With love, ${safeSender}
               </div>
             </div>
             

@@ -1,11 +1,13 @@
 'use client'
 
 import { useEffect, useSyncExternalStore } from 'react'
+import { usePathname } from 'next/navigation'
 import { Analytics } from '@vercel/analytics/next'
 import { WebVitals } from '@/app/web-vitals'
 import {
   CONSENT_CHANGE_EVENT,
   getStoredConsent,
+  isAllowedAnalyticsPathname,
   revokeAnalyticsGlobals,
   sanitizeAnalyticsEvent,
 } from '@/lib/consent'
@@ -28,25 +30,28 @@ function getServerAnalyticsSnapshot(): boolean {
 }
 
 /**
- * Mounts non-essential performance telemetry and Vercel Analytics only
- * when the visitor has explicitly opted into analytics tracking.
- * Strips sensitive paths (personal /[id] keepsakes, /dashboard, /auth) and
- * disarms analytics globals immediately upon consent withdrawal.
+ * Mounts non-essential performance telemetry and Vercel Analytics only when
+ * the visitor has actively opted in AND is viewing an allowlisted public route.
+ * Never mounts or dispatches telemetry on personal /[id] keepsakes, /dashboard,
+ * or /auth/*, and disarms analytics globals immediately upon withdrawal.
  */
 export default function ConsentAwareAnalytics() {
+  const pathname = usePathname()
   const hasAnalyticsConsent = useSyncExternalStore(
     subscribeConsent,
     getAnalyticsSnapshot,
     getServerAnalyticsSnapshot
   )
+  const isAllowedPath = pathname ? isAllowedAnalyticsPathname(pathname) : false
+  const shouldEnableTelemetry = hasAnalyticsConsent && isAllowedPath
 
   useEffect(() => {
-    if (!hasAnalyticsConsent) {
+    if (!shouldEnableTelemetry) {
       revokeAnalyticsGlobals()
     }
-  }, [hasAnalyticsConsent])
+  }, [shouldEnableTelemetry])
 
-  if (!hasAnalyticsConsent) {
+  if (!shouldEnableTelemetry) {
     return null
   }
 

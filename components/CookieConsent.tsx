@@ -1,14 +1,16 @@
 'use client'
 
-import { useEffect, useState, useSyncExternalStore } from 'react'
+import { useSyncExternalStore } from 'react'
 import Link from 'next/link'
 import { ShieldCheck } from 'lucide-react'
 import {
   CONSENT_CHANGE_EVENT,
   ConsentChoice,
-  OPEN_COOKIE_SETTINGS_EVENT,
+  getCookieSettingsOpenSnapshot,
+  getCookieSettingsServerSnapshot,
   getStoredConsent,
   saveConsent,
+  subscribeCookieSettings,
 } from '@/lib/consent'
 
 function subscribeConsentChoice(callback: () => void): () => void {
@@ -31,8 +33,8 @@ function getServerHasStoredChoice(): boolean {
 
 /**
  * Lightweight, accessible GDPR/ePrivacy Cookie & Analytics Consent banner.
- * Uses useSyncExternalStore to stay hydration-safe, and sits above the mobile
- * bottom navigation bar without obscuring primary page actions.
+ * Uses useSyncExternalStore for both stored consent state and settings-reopen
+ * requests, preventing pre-hydration sibling event races with Footer.
  */
 export default function CookieConsent() {
   const hasStoredChoice = useSyncExternalStore(
@@ -40,22 +42,14 @@ export default function CookieConsent() {
     getHasStoredChoice,
     getServerHasStoredChoice
   )
-  const [reopened, setReopened] = useState(false)
-
-  useEffect(() => {
-    const handleOpenSettings = () => {
-      setReopened(true)
-    }
-
-    window.addEventListener(OPEN_COOKIE_SETTINGS_EVENT, handleOpenSettings)
-    return () => {
-      window.removeEventListener(OPEN_COOKIE_SETTINGS_EVENT, handleOpenSettings)
-    }
-  }, [])
+  const reopened = useSyncExternalStore(
+    subscribeCookieSettings,
+    getCookieSettingsOpenSnapshot,
+    getCookieSettingsServerSnapshot
+  )
 
   const handleChoice = (choice: ConsentChoice) => {
     saveConsent(choice)
-    setReopened(false)
   }
 
   if (hasStoredChoice && !reopened) {

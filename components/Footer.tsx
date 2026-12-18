@@ -1,5 +1,6 @@
 'use client'
 
+import { useSyncExternalStore } from 'react'
 import Link from 'next/link'
 import Image from 'next/image'
 import type { IContributor } from '@/models/WishBloom'
@@ -19,6 +20,11 @@ interface FooterProps {
  */
 export default function Footer({ contributors = [], createdDate }: FooterProps) {
   const currentYear = new Date().getFullYear()
+  const isHydrated = useSyncExternalStore(
+    () => () => {},
+    () => true,
+    () => false
+  )
 
   return (
     <footer className="relative bg-gradient-to-b from-warmCream-100 to-warmCream-200 border-t border-warmCream-300 py-16 px-4 md:px-8">
@@ -104,6 +110,8 @@ export default function Footer({ contributors = [], createdDate }: FooterProps) 
                 <button
                   type="button"
                   onClick={openCookieSettings}
+                  data-testid="footer-cookie-preferences-btn"
+                  data-hydrated={isHydrated ? 'true' : 'false'}
                   className="text-warmCream-700 hover:text-sepiaInk transition-colors text-left"
                 >
                   Cookie Preferences

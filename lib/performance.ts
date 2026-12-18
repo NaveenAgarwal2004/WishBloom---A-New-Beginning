@@ -4,7 +4,7 @@
  */
 
 import { logger } from './logger'
-import { getStoredConsent } from './consent'
+import { getStoredConsent, isAllowedAnalyticsPathname } from './consent'
 
 export type Metric = {
   id: string
@@ -50,7 +50,8 @@ interface WindowWithGtag extends Window {
  */
 export function canTransmitTelemetry(): boolean {
   if (typeof window === 'undefined') return false
-  return getStoredConsent() === 'accepted'
+  if (getStoredConsent() !== 'accepted') return false
+  return isAllowedAnalyticsPathname(window.location?.pathname || '/')
 }
 
 /**

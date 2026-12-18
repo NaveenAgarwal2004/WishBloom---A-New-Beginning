@@ -2,7 +2,7 @@ name: CI/CD Pipeline
 
 on:
   push:
-    branches: [main, develop, fix/wb-001-security, fix/wb-011-dependencies, fix/wb-011-next15]
+    branches: [main, develop, fix/wb-001-security, fix/wb-011-dependencies, fix/wb-011-next15, fix/wb-release-stage1a]
   pull_request:
     branches: [main, develop]
   workflow_dispatch:
@@ -401,10 +401,36 @@ jobs:
           ALLOWED_ORIGINS: http://localhost:3000
           NODE_ENV: production
 
+      - name: Summarize Lighthouse assertions & outputs
+        if: always()
+        run: |
+          node -e '
+            const fs = require("fs");
+            const path = require("path");
+            if (fs.existsSync(".lighthouseci/assertion-results.json")) {
+              const results = JSON.parse(fs.readFileSync(".lighthouseci/assertion-results.json", "utf8"));
+              const failed = results.filter((r) => !r.passed);
+              console.log(`Lighthouse assertions: ${results.length - failed.length}/${results.length} passed, ${failed.length} failed`);
+              for (const item of failed) {
+                console.log(`FAILED [${item.url}] ${item.auditId || item.name}: actual=${item.actual}, expected ${item.operator} ${item.expected}`);
+              }
+            } else {
+              console.log("No .lighthouseci/assertion-results.json generated.");
+            }
+            for (const dir of [".lighthouseci", "lhci_reports"]) {
+              if (fs.existsSync(dir)) {
+                console.log(dir, "files:", fs.readdirSync(dir).length);
+              }
+            }
+          '
+
       - name: Upload Lighthouse CI reports
         uses: actions/upload-artifact@v4
         if: always()
         with:
           name: lighthouse-report
-          path: .lighthouseci/
+          path: |
+            .lighthouseci/
+            lhci_reports/
+          include-hidden-files: true
           retention-days: 30

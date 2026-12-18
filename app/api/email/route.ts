@@ -1,12 +1,13 @@
+import crypto from 'node:crypto'
 import { getServerSession } from 'next-auth/next'
 import { authOptions } from '@/lib/auth'
 import dbConnect from '@/lib/mongodb'
 import WishBloom from '@/models/WishBloom'
 import { brevoEmailService } from '@/lib/email/brevo'
 import { SendEmailSchema } from '@/schemas/wishbloom.schema'
-import { withRateLimit, rateLimiters } from '@/lib/rate-limit'
+import { checkRateLimit, rateLimiters, withRateLimit } from '@/lib/rate-limit'
 import { moderateText } from '@/lib/moderation'
-import { jsonNoStore, verifySameOrigin } from '@/lib/http-security'
+import { AUTH_NO_CACHE_HEADERS, jsonNoStore, verifySameOrigin } from '@/lib/http-security'
 import {
   buildVerifiedOwnerFilter,
   resolveSessionOwnershipState,
@@ -14,9 +15,14 @@ import {
 } from '@/lib/ownership'
 import {
   extractTrustedWishBloomSlug,
-  verifyEmailShareToken,
+  inspectEmailShareToken,
 } from '@/lib/email-capability'
+import { consumeEmailQuotas } from '@/lib/email-quota'
 import { logger } from '@/lib/logger'
+
+function hashBurstKey(raw: string): string {
+  return crypto.createHash('sha256').update(raw, 'utf8').digest('hex').slice(0, 24)
+}
 
 export async function POST(request: Request) {
   const originCheck = verifySameOrigin(request)
@@ -108,14 +114,17 @@ export async function POST(request: Request) {
 
         await dbConnect()
 
+        let capabilityId: string | undefined
+        let creatorScope: string
+
         if (shareToken) {
-          const validToken = verifyEmailShareToken({
+          const inspection = inspectEmailShareToken({
             token: shareToken,
             uniqueUrl: target.slug,
             authState,
           })
 
-          if (!validToken) {
+          if (!inspection.valid) {
             return jsonNoStore(
               {
                 success: false,
@@ -136,6 +145,12 @@ export async function POST(request: Request) {
               { status: 404, varyAuth: true }
             )
           }
+
+          capabilityId = inspection.payload.jti
+          creatorScope =
+            inspection.payload.scope === 'anonymous'
+              ? `anon:${target.slug}`
+              : inspection.payload.scope
         } else {
           if (authState.status !== 'authenticated') {
             return jsonNoStore(
@@ -159,6 +174,103 @@ export async function POST(request: Request) {
               { status: 404, varyAuth: true }
             )
           }
+
+          creatorScope = authState.owner.ownerKey
+        }
+
+        // Fail-closed burst limits keyed beyond IP (publication, creator, and capability)
+        const scopedChecks: Array<{
+          limiter: (typeof rateLimiters)[keyof typeof rateLimiters]
+          identifier: string
+          error: string
+        }> = [
+          {
+            limiter: rateLimiters.emailPerPublication,
+            identifier: `email:pub:${target.slug}`,
+            error: 'Too many email invites sent for this WishBloom recently. Please try again later.',
+          },
+          {
+            limiter: rateLimiters.emailPerCreator,
+            identifier: `email:creator:${hashBurstKey(creatorScope)}`,
+            error: 'Too many email invites sent from this account recently. Please try again later.',
+          },
+        ]
+
+        if (capabilityId) {
+          scopedChecks.push({
+            limiter: rateLimiters.emailPerCapability,
+            identifier: `email:cap:${hashBurstKey(capabilityId)}`,
+            error: 'Too many email retries for this sharing token. Please try again later.',
+          })
+        }
+
+        for (const check of scopedChecks) {
+          if (!check.limiter) {
+            return jsonNoStore(
+              {
+                success: false,
+                code: 'RATE_LIMITER_UNAVAILABLE',
+                error: 'Email rate limiting is temporarily unavailable. Please try again shortly.',
+              },
+              { status: 503, varyAuth: true }
+            )
+          }
+          const burst = await checkRateLimit(request, check.limiter, {
+            failClosed: true,
+            identifier: check.identifier,
+          })
+          if (burst.unavailable) {
+            return jsonNoStore(
+              {
+                success: false,
+                code: 'RATE_LIMITER_UNAVAILABLE',
+                error: 'Email rate limiting is temporarily unavailable. Please try again shortly.',
+              },
+              { status: 503, varyAuth: true }
+            )
+          }
+          if (!burst.success) {
+            const retryAfter = Math.max(1, Math.ceil((burst.reset - Date.now()) / 1000))
+            return new Response(
+              JSON.stringify({
+                success: false,
+                error: check.error,
+              }),
+              {
+                status: 429,
+                headers: {
+                  ...AUTH_NO_CACHE_HEADERS,
+                  'Content-Type': 'application/json',
+                  'Retry-After': String(retryAfter),
+                },
+              }
+            )
+          }
+        }
+
+        // Durable MongoDB-backed quotas + global budget guard (fail-closed)
+        const quota = await consumeEmailQuotas({
+          uniqueUrl: target.slug,
+          creatorScope,
+          capabilityId,
+        })
+
+        if (!quota.allowed) {
+          return new Response(
+            JSON.stringify({
+              success: false,
+              code: quota.code,
+              error: quota.error,
+            }),
+            {
+              status: quota.status,
+              headers: {
+                ...AUTH_NO_CACHE_HEADERS,
+                'Content-Type': 'application/json',
+                'Retry-After': String(quota.retryAfterSeconds),
+              },
+            }
+          )
         }
 
         const result = await brevoEmailService.sendWishBloomNotification({
@@ -190,6 +302,10 @@ export async function POST(request: Request) {
         )
       }
     },
-    rateLimiters.email
+    rateLimiters.email,
+    {
+      failClosed: true,
+      unavailableMessage: 'Email rate limiting is temporarily unavailable. Please try again shortly.',
+    }
   )
 }

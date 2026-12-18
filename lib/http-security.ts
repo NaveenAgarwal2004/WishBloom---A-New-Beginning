@@ -1,4 +1,5 @@
 import { NextResponse } from 'next/server'
+import { env } from './env'
 
 /**
  * Cache-control headers preventing CDN, browser, or Service Worker reuse
@@ -15,6 +16,8 @@ export const AUTH_NO_CACHE_HEADERS = {
   Vary: 'Cookie, Authorization',
 } as const
 
+const SAFE_VERCEL_HOST_REGEX = /^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]*[a-z0-9])?)+$/i
+
 function parseOrigin(value: string | null | undefined): string | null {
   if (!value || typeof value !== 'string') return null
   try {
@@ -28,41 +31,85 @@ function parseOrigin(value: string | null | undefined): string | null {
   }
 }
 
-export function getAllowedOrigins(request: Request): Set<string> {
+function addLoopbackAliasIfConfigured(origins: Set<string>): void {
+  const existing = Array.from(origins)
+  for (const origin of existing) {
+    try {
+      const parsed = new URL(origin)
+      if (parsed.hostname === 'localhost') {
+        origins.add(`${parsed.protocol}//127.0.0.1${parsed.port ? `:${parsed.port}` : ''}`)
+      } else if (parsed.hostname === '127.0.0.1') {
+        origins.add(`${parsed.protocol}//localhost${parsed.port ? `:${parsed.port}` : ''}`)
+      }
+    } catch {
+      // Ignore malformed entry
+    }
+  }
+}
+
+/**
+ * Resolve trusted application origins exclusively from server-controlled
+ * configuration (`ALLOWED_ORIGINS`, `NEXTAUTH_URL`, `NEXT_PUBLIC_BASE_URL`,
+ * and Vercel platform deployment environment variables). Never trusts
+ * client-controllable `X-Forwarded-Host`, `X-Forwarded-Proto`, or `Host` headers.
+ */
+export function getTrustedAppOrigins(): Set<string> {
   const origins = new Set<string>()
 
-  const envOrigins = (process.env.ALLOWED_ORIGINS || '')
-    .split(',')
-    .map((o) => parseOrigin(o))
-    .filter((o): o is string => Boolean(o))
-
-  for (const origin of envOrigins) {
-    origins.add(origin)
+  const allowedSources = [env.ALLOWED_ORIGINS, process.env.ALLOWED_ORIGINS]
+  for (const rawAllowed of allowedSources) {
+    if (!rawAllowed) continue
+    for (const part of rawAllowed.split(',')) {
+      const parsed = parseOrigin(part)
+      if (parsed) {
+        origins.add(parsed)
+      }
+    }
   }
 
-  for (const candidate of [process.env.NEXTAUTH_URL, process.env.NEXT_PUBLIC_BASE_URL]) {
+  for (const candidate of [
+    env.NEXTAUTH_URL,
+    env.NEXT_PUBLIC_BASE_URL,
+    process.env.NEXTAUTH_URL,
+    process.env.NEXT_PUBLIC_BASE_URL,
+  ]) {
     const parsed = parseOrigin(candidate)
     if (parsed) {
       origins.add(parsed)
     }
   }
 
-  // Always trust the exact request host + protocol when valid
-  const reqUrlOrigin = parseOrigin(request.url)
-  if (reqUrlOrigin) {
-    origins.add(reqUrlOrigin)
-  }
-
-  const host = request.headers.get('x-forwarded-host') || request.headers.get('host')
-  const proto = request.headers.get('x-forwarded-proto') || (reqUrlOrigin?.startsWith('https:') ? 'https' : 'http')
-  if (host) {
-    const hostOrigin = parseOrigin(`${proto}://${host}`)
-    if (hostOrigin) {
-      origins.add(hostOrigin)
+  for (const platformHost of [
+    process.env.VERCEL_PROJECT_PRODUCTION_URL,
+    process.env.VERCEL_BRANCH_URL,
+    process.env.VERCEL_URL,
+  ]) {
+    if (platformHost && SAFE_VERCEL_HOST_REGEX.test(platformHost.trim())) {
+      const parsed = parseOrigin(`https://${platformHost.trim()}`)
+      if (parsed) {
+        origins.add(parsed)
+      }
     }
   }
 
+  addLoopbackAliasIfConfigured(origins)
   return origins
+}
+
+export function getAllowedOrigins(request?: Request): Set<string> {
+  const configured = getTrustedAppOrigins()
+  if (configured.size > 0) {
+    return configured
+  }
+
+  // Fallback to exact Request URL origin only if server config is completely empty
+  const fallback = new Set<string>()
+  const reqUrlOrigin = parseOrigin(request?.url)
+  if (reqUrlOrigin) {
+    fallback.add(reqUrlOrigin)
+    addLoopbackAliasIfConfigured(fallback)
+  }
+  return fallback
 }
 
 /**

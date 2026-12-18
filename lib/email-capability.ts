@@ -1,10 +1,13 @@
 import crypto from 'node:crypto'
 import { env } from './env'
-import { getAllowedOrigins } from './http-security'
+import { getAllowedOrigins, getTrustedAppOrigins } from './http-security'
 import { isValidSlug, type SessionOwnershipState } from './ownership'
 
 const EMAIL_SHARE_TOKEN_PREFIX = 'wb_email_v1'
+const EMAIL_SHARE_HKDF_INFO = Buffer.from('wishbloom:email-share-capability:hmac:v1', 'utf8')
+const EMAIL_SHARE_SIGNATURE_DOMAIN = 'wishbloom:email-share-token:v1'
 const EMAIL_SHARE_TTL_MS = 24 * 60 * 60 * 1000 // 24 hours
+const MAX_CLOCK_SKEW_MS = 60_000
 
 const RESERVED_TOP_LEVEL_SLUGS = new Set([
   'about',
@@ -23,24 +26,38 @@ const RESERVED_TOP_LEVEL_SLUGS = new Set([
 
 export interface EmailShareCapabilityPayload {
   v: 1
+  jti: string
   uniqueUrl: string
   scope: string
   iat: number
   exp: number
 }
 
-function getSigningSecret(): string {
-  const secret = (env.NEXTAUTH_SECRET || process.env.NEXTAUTH_SECRET || '').trim()
-  if (!secret || secret.length < 16) {
+export type EmailShareInspectionResult =
+  | { valid: true; payload: EmailShareCapabilityPayload }
+  | { valid: false; reason: string }
+
+function getSigningKey(): Uint8Array {
+  const rawSecret = (env.NEXTAUTH_SECRET || process.env.NEXTAUTH_SECRET || '').trim()
+  if (!rawSecret || rawSecret.length < 16) {
     throw new Error('Missing signing secret for email share capability')
   }
-  return secret
+
+  // Cryptographically separate capability signing from NextAuth session JWT verification
+  const derived = crypto.hkdfSync(
+    'sha256',
+    Buffer.from(rawSecret, 'utf8'),
+    Buffer.alloc(0),
+    EMAIL_SHARE_HKDF_INFO,
+    32
+  )
+  return new Uint8Array(derived)
 }
 
 function signPayload(encodedPayload: string): string {
   return crypto
-    .createHmac('sha256', getSigningSecret())
-    .update(encodedPayload)
+    .createHmac('sha256', getSigningKey())
+    .update(`${EMAIL_SHARE_SIGNATURE_DOMAIN}.${encodedPayload}`)
     .digest('base64url')
 }
 
@@ -54,17 +71,25 @@ function timingSafeStringEquals(a: string, b: string): boolean {
 }
 
 /**
- * Issue a short-lived HMAC capability token authorizing sharing of a specific
- * newly created/published WishBloom without exposing an open relay.
+ * Issue a domain-separated, short-lived HMAC capability token with a unique
+ * capability ID (`jti`) authorizing bounded sharing of a specific newly created
+ * or published WishBloom.
  */
 export function issueEmailShareToken(params: {
   uniqueUrl: string
   scope: string
   nowMs?: number
+  jti?: string
 }): string {
   const iat = params.nowMs ?? Date.now()
+  const jti =
+    params.jti && params.jti.trim().length >= 8
+      ? params.jti.trim()
+      : crypto.randomBytes(12).toString('base64url')
+
   const payload: EmailShareCapabilityPayload = {
     v: 1,
+    jti,
     uniqueUrl: params.uniqueUrl,
     scope: params.scope,
     iat,
@@ -76,34 +101,39 @@ export function issueEmailShareToken(params: {
 }
 
 /**
- * Verify a share capability token against the target WishBloom slug and
- * caller's current server-verified session ownership scope.
+ * Inspect and verify a share capability token against the target WishBloom slug,
+ * caller's server-verified session ownership scope, and strict lifetime bounds.
  */
-export function verifyEmailShareToken(params: {
+export function inspectEmailShareToken(params: {
   token: string
   uniqueUrl: string
   authState: SessionOwnershipState
   nowMs?: number
-}): boolean {
+}): EmailShareInspectionResult {
   const { token, uniqueUrl, authState } = params
-  if (!token || typeof token !== 'string') return false
+  if (!token || typeof token !== 'string') {
+    return { valid: false, reason: 'Missing token' }
+  }
 
   const parts = token.trim().split('.')
-  if (parts.length !== 3) return false
+  if (parts.length !== 3) {
+    return { valid: false, reason: 'Malformed capability token' }
+  }
+
   const [prefix, encoded, signature] = parts
   if (prefix !== EMAIL_SHARE_TOKEN_PREFIX || !encoded || !signature) {
-    return false
+    return { valid: false, reason: 'Invalid token format' }
   }
 
   let expectedSig: string
   try {
     expectedSig = signPayload(encoded)
   } catch {
-    return false
+    return { valid: false, reason: 'Token verification unavailable' }
   }
 
   if (!timingSafeStringEquals(expectedSig, signature)) {
-    return false
+    return { valid: false, reason: 'Invalid capability signature' }
   }
 
   let payload: EmailShareCapabilityPayload
@@ -112,46 +142,68 @@ export function verifyEmailShareToken(params: {
       Buffer.from(encoded, 'base64url').toString('utf8')
     ) as EmailShareCapabilityPayload
   } catch {
-    return false
+    return { valid: false, reason: 'Corrupt capability payload' }
   }
 
   if (
     !payload ||
     payload.v !== 1 ||
+    typeof payload.jti !== 'string' ||
+    payload.jti.trim().length < 8 ||
     typeof payload.uniqueUrl !== 'string' ||
     typeof payload.scope !== 'string' ||
     !Number.isFinite(payload.exp) ||
     !Number.isFinite(payload.iat)
   ) {
-    return false
+    return { valid: false, reason: 'Incomplete capability claims' }
+  }
+
+  if (payload.exp <= payload.iat || payload.exp - payload.iat > EMAIL_SHARE_TTL_MS) {
+    return { valid: false, reason: 'Invalid capability lifetime bounds' }
   }
 
   const nowMs = params.nowMs ?? Date.now()
-  if (nowMs > payload.exp || payload.iat > nowMs + 60_000) {
-    return false
+  if (nowMs >= payload.exp || payload.iat > nowMs + MAX_CLOCK_SKEW_MS) {
+    return { valid: false, reason: 'Expired capability token' }
   }
 
   if (payload.uniqueUrl !== uniqueUrl) {
-    return false
+    return { valid: false, reason: 'Capability publication mismatch' }
   }
 
   if (payload.scope === 'anonymous') {
     return authState.status === 'anonymous'
+      ? { valid: true, payload }
+      : { valid: false, reason: 'Anonymous capability cannot be used by signed-in session' }
   }
 
-  return (
-    authState.status === 'authenticated' &&
-    authState.owner.ownerKey === payload.scope
-  )
+  if (authState.status !== 'authenticated' || authState.owner.ownerKey !== payload.scope) {
+    return { valid: false, reason: 'Capability owner mismatch' }
+  }
+
+  return { valid: true, payload }
+}
+
+/**
+ * Boolean helper verifying a share capability token.
+ */
+export function verifyEmailShareToken(params: {
+  token: string
+  uniqueUrl: string
+  authState: SessionOwnershipState
+  nowMs?: number
+}): boolean {
+  return inspectEmailShareToken(params).valid
 }
 
 /**
  * Extract the canonical WishBloom slug from a share URL only if its origin
- * belongs to this application and its path points to a single non-reserved slug.
+ * matches server-configured trusted application origins (never trusting
+ * client-supplied X-Forwarded-* or Host headers) and points to one valid non-reserved slug.
  */
 export function extractTrustedWishBloomSlug(
   rawUrl: string,
-  request: Request
+  request?: Request
 ): { slug: string; canonicalUrl: string } | null {
   if (!rawUrl || typeof rawUrl !== 'string') return null
 
@@ -172,7 +224,8 @@ export function extractTrustedWishBloomSlug(
     return null
   }
 
-  const allowedOrigins = getAllowedOrigins(request)
+  const trustedOrigins = getTrustedAppOrigins()
+  const allowedOrigins = trustedOrigins.size > 0 ? trustedOrigins : getAllowedOrigins(request)
   if (!allowedOrigins.has(parsed.origin)) {
     return null
   }

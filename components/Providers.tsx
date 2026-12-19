@@ -7,11 +7,13 @@ import {
   type SessionScopeInput,
   type StorageScope,
   abortRegisteredDraftRequests,
+  broadcastScopeInvalidation,
   clearLocalDraftsOnSignOut,
   getScopedDraftKey,
   getScopedStorageKey,
   isClientSessionTagRevoked,
   markClientSessionTagRevoked,
+  recordObservedSessionTransition,
   resolveSessionStorageScope,
   subscribeCrossTabScopeInvalidation,
   subscribeLocalSignOut,
@@ -148,6 +150,10 @@ function AuthSessionGuard({ children }: { children: ReactNode }) {
       latestSessionObservedAtRef.current = 0
     } else if (prevTag !== currentTag || prevUser !== rawData.user) {
       latestSessionObservedAtRef.current = Date.now()
+      if (currentTag) {
+        recordObservedSessionTransition(currentTag)
+        broadcastScopeInvalidation('account-switch', { sessionTag: currentTag })
+      }
     }
   }, [rawData, currentTag, nextScope])
 

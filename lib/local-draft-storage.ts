@@ -10,6 +10,7 @@ export const ACCOUNT_SCOPE_HEADER = 'x-wishbloom-account-scope'
 
 const OPAQUE_CONTRIBUTOR_ID_REGEX = /^contrib_[a-f0-9]{16}$/
 export const DRAFT_CREATION_ID_REGEX = /^[a-zA-Z0-9_-]{6,64}$/
+export const ANONYMOUS_PUBLISH_CAPABILITY_REGEX = /^ap_[a-f0-9]{48,96}$/
 const CROSS_TAB_CHANNEL_NAME = 'wishbloom-auth-sync'
 const AUTH_SYNC_SIGNAL_KEY = 'wishbloom-auth-sync-signal'
 
@@ -69,22 +70,45 @@ export function createDraftPresentationSalt(): string {
 }
 
 /**
- * Generate a stable, opaque, non-PII client creation ID (`cr_<18hex>`)
- * so initial autosaves, retries, and offline-to-online sync stay idempotent
- * without creating duplicate drafts or leaking user identifiers.
+ * Generate a stable, opaque, non-PII client creation ID (`cr_<48hex>`, 192-bit CSPRNG)
+ * so initial autosaves, retries, direct publishes, and draft publishes share one
+ * collision-resistant logical identity without leaking user identifiers.
  */
 export function createDraftCreationId(): string {
   const cryptoObj = typeof globalThis !== 'undefined' ? globalThis.crypto : undefined
   if (cryptoObj && typeof cryptoObj.getRandomValues === 'function') {
-    const bytes = new Uint8Array(9)
+    const bytes = new Uint8Array(24)
     cryptoObj.getRandomValues(bytes)
     return `cr_${Array.from(bytes, (b) => b.toString(16).padStart(2, '0')).join('')}`
   }
-  const t = Date.now().toString(16)
-  const r1 = mix32(0x811c9dc5, `${t}:${Math.random()}`).toString(16).padStart(8, '0')
-  const r2 = mix32(0x9e3779b9, `${r1}:${Math.random()}`).toString(16).padStart(8, '0')
-  const r3 = mix32(0x243f6a88, `${r2}:${Math.random()}`).toString(16).padStart(8, '0')
-  return `cr_${r1}${r2}${r3}`.slice(0, 21)
+  const chunks: string[] = []
+  let seed = 0x811c9dc5 ^ Date.now()
+  for (let i = 0; i < 6; i += 1) {
+    seed = mix32(seed, `${Date.now()}:${i}:${Math.random()}`)
+    chunks.push(seed.toString(16).padStart(8, '0'))
+  }
+  return `cr_${chunks.join('')}`
+}
+
+/**
+ * Generate a 256-bit CSPRNG anonymous publication capability (`ap_<64hex>`)
+ * binding anonymous publication idempotency strictly to the originating browser
+ * session without using IP addresses, emails, or predictable identifiers.
+ */
+export function createAnonymousPublishCapability(): string {
+  const cryptoObj = typeof globalThis !== 'undefined' ? globalThis.crypto : undefined
+  if (cryptoObj && typeof cryptoObj.getRandomValues === 'function') {
+    const bytes = new Uint8Array(32)
+    cryptoObj.getRandomValues(bytes)
+    return `ap_${Array.from(bytes, (b) => b.toString(16).padStart(2, '0')).join('')}`
+  }
+  const chunks: string[] = []
+  let seed = 0x9e3779b9 ^ Date.now()
+  for (let i = 0; i < 8; i += 1) {
+    seed = mix32(seed, `ap:${Date.now()}:${i}:${Math.random()}`)
+    chunks.push(seed.toString(16).padStart(8, '0'))
+  }
+  return `ap_${chunks.join('')}`
 }
 
 /**
@@ -453,10 +477,83 @@ let pendingScopeSync: {
   seq: number
   promise: Promise<{ transitioned: boolean; scope: StorageScope }>
 } | null = null
+export function clearScopedDraftsForScope(
+  scope: StorageScope,
+  storageOverride?: Storage
+): string[] {
+  const removed: string[] = []
+  if (typeof window === 'undefined' && !storageOverride) {
+    return removed
+  }
+
+  const storage =
+    storageOverride ??
+    (isBrowserStorageAvailable(window.localStorage) ? window.localStorage : null)
+  if (storage) {
+    const targetKeys = new Set<string>([LEGACY_STORAGE_KEY, LEGACY_DRAFT_KEY])
+    const scopedStorage = getScopedStorageKey(scope)
+    const scopedDraft = getScopedDraftKey(scope)
+    if (scopedStorage) targetKeys.add(scopedStorage)
+    if (scopedDraft) targetKeys.add(scopedDraft)
+
+    for (const key of targetKeys) {
+      if (storage.getItem(key) !== null) {
+        storage.removeItem(key)
+        removed.push(key)
+      }
+    }
+  }
+
+  try {
+    if (typeof window !== 'undefined' && isBrowserStorageAvailable(window.sessionStorage)) {
+      if (window.sessionStorage.getItem(ANONYMOUS_HANDOFF_SESSION_KEY) !== null) {
+        window.sessionStorage.removeItem(ANONYMOUS_HANDOFF_SESSION_KEY)
+        removed.push(`session:${ANONYMOUS_HANDOFF_SESSION_KEY}`)
+      }
+    }
+  } catch {
+    // Restricted storage contexts must not block sign-out
+  }
+
+  return removed
+}
+
 export interface CrossTabInvalidationMeta {
   revokedTag?: string
+  sessionTag?: string
   ts?: number
   clearedKey?: string | null
+}
+
+const observedNewSessions = new Map<string, number>()
+let newSessionEpoch = 0
+
+export function recordObservedSessionTransition(sessionTag?: string): void {
+  const normalized = typeof sessionTag === 'string' && sessionTag.trim() ? sessionTag.trim() : ''
+  newSessionEpoch += 1
+  if (normalized) {
+    observedNewSessions.set(normalized, newSessionEpoch)
+  }
+}
+
+export function getNewSessionEpoch(): number {
+  return newSessionEpoch
+}
+
+export function hasDifferentSessionStartedSince(
+  startedEpoch: number,
+  originatingTag?: string
+): boolean {
+  if (newSessionEpoch <= startedEpoch) {
+    return false
+  }
+  const orig = typeof originatingTag === 'string' ? originatingTag.trim() : ''
+  for (const [tag, epoch] of observedNewSessions) {
+    if (epoch > startedEpoch && tag !== orig) {
+      return true
+    }
+  }
+  return false
 }
 
 const scopeListeners = new Set<() => void>()
@@ -492,13 +589,14 @@ function emitScopeChange(): void {
 
 export function broadcastScopeInvalidation(
   eventType: 'sign-out' | 'account-switch',
-  meta?: { revokedTag?: string }
+  meta?: { revokedTag?: string; sessionTag?: string }
 ): void {
   const payload = {
     type: eventType,
     ts: Date.now(),
     senderId: TAB_INSTANCE_ID,
     ...(meta?.revokedTag ? { revokedTag: meta.revokedTag } : {}),
+    ...(meta?.sessionTag ? { sessionTag: meta.sessionTag } : {}),
   }
 
   if (typeof globalThis !== 'undefined' && 'BroadcastChannel' in globalThis) {
@@ -531,10 +629,17 @@ export function subscribeCrossTabScopeInvalidation(
   crossTabListeners.add(listener)
 
   let channel: BroadcastChannel | null = null
-  const buildMeta = (payload: { revokedTag?: string; ts?: number }): CrossTabInvalidationMeta | undefined => {
+  const buildMeta = (payload: {
+    revokedTag?: string
+    sessionTag?: string
+    ts?: number
+  }): CrossTabInvalidationMeta | undefined => {
     const meta: CrossTabInvalidationMeta = {}
     if (typeof payload.revokedTag === 'string' && payload.revokedTag.trim()) {
       meta.revokedTag = payload.revokedTag.trim()
+    }
+    if (typeof payload.sessionTag === 'string' && payload.sessionTag.trim()) {
+      meta.sessionTag = payload.sessionTag.trim()
     }
     if (typeof payload.ts === 'number' && Number.isFinite(payload.ts)) {
       meta.ts = payload.ts
@@ -544,7 +649,7 @@ export function subscribeCrossTabScopeInvalidation(
 
   const onChannelMessage = (ev: MessageEvent) => {
     const payload = ev.data as
-      | { type?: string; senderId?: string; revokedTag?: string; ts?: number }
+      | { type?: string; senderId?: string; revokedTag?: string; sessionTag?: string; ts?: number }
       | null
       | undefined
     if (!payload?.type || payload.senderId === TAB_INSTANCE_ID) {
@@ -554,6 +659,8 @@ export function subscribeCrossTabScopeInvalidation(
     // account-switch or storage events must never revoke session tags.
     if (payload.type === 'sign-out' && payload.revokedTag) {
       markClientSessionTagRevoked(payload.revokedTag)
+    } else if (payload.type === 'account-switch') {
+      recordObservedSessionTransition(payload.sessionTag)
     }
     listener(payload.type, buildMeta(payload))
   }
@@ -566,6 +673,7 @@ export function subscribeCrossTabScopeInvalidation(
           type?: string
           senderId?: string
           revokedTag?: string
+          sessionTag?: string
           ts?: number
         }
         if (!payload?.type || payload.senderId === TAB_INSTANCE_ID) {
@@ -573,6 +681,8 @@ export function subscribeCrossTabScopeInvalidation(
         }
         if (payload.type === 'sign-out' && payload.revokedTag) {
           markClientSessionTagRevoked(payload.revokedTag)
+        } else if (payload.type === 'account-switch') {
+          recordObservedSessionTransition(payload.sessionTag)
         }
         listener(payload.type, buildMeta(payload))
       } catch {
@@ -761,16 +871,29 @@ export async function syncClientDraftScope({
  */
 export function resetClientDraftsForSignOut(
   resetInMemoryStore: () => void,
-  revokedTag?: string
+  revokedTag?: string,
+  options?: { preserveOtherScopes?: boolean; targetScope?: StorageScope }
 ): string[] {
+  if (revokedTag) {
+    markClientSessionTagRevoked(revokedTag)
+  }
+
+  // Overlapping fresh sign-in in another tab (or this tab) superseded the departing session:
+  // purge ONLY the departing scope's draft keys and notify stale tabs of `revokedTag`
+  // without wiping the newly signed-in account's drafts or suppressing its session.
+  if (options?.preserveOtherScopes) {
+    const removed = options.targetScope
+      ? clearScopedDraftsForScope(options.targetScope)
+      : []
+    broadcastScopeInvalidation('sign-out', revokedTag ? { revokedTag } : undefined)
+    return removed
+  }
+
   syncSequence += 1
   pendingScopeSync = null
   transitionInProgress = true
   abortRegisteredDraftRequests()
 
-  if (revokedTag) {
-    markClientSessionTagRevoked(revokedTag)
-  }
   for (const listener of localSignOutListeners) {
     listener(revokedTag)
   }
@@ -803,6 +926,8 @@ export function resetStorageScopeCoordinatorForTesting(
   pendingScopeSync = null
   abortRegisteredDraftRequests()
   revokedSessionTags.clear()
+  observedNewSessions.clear()
+  newSessionEpoch = 0
   transitionInProgress = false
   activeStorageScope = initialScope
   hydratedScope = initialScope === 'loading' ? null : initialScope

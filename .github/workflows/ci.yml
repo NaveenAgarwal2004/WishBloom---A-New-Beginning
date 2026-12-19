@@ -2,7 +2,7 @@ name: CI/CD Pipeline
 
 on:
   push:
-    branches: [main, develop, fix/wb-001-security, fix/wb-011-dependencies, fix/wb-011-next15, fix/wb-release-stage1a, fix/wb-release-stage1a-r1, fix/wb-release-stage1b, fix/wb-release-stage1b-r1]
+    branches: [main, develop, fix/wb-001-security, fix/wb-011-dependencies, fix/wb-011-next15, fix/wb-release-stage1a, fix/wb-release-stage1a-r1, fix/wb-release-stage1b, fix/wb-release-stage1b-r1, fix/wb-release-stage1c]
   pull_request:
     branches: [main, develop]
   workflow_dispatch:
@@ -192,6 +192,29 @@ jobs:
           done
           echo "Isolated MongoDB container did not become ready in time"
           exit 1
+
+      - name: Provision isolated database indexes
+        run: npm run db:indexes
+        env:
+          WISHBLOOM_E2E_ISOLATED: 'true'
+          MONGODB_URI: mongodb://127.0.0.1:27017/wishbloom_ci_e2e
+          DB_NAME: wishbloom_ci_e2e
+          CLOUDINARY_CLOUD_NAME: ci-e2e-cloud
+          CLOUDINARY_API_KEY: ci-e2e-key
+          CLOUDINARY_API_SECRET: ci-e2e-secret
+          BREVO_API_KEY: ci-e2e-brevo-key
+          BREVO_SENDER_EMAIL: noreply@ci-e2e.invalid
+          BREVO_SENDER_NAME: WishBloom CI
+          GEMINI_API_KEY: ''
+          UPSTASH_REDIS_REST_URL: ''
+          UPSTASH_REDIS_REST_TOKEN: ''
+          GOOGLE_CLIENT_ID: ''
+          GOOGLE_CLIENT_SECRET: ''
+          ADMIN_OWNER_KEYS: ''
+          NEXTAUTH_SECRET: ci-only-e2e-test-secret-minimum-32-characters-long
+          NEXTAUTH_URL: http://localhost:3000
+          NEXT_PUBLIC_BASE_URL: http://localhost:3000
+          ALLOWED_ORIGINS: http://localhost:3000
 
       - name: Run Playwright E2E tests
         run: npm run test:e2e -- --project=chromium

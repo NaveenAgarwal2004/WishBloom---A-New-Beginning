@@ -1119,6 +1119,9 @@ describe('WB-001-R1 Remediation Verification Suite', () => {
       const useRefSpy = jest
         .spyOn(React, 'useRef')
         .mockImplementation(((initial?: unknown) => ({ current: initial })) as unknown as typeof React.useRef)
+      const useEffectSpy = jest
+        .spyOn(React, 'useEffect')
+        .mockImplementation(() => undefined)
 
       const origFetch = global.fetch
       const signoutFetchMock = jest.fn<typeof fetch>(
@@ -1151,6 +1154,7 @@ describe('WB-001-R1 Remediation Verification Suite', () => {
         global.fetch = origFetch
         useStateSpy.mockRestore()
         useRefSpy.mockRestore()
+        useEffectSpy.mockRestore()
       }
     })
   })

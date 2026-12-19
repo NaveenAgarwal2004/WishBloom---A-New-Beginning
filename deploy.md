@@ -235,7 +235,47 @@ vercel rollback [deployment-url]
 db.authsessions.createIndex({ expiresAt: 1 }, { expireAfterSeconds: 0, name: "auth_session_expires_ttl" });
 db.authsessions.createIndex({ ownerKey: 1, status: 1 }, { name: "auth_session_owner_status" });
 db.emailquotas.createIndex({ expiresAt: 1 }, { expireAfterSeconds: 0, name: "email_quota_expires_ttl" });
+db.wishblooms.createIndex({ "ownership.ownerKey": 1 });
+db.wishblooms.createIndex(
+  { "idempotency.ownerScope": 1, "idempotency.creationId": 1 },
+  {
+    unique: true,
+    partialFilterExpression: {
+      "idempotency.ownerScope": { $type: "string" },
+      "idempotency.creationId": { $type: "string" }
+    },
+    name: "wishbloom_idempotency_owner_creation_unique"
+  }
+);
+db.wishblooms.createIndex(
+  { "ownership.ownerKey": 1, "idempotency.sourceDraftId": 1 },
+  {
+    partialFilterExpression: {
+      "ownership.ownerKey": { $type: "string" },
+      "idempotency.sourceDraftId": { $type: "string" }
+    },
+    name: "wishbloom_owner_source_draft"
+  }
+);
 ```
+
+### Atomic Publication Idempotency & Draft Recovery (Stage 1C)
+
+1. **Shared publication identity (`lib/publication-service.ts`):**
+   - Both `POST /api/wishblooms` (direct, when `creationId` is supplied) and `POST /api/drafts/[id]/publish` share `publishWishBloomIdempotently`.
+   - `createDraftCreationId()` uses 192-bit CSPRNG entropy (`cr_<48hex>`). Legacy drafts lacking `creationId` atomically converge on `drf_<draftId>`.
+   - **Owner scope derivation:** Authenticated scopes use `auth:<verified ownerKey>` (survives `NEXTAUTH_SECRET` rotation). Anonymous scopes require a 256-bit CSPRNG `creationCapability` (`ap_<64hex>`) stored only in `anonymous` browser storage and hashed as `anon:<sha256('wishbloom:pub-anon-cap:v1\0' + cap)>` (never IP, email, or client-supplied owner IDs; also survives `NEXTAUTH_SECRET` rotation).
+2. **Fail-closed index guard (`autoIndex: false`):**
+   - `WishBloomSchema` sets `autoIndex: false` so runtime application instances never execute background index DDL against production `wishblooms`.
+   - Before inserting, `assertPublicationIdempotencyIndex()` verifies `wishbloom_idempotency_owner_creation_unique` exists with `unique: true`, exact keys `{ "idempotency.ownerScope": 1, "idempotency.creationId": 1 }`, and `$type: "string"` partial filter expressions. Missing/invalid indexes return `503 PUBLICATION_IDEMPOTENCY_UNAVAILABLE` and preserve the draft intact.
+   - Provision `wishbloom_idempotency_owner_creation_unique` and `wishbloom_owner_source_draft` in MongoDB **before** routing production traffic to Stage 1C.
+3. **Draft publication state machine (`models/Draft.ts`):**
+   - `idle` → `publishing` (atomic lease fenced by `publishAttemptId`, `publishAttemptAt`, and exact `revision`; stale leases reclaim after 60s) → WishBloom insert (`201`, `replayed: false`) or atomic replay (`200`, `replayed: true`) → fenced `findOneAndDelete` strictly where `revision === capturedRevision`.
+   - If a concurrent edit incremented `Draft.revision` during publish, the newer draft revision is preserved and marked `publishState: 'published'` with `publishedWishBloomId` / `publishedRevision` instead of being deleted.
+   - If publication fails, the lease is released strictly if `publishAttemptId` still matches and the draft remains intact.
+   - If a retry arrives after crash/interruption between `WishBloom.create` and draft deletion, `inspectExistingIdempotentPublication` or `findPublishedWishBloomByDraftId` reconciles the original publication (`200`, `replayed: true`, same `id`, `uniqueUrl`, `createdDate`, and same persisted `emailCapabilityJti`/`finalizedAt` so email quotas are never bypassed).
+   - Archived matches fail closed with `409 PUBLICATION_ARCHIVED` (no resurrection, no slug or token disclosure). Conflicting content reuse fails closed with `409 PUBLICATION_IDEMPOTENCY_CONFLICT`.
+   - Internal `idempotency` fields are excluded from `serializePublicWishBloom`, `serializeDashboardWishBloom`, logs, and analytics.
 
 ### Email Identifier Privacy & Key Rotation (`lib/email-privacy.ts`)
 

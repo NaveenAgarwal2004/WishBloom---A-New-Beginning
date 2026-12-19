@@ -3,8 +3,10 @@ import { persist, createJSONStorage } from 'zustand/middleware'
 import { nanoid } from 'nanoid'
 import type { IContributor, IMemory, IMessage } from '@/models/WishBloom'
 import {
+  ANONYMOUS_PUBLISH_CAPABILITY_REGEX,
   DRAFT_CREATION_ID_REGEX,
   LEGACY_STORAGE_KEY,
+  createAnonymousPublishCapability,
   createDraftCreationId,
   createDraftPresentationSalt,
   createScopedZustandStorage,
@@ -28,6 +30,7 @@ export interface CloudSyncConfirmationMeta {
 export interface LoadDraftSnapshotInput {
   draftId?: string | null
   creationId?: string
+  anonymousPublishCapability?: string
   cloudRevision?: number
   currentStep?: number
   recipientName?: string
@@ -46,6 +49,7 @@ interface WishBloomStore {
   // Form state & persistent draft identity
   draftId: string | null
   creationId: string
+  anonymousPublishCapability: string
   cloudRevision: number
   currentStep: number
   recipientName: string
@@ -111,6 +115,7 @@ interface WishBloomStore {
   markCloudSynced: (meta?: CloudSyncConfirmationMeta) => void
   loadDraftSnapshot: (snapshot: LoadDraftSnapshotInput) => void
   detachCloudDraftIdentity: () => void
+  ensureAnonymousPublishCapability: () => string
 
   // Reset
   resetStore: () => void
@@ -137,6 +142,7 @@ const useWishBloomStore = create<WishBloomStore>()(
       // Initial state
       draftId: null,
       creationId: createDraftCreationId(),
+      anonymousPublishCapability: createAnonymousPublishCapability(),
       cloudRevision: 0,
       currentStep: 1,
       recipientName: '',
@@ -406,9 +412,20 @@ const useWishBloomStore = create<WishBloomStore>()(
                 : 0
           const markDirty = Boolean(snapshot.markDirty)
 
+          const nextAnonymousCapability = nextDraftId
+            ? ''
+            : typeof snapshot.anonymousPublishCapability === 'string' &&
+                ANONYMOUS_PUBLISH_CAPABILITY_REGEX.test(snapshot.anonymousPublishCapability.trim())
+              ? snapshot.anonymousPublishCapability.trim()
+              : state.creationId === nextCreationId &&
+                  ANONYMOUS_PUBLISH_CAPABILITY_REGEX.test(state.anonymousPublishCapability)
+                ? state.anonymousPublishCapability
+                : createAnonymousPublishCapability()
+
           return {
             draftId: nextDraftId,
             creationId: nextCreationId,
+            anonymousPublishCapability: nextAnonymousCapability,
             cloudRevision: nextRevision,
             currentStep,
             recipientName,
@@ -445,6 +462,7 @@ const useWishBloomStore = create<WishBloomStore>()(
         set((state) => ({
           draftId: null,
           creationId: createDraftCreationId(),
+          anonymousPublishCapability: createAnonymousPublishCapability(),
           cloudRevision: 0,
           localChangesPendingSync: true,
           isDirtyForCloudSync: true,
@@ -452,11 +470,22 @@ const useWishBloomStore = create<WishBloomStore>()(
           draftGeneration: state.draftGeneration + 1,
         })),
 
+      ensureAnonymousPublishCapability: () => {
+        const current = get().anonymousPublishCapability
+        if (typeof current === 'string' && ANONYMOUS_PUBLISH_CAPABILITY_REGEX.test(current.trim())) {
+          return current.trim()
+        }
+        const fresh = createAnonymousPublishCapability()
+        set({ anonymousPublishCapability: fresh })
+        return fresh
+      },
+
       // Reset — clears everything including the session flag
       resetStore: () =>
         set((state) => ({
           draftId: null,
           creationId: createDraftCreationId(),
+          anonymousPublishCapability: createAnonymousPublishCapability(),
           cloudRevision: 0,
           currentStep: 1,
           recipientName: '',
@@ -498,6 +527,7 @@ const useWishBloomStore = create<WishBloomStore>()(
         return {
           draftId: state.draftId,
           creationId: state.creationId,
+          anonymousPublishCapability: state.draftId ? '' : state.anonymousPublishCapability,
           cloudRevision: state.cloudRevision,
           currentStep: state.currentStep,
           recipientName: state.recipientName,

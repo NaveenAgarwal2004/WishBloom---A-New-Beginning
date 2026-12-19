@@ -14,6 +14,11 @@ export interface IDraft extends Document {
   ownership?: IDraftOwnership
   creationId?: string
   revision: number
+  publishState?: 'idle' | 'publishing' | 'published'
+  publishAttemptId?: string
+  publishAttemptAt?: Date
+  publishedWishBloomId?: string
+  publishedRevision?: number
   step: number
   progress: number
   payload: {
@@ -67,6 +72,23 @@ const DraftSchema = new Schema<IDraft>(
       type: Number,
       default: 1,
       min: 1,
+    },
+    publishState: {
+      type: String,
+      enum: ['idle', 'publishing', 'published'],
+      default: 'idle',
+    },
+    publishAttemptId: {
+      type: String,
+    },
+    publishAttemptAt: {
+      type: Date,
+    },
+    publishedWishBloomId: {
+      type: String,
+    },
+    publishedRevision: {
+      type: Number,
     },
     step: {
       type: Number,

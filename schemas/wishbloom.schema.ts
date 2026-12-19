@@ -1,5 +1,9 @@
 import { z } from 'zod'
 import {
+  ANONYMOUS_PUBLISH_CAPABILITY_REGEX,
+  DRAFT_CREATION_ID_REGEX,
+} from '@/lib/local-draft-storage'
+import {
   VALIDATION_LIMITS,
   FILE_LIMITS,
   MEMORY_TYPES,
@@ -100,6 +104,16 @@ export const CreateWishBloomSchema = z.object({
   celebrationWishPhrases: z
     .array(z.string().max(VALIDATION_LIMITS.CELEBRATION_PHRASE_MAX_LENGTH))
     .max(VALIDATION_LIMITS.CELEBRATION_PHRASES_MAX)
+    .optional(),
+  creationId: z
+    .string()
+    .trim()
+    .regex(DRAFT_CREATION_ID_REGEX, 'Invalid creation identifier')
+    .optional(),
+  creationCapability: z
+    .string()
+    .trim()
+    .regex(ANONYMOUS_PUBLISH_CAPABILITY_REGEX, 'Invalid anonymous publication capability')
     .optional(),
 })
 

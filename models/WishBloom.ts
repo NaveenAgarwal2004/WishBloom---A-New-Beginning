@@ -53,6 +53,15 @@ export interface IOwnership {
   verifiedAt?: Date
 }
 
+export interface IPublicationIdempotency {
+  ownerScope: string
+  creationId: string
+  payloadFingerprint: string
+  sourceDraftId?: string
+  emailCapabilityJti: string
+  finalizedAt: Date
+}
+
 export interface IWishBloom extends Document {
   recipientName: string
   age?: number // ✅ Optional (not `number | null`)
@@ -60,6 +69,7 @@ export interface IWishBloom extends Document {
   introMessage: string
   uniqueUrl: string
   ownership?: IOwnership
+  idempotency?: IPublicationIdempotency
   createdBy: IContributor
   contributors: IContributor[]
   memories: IMemory[]
@@ -130,6 +140,18 @@ const OwnershipSchema = new Schema<IOwnership>(
   { _id: false }
 )
 
+const PublicationIdempotencySchema = new Schema<IPublicationIdempotency>(
+  {
+    ownerScope: { type: String, required: true },
+    creationId: { type: String, required: true },
+    payloadFingerprint: { type: String, required: true },
+    sourceDraftId: { type: String },
+    emailCapabilityJti: { type: String, required: true },
+    finalizedAt: { type: Date, required: true },
+  },
+  { _id: false }
+)
+
 const WishBloomSchema = new Schema<IWishBloom>(
   {
     recipientName: { type: String, required: true },
@@ -138,6 +160,7 @@ const WishBloomSchema = new Schema<IWishBloom>(
     introMessage: { type: String, required: true },
     uniqueUrl: { type: String, required: true },
     ownership: { type: OwnershipSchema },
+    idempotency: { type: PublicationIdempotencySchema },
     createdBy: { type: ContributorSchema, required: true },
     contributors: [ContributorSchema],
     memories: [MemorySchema],
@@ -148,7 +171,7 @@ const WishBloomSchema = new Schema<IWishBloom>(
     viewCount: { type: Number, default: 0 },
     isArchived: { type: Boolean, default: false },
   },
-  { timestamps: true }
+  { timestamps: true, autoIndex: false }
 )
 
 // Indexes
@@ -159,6 +182,27 @@ WishBloomSchema.index({ viewCount: -1 })
 WishBloomSchema.index({ isArchived: 1 })
 WishBloomSchema.index({ createdDate: -1 })
 WishBloomSchema.index({ isArchived: 1, createdDate: -1 })
+WishBloomSchema.index(
+  { 'idempotency.ownerScope': 1, 'idempotency.creationId': 1 },
+  {
+    unique: true,
+    partialFilterExpression: {
+      'idempotency.ownerScope': { $type: 'string' },
+      'idempotency.creationId': { $type: 'string' },
+    },
+    name: 'wishbloom_idempotency_owner_creation_unique',
+  }
+)
+WishBloomSchema.index(
+  { 'ownership.ownerKey': 1, 'idempotency.sourceDraftId': 1 },
+  {
+    partialFilterExpression: {
+      'ownership.ownerKey': { $type: 'string' },
+      'idempotency.sourceDraftId': { $type: 'string' },
+    },
+    name: 'wishbloom_owner_source_draft',
+  }
+)
 
 export default (mongoose.models.WishBloom as Model<IWishBloom>) || 
   mongoose.model<IWishBloom>('WishBloom', WishBloomSchema)

@@ -1,6 +1,6 @@
 'use client'
 
-import { useRef, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import Link from 'next/link'
 import Image from 'next/image'
 import { useSession, signIn } from 'next-auth/react'
@@ -18,9 +18,15 @@ import { LayoutDashboard, Plus, LogIn, LogOut, User, Home } from 'lucide-react'
 import { clearSensitiveBrowserCaches } from '@/lib/cache-cleanup'
 import {
   abortRegisteredDraftRequests,
+  getActiveStorageScope,
+  getNewSessionEpoch,
+  hasDifferentSessionStartedSince,
   resetClientDraftsForSignOut,
 } from '@/lib/local-draft-storage'
-import { executeVerifiedSignOut } from '@/lib/client-signout'
+import {
+  executeVerifiedSignOut,
+  isSafeSameOriginNavigationPath,
+} from '@/lib/client-signout'
 import useWishBloomStore from '@/store/useWishBloomStore'
 import DraftTransitionModals, {
   requestIntentionalAnonymousSignIn,
@@ -39,6 +45,12 @@ export default function Navigation() {
   const [isSigningOut, setIsSigningOut] = useState(false)
   const [signOutError, setSignOutError] = useState<string | null>(null)
   const signOutInFlightRef = useRef(false)
+  const latestSessionTagRef = useRef<string | undefined>(undefined)
+
+  const currentSessionTag = (session as { sessionTag?: string } | null | undefined)?.sessionTag
+  useEffect(() => {
+    latestSessionTagRef.current = currentSessionTag
+  }, [currentSessionTag])
 
   const performCleanSignOut = async () => {
     if (signOutInFlightRef.current) {
@@ -48,8 +60,11 @@ export default function Navigation() {
     setIsSigningOut(true)
     setSignOutError(null)
 
+    const signOutStartedTag = currentSessionTag
+    const signOutStartedScope = getActiveStorageScope()
+    const signOutStartedEpoch = getNewSessionEpoch()
+
     try {
-      const sessionTag = (session as { sessionTag?: string } | null | undefined)?.sessionTag
       const result = await executeVerifiedSignOut({
         callbackUrl: '/',
         onBeforeRequest: () => abortRegisteredDraftRequests(),
@@ -60,13 +75,43 @@ export default function Navigation() {
         return
       }
 
+      const supersededByNewerSession =
+        (Boolean(signOutStartedTag) &&
+          Boolean(latestSessionTagRef.current) &&
+          latestSessionTagRef.current !== signOutStartedTag) ||
+        hasDifferentSessionStartedSince(signOutStartedEpoch, signOutStartedTag)
+
+      if (supersededByNewerSession) {
+        // Another tab (or this tab) signed into a newer session while sign-out was in flight.
+        // Only revoke the departing sessionTag and clear its own partition; preserve the new session & drafts.
+        resetClientDraftsForSignOut(
+          () => useWishBloomStore.getState().resetStore(),
+          signOutStartedTag,
+          { preserveOtherScopes: true, targetScope: signOutStartedScope }
+        )
+        return
+      }
+
       // Only clear local drafts, suppress client session state, broadcast cross-tab
       // sign-out, purge sensitive caches, and redirect after server revocation succeeds.
-      resetClientDraftsForSignOut(() => useWishBloomStore.getState().resetStore(), sessionTag)
+      resetClientDraftsForSignOut(
+        () => useWishBloomStore.getState().resetStore(),
+        signOutStartedTag
+      )
       await clearSensitiveBrowserCaches()
 
       if (typeof window !== 'undefined' && typeof window.location?.assign === 'function') {
-        window.location.assign(result.redirectUrl)
+        const safeTarget = isSafeSameOriginNavigationPath(
+          result.redirectUrl,
+          window.location.origin
+        )
+        if (!safeTarget) {
+          setSignOutError(
+            'Sign-out completed on the server, but the redirect destination could not be verified safely. Please return to the homepage manually.'
+          )
+          return
+        }
+        window.location.assign(safeTarget)
       }
     } finally {
       signOutInFlightRef.current = false

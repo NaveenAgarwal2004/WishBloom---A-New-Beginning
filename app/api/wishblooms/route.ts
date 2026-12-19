@@ -1,4 +1,3 @@
-import { nanoid } from 'nanoid'
 import { getServerSession } from 'next-auth/next'
 import { authOptions } from '@/lib/auth'
 import dbConnect from '@/lib/mongodb'
@@ -10,12 +9,14 @@ import { moderateWishBloomContent } from '@/lib/moderation'
 import { jsonNoStore, verifySameOrigin } from '@/lib/http-security'
 import {
   buildAuthFailureResponse,
-  buildServerPublicationData,
   buildVerifiedOwnerFilter,
   resolveSessionOwnershipState,
   verifyExpectedAccountContext,
 } from '@/lib/ownership'
-import { issueEmailShareToken } from '@/lib/email-capability'
+import {
+  publishLegacyOneShotWishBloom,
+  publishWishBloomIdempotently,
+} from '@/lib/publication-service'
 import { logger } from '@/lib/logger'
 
 const DEFAULT_PAGE_LIMIT = 20
@@ -102,47 +103,37 @@ export async function POST(request: Request) {
 
         await dbConnect()
 
-        let uniqueUrl = nanoid(10)
-        let attempts = 0
-        while (attempts < 5) {
-          const existing = await WishBloom.exists({ uniqueUrl })
-          if (!existing) break
-          uniqueUrl = nanoid(10)
-          attempts++
-        }
+        const result = data.creationId
+          ? await publishWishBloomIdempotently({
+              data,
+              owner,
+              createdVia: 'direct',
+              creationId: data.creationId,
+              creationCapability: data.creationCapability,
+            })
+          : await publishLegacyOneShotWishBloom({
+              data,
+              owner,
+            })
 
-        if (attempts >= 5) {
+        if (!result.ok) {
           return jsonNoStore(
-            { success: false, error: 'Failed to generate unique URL' },
-            { status: 500 }
+            {
+              success: false,
+              code: result.code,
+              error: result.error,
+            },
+            { status: result.status, varyAuth: true }
           )
         }
-
-        const publicationData = buildServerPublicationData({
-          data,
-          owner,
-          createdVia: 'direct',
-          uniqueUrl,
-        })
-
-        const wishbloom = await WishBloom.create(publicationData)
-        const emailCapabilityToken = issueEmailShareToken({
-          uniqueUrl: wishbloom.uniqueUrl,
-          scope: owner ? owner.ownerKey : 'anonymous',
-        })
 
         return jsonNoStore(
           {
             success: true,
-            wishbloom: {
-              id: String(wishbloom._id),
-              uniqueUrl: wishbloom.uniqueUrl,
-              createdDate: wishbloom.createdDate,
-              ownershipType: wishbloom.ownership?.type || 'anonymous',
-              emailCapabilityToken,
-            },
+            replayed: result.replayed,
+            wishbloom: result.wishbloom,
           },
-          { status: 201, varyAuth: true }
+          { status: result.status, varyAuth: true }
         )
       } catch (error) {
         logger.error('Error creating WishBloom', error)

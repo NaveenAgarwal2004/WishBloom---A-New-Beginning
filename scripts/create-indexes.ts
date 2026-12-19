@@ -26,6 +26,7 @@ async function createIndexes() {
     
     // WishBloom indexes
     await WishBloom.collection.createIndex({ uniqueUrl: 1 }, { unique: true })
+    await WishBloom.collection.createIndex({ 'ownership.ownerKey': 1 })
     await WishBloom.collection.createIndex({ createdDate: -1 })
     await WishBloom.collection.createIndex({ 'createdBy.id': 1 })
     await WishBloom.collection.createIndex({ viewCount: -1 })
@@ -35,6 +36,29 @@ async function createIndexes() {
     await WishBloom.collection.createIndex(
       { isArchived: 1, createdDate: -1 },
       { name: 'active_wishblooms' }
+    )
+
+    // Stage 1C: Atomic publication idempotency partial unique index
+    await WishBloom.collection.createIndex(
+      { 'idempotency.ownerScope': 1, 'idempotency.creationId': 1 },
+      {
+        unique: true,
+        partialFilterExpression: {
+          'idempotency.ownerScope': { $type: 'string' },
+          'idempotency.creationId': { $type: 'string' },
+        },
+        name: 'wishbloom_idempotency_owner_creation_unique',
+      }
+    )
+    await WishBloom.collection.createIndex(
+      { 'ownership.ownerKey': 1, 'idempotency.sourceDraftId': 1 },
+      {
+        partialFilterExpression: {
+          'ownership.ownerKey': { $type: 'string' },
+          'idempotency.sourceDraftId': { $type: 'string' },
+        },
+        name: 'wishbloom_owner_source_draft',
+      }
     )
 
     console.log('✅ WishBloom indexes created')

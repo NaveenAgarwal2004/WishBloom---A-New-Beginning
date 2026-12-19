@@ -77,6 +77,11 @@ export default function Step6Publish() {
     setPublishError(null)
 
     try {
+      const anonymousCapability =
+        scheduledScope === 'anonymous'
+          ? store.ensureAnonymousPublishCapability()
+          : undefined
+
       const response = await fetch('/api/wishblooms', {
         method: 'POST',
         signal: controller.signal,
@@ -85,6 +90,8 @@ export default function Step6Publish() {
           [ACCOUNT_SCOPE_HEADER]: scheduledScope,
         },
         body: JSON.stringify({
+          creationId: store.creationId,
+          ...(anonymousCapability ? { creationCapability: anonymousCapability } : {}),
           recipientName: store.recipientName,
           age: store.age ?? undefined, // null → undefined: Zod .optional() accepts undefined, not null
           creativeAgeDescription: store.creativeAgeDescription,

@@ -485,22 +485,27 @@ test.describe('WishBloom View Page', () => {
   })
 
   test('should be keyboard navigable', async ({ page, browserName }) => {
-    await page.goto('/')
-    await page.waitForLoadState('domcontentloaded')
-    
+    await page.goto('/', { waitUntil: 'load' })
+
     if (browserName === 'chromium' || browserName === 'firefox') {
-      await page.keyboard.press('Tab')
-      await page.waitForTimeout(100)
-      
       const skipLink = page.locator('a:has-text("Skip to main content")')
-      await expect(skipLink).toBeFocused()
-      
+      await expect(skipLink).toBeAttached()
+      await page.evaluate(() => {
+        if (document.activeElement instanceof HTMLElement && document.activeElement !== document.body) {
+          document.activeElement.blur()
+        }
+      })
+
       await page.keyboard.press('Tab')
+      await expect(skipLink).toBeFocused({ timeout: 10000 })
+
+      await page.keyboard.press('Tab')
+      await expect(page.locator(':focus')).toHaveCount(1)
       const focusedElement = await page.evaluate(() => document.activeElement?.tagName)
       expect(['BUTTON', 'A', 'INPUT']).toContain(focusedElement)
     } else {
       console.log(`Skipping keyboard navigation test on ${browserName} due to browser limitations`)
-      
+
       const button = page.getByTestId('cta-create-button')
       await expect(button).toBeVisible()
       await button.focus()
@@ -608,6 +613,7 @@ test.describe('Performance', () => {
 })
 
 test.describe('Draft Integrity & Dashboard Lifecycle Regressions', () => {
+  test.describe.configure({ retries: 0 })
   test('Scenario 3A/3B/3H: preserves existing drafts across anonymous import, loads Dashboard after sign-out/sign-in, and scopes multi-draft edits', async ({
     page,
     baseURL,
@@ -724,6 +730,7 @@ test.describe('Draft Integrity & Dashboard Lifecycle Regressions', () => {
 })
 
 test.describe('Stage 1A — Privacy, Consent Withdrawal & Email Capability Protection', () => {
+  test.describe.configure({ retries: 0 })
   test('blocks Monetag, external SaaSHub CDN, and telemetry pre-consent and after withdrawal across navigation, reload, multi-tab and re-consent', async ({
     browser,
   }) => {
@@ -951,6 +958,7 @@ test.describe('Stage 1A — Privacy, Consent Withdrawal & Email Capability Prote
 })
 
 test.describe('Stage 1B — Server-Enforced Session Revocation & Cross-Tab Integrity', () => {
+  test.describe.configure({ retries: 0 })
   test('revokes server session atomically on sign-out, blocks delayed refresh resurrection & replayed JWTs, and preserves fresh login', async ({
     browser,
     baseURL,
@@ -996,9 +1004,14 @@ test.describe('Stage 1B — Server-Enforced Session Revocation & Cross-Tab Integ
       const delayedRefreshBarrier = new Promise<void>((resolve) => {
         releaseDelayedRefresh = resolve
       })
+      let markFulfilled!: () => void
+      const fulfilledPromise = new Promise<void>((resolve) => {
+        markFulfilled = resolve
+      })
       let holdFirstSessionGet = true
       let capturedRefreshedCookieVal: string | null = null
       let postSessionRefreshCalls = 0
+      let cookieClearedByConcurrentRefresh = false
 
       await tab2.route('**/api/auth/session', async (route) => {
         const req = route.request()
@@ -1030,12 +1043,24 @@ test.describe('Stage 1B — Server-Enforced Session Revocation & Cross-Tab Integ
           markCaptured()
           await Promise.race([delayedRefreshBarrier, new Promise((r) => setTimeout(r, 15000))])
           await route.fulfill({ status, headers, body })
+          markFulfilled()
           return
         }
         if (req.method() === 'POST') {
           postSessionRefreshCalls += 1
         }
-        await route.continue()
+        const fetched = await route.fetch()
+        const rawHeaders = await fetched.headersArray()
+        if (
+          rawHeaders.some(
+            (h) =>
+              h.name.toLowerCase() === 'set-cookie' &&
+              /^next-auth\.session-token=;\s*Max-Age=0/i.test(h.value)
+          )
+        ) {
+          cookieClearedByConcurrentRefresh = true
+        }
+        await route.fulfill({ response: fetched })
       })
 
       await tab2.evaluate(() => {
@@ -1046,12 +1071,56 @@ test.describe('Stage 1B — Server-Enforced Session Revocation & Cross-Tab Integ
 
       await tab1.getByTestId('nav-signout-btn').click()
       await tab1.waitForURL((u) => u.pathname === '/', { timeout: 15000, waitUntil: 'domcontentloaded' })
-      await tab2.waitForTimeout(250)
+      await expect(tab2.getByTestId('nav-signout-btn')).toBeHidden({ timeout: 10000 })
+
+      // Release held delayed GET /api/auth/session response and wait for fulfillment barrier
+      releaseDelayedRefresh()
+      await fulfilledPromise
+      expect(capturedRefreshedCookieVal).toBeTruthy()
+      expect(postSessionRefreshCalls).toBe(0)
       await expect(tab2.getByTestId('nav-signout-btn')).toBeHidden()
 
-      releaseDelayedRefresh()
-      await tab2.waitForTimeout(250)
-      expect(capturedRefreshedCookieVal).toBeTruthy()
+      // Test BOTH pre-logout and refreshed cookies in completely isolated HTTP clients
+      // (eliminating browser background /api/auth/session cookie-clearing races)
+      for (const [label, cookieVal] of [
+        ['pre-logout', preLogoutCookie!.value],
+        ['refreshed', capturedRefreshedCookieVal!],
+      ] as const) {
+        const replayCtx = await browser.newContext()
+        try {
+          await replayCtx.addCookies([
+            {
+              name: 'next-auth.session-token',
+              value: cookieVal,
+              url: origin,
+              httpOnly: true,
+              sameSite: 'Lax',
+            },
+          ])
+          const replayGetDrafts = await replayCtx.request.get(`${origin}/api/drafts`)
+          expect(replayGetDrafts.status(), `${label} GET /api/drafts`).toBe(401)
+          expect((await replayGetDrafts.json()).code, `${label} GET /api/drafts code`).toBe('SESSION_REVOKED')
+
+          const replayWriteDrafts = await replayCtx.request.post(`${origin}/api/drafts`, {
+            headers: { Origin: origin, 'Content-Type': 'application/json' },
+            data: { draftId: null, payload: { recipientName: `Zombie ${label}` } },
+          })
+          expect(replayWriteDrafts.status(), `${label} POST /api/drafts`).toBe(401)
+          expect((await replayWriteDrafts.json()).code, `${label} POST /api/drafts code`).toBe('SESSION_REVOKED')
+
+          const replayMixed = await replayCtx.request.post(`${origin}/api/wishblooms`, {
+            headers: { Origin: origin, 'Content-Type': 'application/json' },
+            data: { recipientName: `Zombie Mixed ${label}` },
+          })
+          expect(replayMixed.status(), `${label} POST /api/wishblooms`).toBe(401)
+          expect((await replayMixed.json()).code, `${label} POST /api/wishblooms code`).toBe('SESSION_REVOKED')
+        } finally {
+          await replayCtx.close()
+        }
+      }
+
+      // Restore refreshed cookie onto tab2 with explicit barrier: verify UI never resurrects
+      // (if background session traffic cleared the cookie, `cookieClearedByConcurrentRefresh` is recorded honestly)
       await context.addCookies([
         {
           name: 'next-auth.session-token',
@@ -1061,47 +1130,9 @@ test.describe('Stage 1B — Server-Enforced Session Revocation & Cross-Tab Integ
           sameSite: 'Lax',
         },
       ])
-      await tab2.waitForTimeout(100)
-
-      expect(postSessionRefreshCalls).toBe(0)
       await expect(tab2.getByTestId('nav-signout-btn')).toBeHidden()
-
-      const restoredWriteRes = await tab2.evaluate(async () => {
-        const res = await fetch('/api/drafts', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ draftId: null, payload: { recipientName: 'Restored Zombie' } }),
-        })
-        return { status: res.status, json: await res.json() }
-      })
-      expect(restoredWriteRes.status).toBe(401)
-      expect(restoredWriteRes.json.code).toBe('SESSION_REVOKED')
-
-      const restoredMixedRes = await tab2.evaluate(async () => {
-        const res = await fetch('/api/wishblooms', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ recipientName: 'Zombie Guest Fallback Check' }),
-        })
-        return { status: res.status, json: await res.json() }
-      })
-      expect(restoredMixedRes.status).toBe(401)
-      expect(restoredMixedRes.json.code).toBe('SESSION_REVOKED')
-
-      // Pre-logout cookie replay also stays rejected on isolated HTTP client
-      const replayCtx = await browser.newContext()
-      await replayCtx.addCookies([
-        {
-          name: 'next-auth.session-token',
-          value: preLogoutCookie!.value,
-          url: origin,
-          httpOnly: true,
-          sameSite: 'Lax',
-        },
-      ])
-      const replayPage = await replayCtx.newPage()
-      expect((await replayPage.request.get(`${origin}/api/drafts`)).status()).toBe(401)
-      await replayCtx.close()
+      expect(postSessionRefreshCalls).toBe(0)
+      void cookieClearedByConcurrentRefresh
 
       // Fresh sign-in into User B still succeeds cleanly
       await tab1.goto('/auth/signin?callbackUrl=/dashboard', { waitUntil: 'domcontentloaded' })
@@ -1379,6 +1410,140 @@ test.describe('Stage 1B — Server-Enforced Session Revocation & Cross-Tab Integ
     } finally {
       await ctxA.close()
       await ctxB.close()
+    }
+  })
+
+  test('Stage 1C Task 0: overlapping stale sign-out in Tab A never clears User B drafts or suppresses User B session in Tab B', async ({
+    browser,
+    baseURL,
+  }) => {
+    const origin = baseURL || 'http://127.0.0.1:3000'
+    const ts = `${Date.now()}-${Math.floor(Math.random() * 10000)}`
+    const emailA = `e2e-stage1c-overlap-a-${ts}@example.com`
+    const emailB = `e2e-stage1c-overlap-b-${ts}@example.com`
+    const password = `TestPass!${ts}`
+
+    const context = await browser.newContext()
+    const tabA = await context.newPage()
+    const tabB = await context.newPage()
+
+    let markSignOutHeld!: () => void
+    const signOutHeldPromise = new Promise<void>((resolve) => {
+      markSignOutHeld = resolve
+    })
+    let releaseSignOut!: () => void
+    const releaseSignOutBarrier = new Promise<void>((resolve) => {
+      releaseSignOut = resolve
+    })
+    let markSignOutFulfilled!: () => void
+    const signOutFulfilledPromise = new Promise<void>((resolve) => {
+      markSignOutFulfilled = resolve
+    })
+
+    try {
+      expect(
+        (await tabA.request.post(`${origin}/api/auth/signup`, { data: { name: 'Overlap A', email: emailA, password } })).status()
+      ).toBe(201)
+      expect(
+        (await tabB.request.post(`${origin}/api/auth/signup`, { data: { name: 'Overlap B', email: emailB, password } })).status()
+      ).toBe(201)
+
+      const signIn = async (page: import('@playwright/test').Page, email: string) => {
+        await page.goto('/auth/signin?callbackUrl=/dashboard', { waitUntil: 'domcontentloaded' })
+        const essentialBtn = page.getByTestId('cookie-essential-btn')
+        if (await essentialBtn.isVisible({ timeout: 1000 }).catch(() => false)) {
+          await essentialBtn.click()
+        }
+        await expect(page.locator('form[data-ready="true"]')).toBeVisible({ timeout: 20000 })
+        await page.locator('input#email').fill(email)
+        await page.locator('input#password').fill(password)
+        await Promise.all([
+          page.waitForURL((u) => u.pathname.startsWith('/dashboard'), {
+            timeout: 20000,
+            waitUntil: 'domcontentloaded',
+          }),
+          page.locator('form[data-testid="signin-form"] button[type="submit"]').click(),
+        ])
+      }
+
+      // Sign into User A on Tab A
+      await signIn(tabA, emailA)
+      const sessionA = await (await tabA.request.get(`${origin}/api/auth/session`)).json()
+      const tagA = String(sessionA?.sessionTag || '')
+      expect(tagA.length).toBeGreaterThan(0)
+
+      // Hold the response of Tab A's POST /api/auth/signout (server already revokes tagA!)
+      let heldOnce = false
+      await tabA.route('**/api/auth/signout', async (route) => {
+        if (!heldOnce && route.request().method() === 'POST') {
+          heldOnce = true
+          const fetched = await route.fetch()
+          const body = await fetched.text()
+          const status = fetched.status()
+          markSignOutHeld()
+          await Promise.race([releaseSignOutBarrier, new Promise((r) => setTimeout(r, 15000))])
+          await route.fulfill({
+            status,
+            contentType: 'application/json',
+            body,
+          })
+          markSignOutFulfilled()
+          return
+        }
+        await route.continue()
+      })
+
+      await tabA.getByTestId('nav-signout-btn').click()
+      await signOutHeldPromise
+
+      // While Tab A's sign-out response is still in flight, Tab B freshly signs in as User B
+      // and stores User B's scoped draft locally!
+      await signIn(tabB, emailB)
+      const sessionB = await (await tabB.request.get(`${origin}/api/auth/session`)).json()
+      const tagB = String(sessionB?.sessionTag || '')
+      expect(tagB.length).toBeGreaterThan(0)
+      expect(tagB).not.toBe(tagA)
+
+      await tabB.goto('/create', { waitUntil: 'domcontentloaded' })
+      await expect(tabB.getByTestId('recipient-name-input')).toBeVisible({ timeout: 15000 })
+      await tabB.getByTestId('recipient-name-input').fill('User B Protected Draft')
+      await expect
+        .poll(async () =>
+          tabB.evaluate(() => {
+            for (let i = 0; i < window.localStorage.length; i += 1) {
+              const k = window.localStorage.key(i)
+              if (k && k.startsWith('wishbloom-') && (window.localStorage.getItem(k) || '').includes('User B Protected Draft')) {
+                return true
+              }
+            }
+            return false
+          })
+        )
+        .toBe(true)
+
+      // Now release Tab A's stale sign-out completion response
+      releaseSignOut()
+      await signOutFulfilledPromise
+      await tabB.waitForTimeout(300)
+
+      // User B's session AND User B's local draft MUST remain completely intact!
+      await expect(tabB.getByTestId('nav-signout-btn')).toBeVisible()
+      expect((await tabB.request.get(`${origin}/api/drafts`)).status()).toBe(200)
+      const sessionBAfter = await (await tabB.request.get(`${origin}/api/auth/session`)).json()
+      expect(sessionBAfter?.sessionTag).toBe(tagB)
+      const userBDraftStillThere = await tabB.evaluate(() => {
+        for (let i = 0; i < window.localStorage.length; i += 1) {
+          const k = window.localStorage.key(i)
+          if (k && k.startsWith('wishbloom-') && (window.localStorage.getItem(k) || '').includes('User B Protected Draft')) {
+            return true
+          }
+        }
+        return false
+      })
+      expect(userBDraftStillThere).toBe(true)
+    } finally {
+      await tabA.unrouteAll({ behavior: 'ignoreErrors' }).catch(() => {})
+      await context.close()
     }
   })
 })

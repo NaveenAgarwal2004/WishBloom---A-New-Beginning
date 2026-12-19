@@ -73,6 +73,13 @@ function valuesEqual(a: unknown, b: unknown): boolean {
 
 function matchesFilter(doc: DocRecord, filter: Record<string, unknown>): boolean {
   for (const [key, condition] of Object.entries(filter)) {
+    if (key === '$and') {
+      if (!Array.isArray(condition)) return false
+      if (!condition.every((sub) => matchesFilter(doc, sub as Record<string, unknown>))) {
+        return false
+      }
+      continue
+    }
     if (key === '$or') {
       if (!Array.isArray(condition)) return false
       const anyMatched = condition.some((sub) =>
@@ -238,6 +245,21 @@ function makeQuery<T>(resolver: (projection?: unknown) => T) {
 
 function createCollectionMock(store: DocRecord[]) {
   return {
+    collection: {
+      async indexes() {
+        return [
+          {
+            name: 'wishbloom_idempotency_owner_creation_unique',
+            unique: true,
+            key: { 'idempotency.ownerScope': 1, 'idempotency.creationId': 1 },
+            partialFilterExpression: {
+              'idempotency.ownerScope': { $type: 'string' },
+              'idempotency.creationId': { $type: 'string' },
+            },
+          },
+        ]
+      },
+    },
     async exists(filter: Record<string, unknown>) {
       const match = store.find((d) => matchesFilter(d, filter))
       return match ? { _id: match._id } : null

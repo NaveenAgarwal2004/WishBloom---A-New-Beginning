@@ -69,12 +69,26 @@ async function withTimeout<T>(promise: Promise<T>, timeoutMs: number): Promise<T
   }
 }
 
-function validateSignOutRedirectUrl(rawUrl: unknown, baseOrigin: string): string | null {
-  if (typeof rawUrl !== 'string' || !rawUrl.trim()) {
+export function isSafeSameOriginNavigationPath(
+  rawUrl: unknown,
+  baseOrigin: string
+): string | null {
+  if (typeof rawUrl !== 'string') {
+    return null
+  }
+  const trimmed = rawUrl.trim()
+  if (!trimmed) {
+    return null
+  }
+  // Reject protocol-relative or backslash-obfuscated targets before URL parsing
+  if (trimmed.startsWith('//') || trimmed.includes('\\')) {
     return null
   }
   try {
-    const parsed = new URL(rawUrl, baseOrigin)
+    const parsed = new URL(trimmed, baseOrigin)
+    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+      return null
+    }
     if (parsed.origin !== baseOrigin) {
       return null
     }
@@ -84,10 +98,18 @@ function validateSignOutRedirectUrl(rawUrl: unknown, baseOrigin: string): string
     if (/^\/api\/auth\/(?:signin|signout|error)(?:\/|$)/i.test(parsed.pathname)) {
       return null
     }
-    return `${parsed.pathname}${parsed.search}${parsed.hash}`
+    const safePath = `${parsed.pathname}${parsed.search}${parsed.hash}`
+    if (!safePath.startsWith('/') || safePath.startsWith('//')) {
+      return null
+    }
+    return safePath
   } catch {
     return null
   }
+}
+
+function validateSignOutRedirectUrl(rawUrl: unknown, baseOrigin: string): string | null {
+  return isSafeSameOriginNavigationPath(rawUrl, baseOrigin)
 }
 
 /**
@@ -135,142 +157,158 @@ export async function executeVerifiedSignOut(
   const controller = new AbortController()
   const timer = setTimeout(() => controller.abort(), timeoutMs)
 
-  let response: Response
   try {
-    response = await fetchFn('/api/auth/signout', {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/x-www-form-urlencoded',
-      },
-      credentials: 'include',
-      cache: 'no-store',
-      signal: controller.signal,
-      body: new URLSearchParams({
-        csrfToken: csrfToken.trim(),
-        callbackUrl,
-        json: 'true',
-      }).toString(),
-    })
-  } catch (error) {
-    clearTimeout(timer)
-    if (isAbortError(error)) {
-      return {
-        ok: false,
-        code: 'TIMEOUT',
-        error: 'Sign-out timed out before the server confirmed session revocation. Please try again.',
-      }
-    }
-    return {
-      ok: false,
-      code: 'NETWORK_ERROR',
-      error: DEFAULT_FAILURE_MESSAGE,
-    }
-  } finally {
-    clearTimeout(timer)
-  }
-
-  if (!response.ok) {
-    let serverError: string | undefined
-    let isRevocationUnavailable = response.status === 503
+    let response: Response
     try {
-      const text = await response.text()
-      if (text) {
-        const parsed = JSON.parse(text) as { code?: unknown; error?: unknown } | null
-        if (parsed && typeof parsed === 'object') {
-          if (parsed.code === 'SIGNOUT_REVOCATION_UNAVAILABLE') {
-            isRevocationUnavailable = true
-          }
-          if (typeof parsed.error === 'string' && parsed.error.trim()) {
-            serverError = parsed.error.trim()
-          }
+      response = await fetchFn('/api/auth/signout', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/x-www-form-urlencoded',
+        },
+        credentials: 'include',
+        cache: 'no-store',
+        signal: controller.signal,
+        body: new URLSearchParams({
+          csrfToken: csrfToken.trim(),
+          callbackUrl,
+          json: 'true',
+        }).toString(),
+      })
+    } catch (error) {
+      if (isAbortError(error)) {
+        return {
+          ok: false,
+          code: 'TIMEOUT',
+          error: 'Sign-out timed out before the server confirmed session revocation. Please try again.',
         }
       }
-    } catch {
-      // Non-JSON error body; fall through with explicit failure status
-    }
-
-    return {
-      ok: false,
-      code: isRevocationUnavailable ? 'REVOCATION_FAILED' : 'HTTP_ERROR',
-      status: response.status,
-      error: serverError || DEFAULT_FAILURE_MESSAGE,
-    }
-  }
-
-  if (response.redirected) {
-    const safeRedirect = validateSignOutRedirectUrl(response.url, baseOrigin)
-    if (!safeRedirect) {
       return {
         ok: false,
-        code: 'CSRF_FAILED',
-        status: response.status,
-        error: 'Sign-out verification failed due to an invalid or expired security token. Please retry.',
+        code: 'NETWORK_ERROR',
+        error: DEFAULT_FAILURE_MESSAGE,
       }
     }
-  }
 
-  let rawText: string
-  try {
-    rawText = await response.text()
-  } catch {
-    return {
-      ok: false,
-      code: 'AMBIGUOUS_RESPONSE',
-      status: response.status,
-      error: 'Received an incomplete sign-out response from the server. Please retry signing out.',
+    if (!response.ok) {
+      let serverError: string | undefined
+      let isRevocationUnavailable = response.status === 503
+      try {
+        const text = await withTimeout(response.text(), timeoutMs)
+        if (text) {
+          const parsed = JSON.parse(text) as { code?: unknown; error?: unknown } | null
+          if (parsed && typeof parsed === 'object') {
+            if (parsed.code === 'SIGNOUT_REVOCATION_UNAVAILABLE') {
+              isRevocationUnavailable = true
+            }
+            if (typeof parsed.error === 'string' && parsed.error.trim()) {
+              serverError = parsed.error.trim()
+            }
+          }
+        }
+      } catch (error) {
+        if (isAbortError(error)) {
+          return {
+            ok: false,
+            code: 'TIMEOUT',
+            error: 'Sign-out timed out before the server response completed. Please try again.',
+          }
+        }
+        // Non-JSON error body; fall through with explicit failure status
+      }
+
+      return {
+        ok: false,
+        code: isRevocationUnavailable ? 'REVOCATION_FAILED' : 'HTTP_ERROR',
+        status: response.status,
+        error: serverError || DEFAULT_FAILURE_MESSAGE,
+      }
     }
-  }
 
-  let payload: unknown
-  try {
-    payload = JSON.parse(rawText)
-  } catch {
-    return {
-      ok: false,
-      code: 'AMBIGUOUS_RESPONSE',
-      status: response.status,
-      error: 'Received an unexpected sign-out response from the server. Please retry signing out.',
+    if (response.redirected) {
+      const safeRedirect = validateSignOutRedirectUrl(response.url, baseOrigin)
+      if (!safeRedirect) {
+        return {
+          ok: false,
+          code: 'CSRF_FAILED',
+          status: response.status,
+          error: 'Sign-out verification failed due to an invalid or expired security token. Please retry.',
+        }
+      }
     }
-  }
 
-  if (!payload || typeof payload !== 'object' || Array.isArray(payload)) {
-    return {
-      ok: false,
-      code: 'AMBIGUOUS_RESPONSE',
-      status: response.status,
-      error: 'Received an unexpected sign-out response from the server. Please retry signing out.',
+    let rawText: string
+    try {
+      rawText = await withTimeout(response.text(), timeoutMs)
+    } catch (error) {
+      if (isAbortError(error)) {
+        return {
+          ok: false,
+          code: 'TIMEOUT',
+          error: 'Sign-out timed out while waiting for server confirmation. Please try again.',
+        }
+      }
+      return {
+        ok: false,
+        code: 'AMBIGUOUS_RESPONSE',
+        status: response.status,
+        error: 'Received an incomplete sign-out response from the server. Please retry signing out.',
+      }
     }
-  }
 
-  const data = payload as { success?: unknown; code?: unknown; url?: unknown; error?: unknown }
-  if (data.success === false || data.code === 'SIGNOUT_REVOCATION_UNAVAILABLE') {
-    return {
-      ok: false,
-      code: 'REVOCATION_FAILED',
-      status: response.status,
-      error:
-        typeof data.error === 'string' && data.error.trim()
-          ? data.error.trim()
-          : DEFAULT_FAILURE_MESSAGE,
+    let payload: unknown
+    try {
+      payload = JSON.parse(rawText)
+    } catch {
+      return {
+        ok: false,
+        code: 'AMBIGUOUS_RESPONSE',
+        status: response.status,
+        error: 'Received an unexpected sign-out response from the server. Please retry signing out.',
+      }
     }
-  }
 
-  const safeUrl = validateSignOutRedirectUrl(data.url, baseOrigin)
-  if (!safeUrl) {
-    const isCsrfRedirect =
-      typeof data.url === 'string' && /csrf=|error=/i.test(data.url)
-    return {
-      ok: false,
-      code: isCsrfRedirect ? 'CSRF_FAILED' : 'AMBIGUOUS_RESPONSE',
-      status: response.status,
-      error: isCsrfRedirect
-        ? 'Sign-out security token expired or did not match. Please retry signing out.'
-        : 'Server did not confirm sign-out completion. Please retry signing out.',
+    if (!payload || typeof payload !== 'object' || Array.isArray(payload)) {
+      return {
+        ok: false,
+        code: 'AMBIGUOUS_RESPONSE',
+        status: response.status,
+        error: 'Received an unexpected sign-out response from the server. Please retry signing out.',
+      }
     }
-  }
 
-  return {
-    ok: true,
-    redirectUrl: safeUrl,
+    const data = payload as { success?: unknown; code?: unknown; url?: unknown; error?: unknown }
+    if (data.success === false || data.code === 'SIGNOUT_REVOCATION_UNAVAILABLE') {
+      return {
+        ok: false,
+        code: 'REVOCATION_FAILED',
+        status: response.status,
+        error:
+          typeof data.error === 'string' && data.error.trim()
+            ? data.error.trim()
+            : DEFAULT_FAILURE_MESSAGE,
+      }
+    }
+
+    const safeUrl = validateSignOutRedirectUrl(data.url, baseOrigin)
+    if (!safeUrl) {
+      const isCsrfRedirect =
+        typeof data.url === 'string' && /csrf=|error=/i.test(data.url)
+      return {
+        ok: false,
+        code: isCsrfRedirect ? 'CSRF_FAILED' : 'AMBIGUOUS_RESPONSE',
+        status: response.status,
+        error: isCsrfRedirect
+          ? 'Sign-out security token expired or did not match. Please retry signing out.'
+          : 'Server did not confirm sign-out completion. Please retry signing out.',
+      }
+    }
+
+    return {
+      ok: true,
+      redirectUrl: safeUrl,
+    }
+  } finally {
+    // Keep timeout active through full response body completion, then release cleanly
+    clearTimeout(timer)
   }
 }

@@ -1118,4 +1118,267 @@ test.describe('Stage 1B — Server-Enforced Session Revocation & Cross-Tab Integ
       await context.close()
     }
   })
+
+  test('Stage 1B-R1: Sign-out failure (503) surfaces retry dialog without falsely logging out, then retries cleanly', async ({
+    browser,
+    baseURL,
+  }) => {
+    const origin = baseURL || 'http://127.0.0.1:3000'
+    const ts = `${Date.now()}-${Math.floor(Math.random() * 10000)}`
+    const email = `e2e-stage1br1-retry-${ts}@example.com`
+    const password = `TestPass!${ts}`
+
+    const context = await browser.newContext()
+    const page = await context.newPage()
+    let interceptedOnce = false
+
+    try {
+      expect(
+        (
+          await page.request.post(`${origin}/api/auth/signup`, {
+            data: { name: 'Retry User', email, password },
+          })
+        ).status()
+      ).toBe(201)
+
+      await page.goto('/auth/signin?callbackUrl=/dashboard', { waitUntil: 'domcontentloaded' })
+      const essentialBtn = page.getByTestId('cookie-essential-btn')
+      if (await essentialBtn.isVisible({ timeout: 1000 }).catch(() => false)) {
+        await essentialBtn.click()
+      }
+      await expect(page.locator('form[data-ready="true"]')).toBeVisible({ timeout: 20000 })
+      await page.locator('input#email').fill(email)
+      await page.locator('input#password').fill(password)
+      await Promise.all([
+        page.waitForURL((u) => u.pathname.startsWith('/dashboard'), {
+          timeout: 20000,
+          waitUntil: 'domcontentloaded',
+        }),
+        page.locator('form[data-testid="signin-form"] button[type="submit"]').click(),
+      ])
+
+      const preSignOutCookie = (await context.cookies()).find(
+        (c) => c.name === 'next-auth.session-token'
+      )
+      expect(preSignOutCookie?.value).toBeTruthy()
+
+      await page.goto('/create', { waitUntil: 'domcontentloaded' })
+      await expect(page.getByTestId('nav-signout-btn')).toBeVisible({ timeout: 15000 })
+      const nameInput = page.getByTestId('recipient-name-input')
+      await expect(nameInput).toBeVisible({ timeout: 15000 })
+      await nameInput.fill('Keep Until Revoked')
+      await page.waitForTimeout(350)
+
+      await page.route('**/api/auth/signout', async (route) => {
+        if (!interceptedOnce && route.request().method() === 'POST') {
+          interceptedOnce = true
+          await route.fulfill({
+            status: 503,
+            contentType: 'application/json',
+            body: JSON.stringify({
+              success: false,
+              code: 'SIGNOUT_REVOCATION_UNAVAILABLE',
+              error: 'Unable to complete secure sign-out because session revocation failed. Please try again.',
+            }),
+          })
+          return
+        }
+        await route.continue()
+      })
+
+      await page.getByTestId('nav-signout-btn').click()
+      const discardBtn = page.getByTestId('signout-discard-and-continue')
+      if (await discardBtn.isVisible({ timeout: 1500 }).catch(() => false)) {
+        await discardBtn.click()
+      }
+
+      await expect(page.getByTestId('signout-error-dialog')).toBeVisible({ timeout: 10000 })
+      expect(interceptedOnce).toBe(true)
+      expect(new URL(page.url()).pathname).toBe('/create')
+
+      // Local draft content and server session remain intact because revocation failed
+      const draftPreserved = await page.evaluate(() => {
+        for (let i = 0; i < window.localStorage.length; i += 1) {
+          const k = window.localStorage.key(i)
+          if (k && k.startsWith('wishbloom-')) {
+            const val = window.localStorage.getItem(k) || ''
+            if (val.includes('Keep Until Revoked')) return true
+          }
+        }
+        return false
+      })
+      expect(draftPreserved).toBe(true)
+      expect((await page.request.get(`${origin}/api/drafts`)).status()).toBe(200)
+
+      // Recovery: retry completes real server revocation and clears browser state
+      await Promise.all([
+        page.waitForURL((u) => u.pathname === '/', { timeout: 15000, waitUntil: 'domcontentloaded' }),
+        page.getByTestId('signout-retry-btn').click(),
+      ])
+
+      const remainingDraftKeys = await page.evaluate(() => {
+        const keys: string[] = []
+        for (let i = 0; i < window.localStorage.length; i += 1) {
+          const k = window.localStorage.key(i)
+          if (k && (k.startsWith('wishbloom-storage') || k.startsWith('wishbloom-draft'))) {
+            keys.push(k)
+          }
+        }
+        return keys
+      })
+      expect(remainingDraftKeys).toEqual([])
+      expect((await page.request.get(`${origin}/api/drafts`)).status()).toBe(401)
+
+      // Replaying pre-logout cookie is rejected with SESSION_REVOKED
+      const replayCtx = await browser.newContext()
+      await replayCtx.addCookies([
+        {
+          name: 'next-auth.session-token',
+          value: preSignOutCookie!.value,
+          url: origin,
+          httpOnly: true,
+          sameSite: 'Lax',
+        },
+      ])
+      const replayPage = await replayCtx.newPage()
+      const replayRes = await replayPage.request.get(`${origin}/api/drafts`)
+      expect(replayRes.status()).toBe(401)
+      expect((await replayRes.json()).code).toBe('SESSION_REVOKED')
+      await replayCtx.close()
+    } finally {
+      await page.unrouteAll({ behavior: 'ignoreErrors' }).catch(() => {})
+      await context.close()
+    }
+  })
+
+  test('Stage 1B-R1: Delayed cross-tab events, account-switch, and storage-cleared never suppress a newer session', async ({
+    browser,
+    baseURL,
+  }) => {
+    const origin = baseURL || 'http://127.0.0.1:3000'
+    const ts = `${Date.now()}-${Math.floor(Math.random() * 10000)}`
+    const emailA = `e2e-stage1br1-iso-a-${ts}@example.com`
+    const emailB = `e2e-stage1br1-iso-b-${ts}@example.com`
+    const password = `TestPass!${ts}`
+
+    const ctxA = await browser.newContext()
+    const ctxB = await browser.newContext()
+    const tabA1 = await ctxA.newPage()
+    const tabA2 = await ctxA.newPage()
+    const tabB = await ctxB.newPage()
+
+    try {
+      expect(
+        (
+          await tabA1.request.post(`${origin}/api/auth/signup`, {
+            data: { name: 'Iso A', email: emailA, password },
+          })
+        ).status()
+      ).toBe(201)
+      expect(
+        (
+          await tabB.request.post(`${origin}/api/auth/signup`, {
+            data: { name: 'Iso B', email: emailB, password },
+          })
+        ).status()
+      ).toBe(201)
+
+      const signInUser = async (page: import('@playwright/test').Page, email: string) => {
+        await page.goto('/auth/signin?callbackUrl=/dashboard', { waitUntil: 'domcontentloaded' })
+        const essentialBtn = page.getByTestId('cookie-essential-btn')
+        if (await essentialBtn.isVisible({ timeout: 1000 }).catch(() => false)) {
+          await essentialBtn.click()
+        }
+        await expect(page.locator('form[data-ready="true"]')).toBeVisible({ timeout: 20000 })
+        await page.locator('input#email').fill(email)
+        await page.locator('input#password').fill(password)
+        await Promise.all([
+          page.waitForURL((u) => u.pathname.startsWith('/dashboard'), {
+            timeout: 20000,
+            waitUntil: 'domcontentloaded',
+          }),
+          page.locator('form[data-testid="signin-form"] button[type="submit"]').click(),
+        ])
+      }
+
+      // First session for User A -> capture tagA1, then sign out
+      await signInUser(tabA1, emailA)
+      const sessionA1 = await (await tabA1.request.get(`${origin}/api/auth/session`)).json()
+      const tagA1 = String(sessionA1?.sessionTag || '')
+      expect(tagA1.length).toBeGreaterThan(0)
+
+      await Promise.all([
+        tabA1.waitForURL((u) => u.pathname === '/', { timeout: 15000, waitUntil: 'domcontentloaded' }),
+        tabA1.getByTestId('nav-signout-btn').click(),
+      ])
+
+      // Second fresh session for User A -> distinct tagA2
+      await signInUser(tabA1, emailA)
+      const sessionA2 = await (await tabA1.request.get(`${origin}/api/auth/session`)).json()
+      const tagA2 = String(sessionA2?.sessionTag || '')
+      expect(tagA2.length).toBeGreaterThan(0)
+      expect(tagA2).not.toBe(tagA1)
+
+      await tabA2.goto('/dashboard', { waitUntil: 'domcontentloaded' })
+      await expect(tabA2.getByTestId('nav-signout-btn')).toBeVisible({ timeout: 15000 })
+
+      // Independent browser session for User B
+      await signInUser(tabB, emailB)
+      expect((await tabB.request.get(`${origin}/api/drafts`)).status()).toBe(200)
+
+      // Inject delayed sign-out for tagA1, delayed untagged sign-out, account-switch carrying tagA2,
+      // and storage-cleared event targeting draft storage
+      await tabA1.evaluate(
+        ({ oldTag, currentTag }) => {
+          const ch = new BroadcastChannel('wishbloom-auth-sync')
+          ch.postMessage({
+            type: 'sign-out',
+            senderId: 'delayed-old-tab',
+            revokedTag: oldTag,
+            ts: Date.now() - 60000,
+          })
+          ch.postMessage({
+            type: 'sign-out',
+            senderId: 'delayed-legacy-tab',
+            ts: Date.now() - 60000,
+          })
+          ch.postMessage({
+            type: 'account-switch',
+            senderId: 'other-tab',
+            revokedTag: currentTag,
+            ts: Date.now(),
+          })
+          ch.close()
+        },
+        { oldTag: tagA1, currentTag: tagA2 }
+      )
+      await tabA2.evaluate(() => {
+        window.dispatchEvent(
+          new StorageEvent('storage', {
+            key: 'wishbloom-draft::acc-other-tab',
+            newValue: null,
+            oldValue: '{"x":1}',
+          })
+        )
+      })
+      await tabA2.waitForTimeout(300)
+
+      // tabA2 MUST stay signed in with tagA2 intact
+      await expect(tabA2.getByTestId('nav-signout-btn')).toBeVisible()
+      expect((await tabA2.request.get(`${origin}/api/drafts`)).status()).toBe(200)
+      const sessionAfterNoise = await (await tabA2.request.get(`${origin}/api/auth/session`)).json()
+      expect(sessionAfterNoise?.sessionTag).toBe(tagA2)
+
+      // Signing out User A does NOT affect User B's independent session
+      await Promise.all([
+        tabA1.waitForURL((u) => u.pathname === '/', { timeout: 15000, waitUntil: 'domcontentloaded' }),
+        tabA1.getByTestId('nav-signout-btn').click(),
+      ])
+      expect((await tabA1.request.get(`${origin}/api/drafts`)).status()).toBe(401)
+      expect((await tabB.request.get(`${origin}/api/drafts`)).status()).toBe(200)
+    } finally {
+      await ctxA.close()
+      await ctxB.close()
+    }
+  })
 })

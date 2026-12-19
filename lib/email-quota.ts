@@ -1,5 +1,5 @@
-import crypto from 'node:crypto'
 import EmailQuota, { type EmailQuotaKind } from '@/models/EmailQuota'
+import { computeKeyedEmailIdentifier } from '@/lib/email-privacy'
 
 export interface EmailQuotaLimits {
   perCapability: number
@@ -54,10 +54,6 @@ interface QuotaBucketSpec {
     | 'EMAIL_CREATOR_QUOTA_EXCEEDED'
     | 'EMAIL_GLOBAL_BUDGET_EXCEEDED'
   error: string
-}
-
-function hashKeySegment(value: string): string {
-  return crypto.createHash('sha256').update(value, 'utf8').digest('hex').slice(0, 24)
 }
 
 function isDuplicateKeyError(error: unknown): boolean {
@@ -164,68 +160,84 @@ export async function consumeEmailQuotas(params: {
   const day = getUtcDayBounds(now)
   const hour = getUtcHourBounds(now)
 
-  const buckets: QuotaBucketSpec[] = []
-
-  if (params.capabilityId) {
-    buckets.push({
-      id: `cap:${hashKeySegment(params.capabilityId)}`,
-      kind: 'capability',
-      limit: limits.perCapability,
-      windowStart: now,
-      expiresAt: new Date(now.getTime() + 48 * 60 * 60 * 1000),
-      retryAfterSeconds: 24 * 60 * 60,
-      code: 'EMAIL_CAPABILITY_QUOTA_EXCEEDED',
-      error: 'Sharing limit reached for this invitation token. Please open your dashboard or create a new gift to send more invites.',
-    })
-  }
-
-  buckets.push(
-    {
-      id: `pub:${params.uniqueUrl}:${day.key}`,
-      kind: 'publication',
-      limit: limits.perPublicationDaily,
-      windowStart: day.start,
-      expiresAt: day.expiresAt,
-      retryAfterSeconds: day.secondsLeft,
-      code: 'EMAIL_PUBLICATION_QUOTA_EXCEEDED',
-      error: 'Daily email sharing limit reached for this WishBloom. You can continue sharing the link directly.',
-    },
-    {
-      id: `creator:${hashKeySegment(params.creatorScope)}:${day.key}`,
-      kind: 'creator',
-      limit: limits.perCreatorDaily,
-      windowStart: day.start,
-      expiresAt: day.expiresAt,
-      retryAfterSeconds: day.secondsLeft,
-      code: 'EMAIL_CREATOR_QUOTA_EXCEEDED',
-      error: 'Daily email sending quota reached for this account. Please try again tomorrow.',
-    },
-    {
-      id: `global:h:${hour.key}`,
-      kind: 'global_hourly',
-      limit: limits.globalHourly,
-      windowStart: hour.start,
-      expiresAt: hour.expiresAt,
-      retryAfterSeconds: hour.secondsLeft,
-      code: 'EMAIL_GLOBAL_BUDGET_EXCEEDED',
-      error: 'Email delivery capacity is temporarily busy. Please copy and share your WishBloom link directly or try again shortly.',
-    },
-    {
-      id: `global:d:${day.key}`,
-      kind: 'global_daily',
-      limit: limits.globalDaily,
-      windowStart: day.start,
-      expiresAt: day.expiresAt,
-      retryAfterSeconds: day.secondsLeft,
-      code: 'EMAIL_GLOBAL_BUDGET_EXCEEDED',
-      error: 'Daily platform email budget reached. Please copy and share your WishBloom link directly.',
-    }
-  )
-
   const acquiredIds: string[] = []
   const counts = new Map<EmailQuotaKind, number>()
 
   try {
+    const buckets: QuotaBucketSpec[] = []
+
+    if (params.capabilityId) {
+      const capDigest = computeKeyedEmailIdentifier({
+        store: 'mongo-quota',
+        namespace: 'cap',
+        value: params.capabilityId,
+      })
+      buckets.push({
+        id: `cap:${capDigest}`,
+        kind: 'capability',
+        limit: limits.perCapability,
+        windowStart: now,
+        expiresAt: new Date(now.getTime() + 48 * 60 * 60 * 1000),
+        retryAfterSeconds: 24 * 60 * 60,
+        code: 'EMAIL_CAPABILITY_QUOTA_EXCEEDED',
+        error: 'Sharing limit reached for this invitation token. Please open your dashboard or create a new gift to send more invites.',
+      })
+    }
+
+    const pubDigest = computeKeyedEmailIdentifier({
+      store: 'mongo-quota',
+      namespace: 'pub',
+      value: params.uniqueUrl,
+    })
+    const creatorDigest = computeKeyedEmailIdentifier({
+      store: 'mongo-quota',
+      namespace: 'creator',
+      value: params.creatorScope,
+    })
+
+    buckets.push(
+      {
+        id: `pub:${pubDigest}:${day.key}`,
+        kind: 'publication',
+        limit: limits.perPublicationDaily,
+        windowStart: day.start,
+        expiresAt: day.expiresAt,
+        retryAfterSeconds: day.secondsLeft,
+        code: 'EMAIL_PUBLICATION_QUOTA_EXCEEDED',
+        error: 'Daily email sharing limit reached for this WishBloom. You can continue sharing the link directly.',
+      },
+      {
+        id: `creator:${creatorDigest}:${day.key}`,
+        kind: 'creator',
+        limit: limits.perCreatorDaily,
+        windowStart: day.start,
+        expiresAt: day.expiresAt,
+        retryAfterSeconds: day.secondsLeft,
+        code: 'EMAIL_CREATOR_QUOTA_EXCEEDED',
+        error: 'Daily email sending quota reached for this account. Please try again tomorrow.',
+      },
+      {
+        id: `global:h:${hour.key}`,
+        kind: 'global_hourly',
+        limit: limits.globalHourly,
+        windowStart: hour.start,
+        expiresAt: hour.expiresAt,
+        retryAfterSeconds: hour.secondsLeft,
+        code: 'EMAIL_GLOBAL_BUDGET_EXCEEDED',
+        error: 'Email delivery capacity is temporarily busy. Please copy and share your WishBloom link directly or try again shortly.',
+      },
+      {
+        id: `global:d:${day.key}`,
+        kind: 'global_daily',
+        limit: limits.globalDaily,
+        windowStart: day.start,
+        expiresAt: day.expiresAt,
+        retryAfterSeconds: day.secondsLeft,
+        code: 'EMAIL_GLOBAL_BUDGET_EXCEEDED',
+        error: 'Daily platform email budget reached. Please copy and share your WishBloom link directly.',
+      }
+    )
+
     for (const bucket of buckets) {
       const res = await tryIncrementBucket(bucket)
       if (!res.ok) {

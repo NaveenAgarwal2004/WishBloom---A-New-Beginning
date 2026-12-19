@@ -453,9 +453,15 @@ let pendingScopeSync: {
   seq: number
   promise: Promise<{ transitioned: boolean; scope: StorageScope }>
 } | null = null
+export interface CrossTabInvalidationMeta {
+  revokedTag?: string
+  ts?: number
+  clearedKey?: string | null
+}
+
 const scopeListeners = new Set<() => void>()
 const activeAbortControllers = new Set<AbortController>()
-const crossTabListeners = new Set<(eventType: string, meta?: { revokedTag?: string }) => void>()
+const crossTabListeners = new Set<(eventType: string, meta?: CrossTabInvalidationMeta) => void>()
 const localSignOutListeners = new Set<(revokedTag?: string) => void>()
 const revokedSessionTags = new Set<string>()
 const TAB_INSTANCE_ID = `tab-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`
@@ -520,23 +526,36 @@ export function broadcastScopeInvalidation(
 }
 
 export function subscribeCrossTabScopeInvalidation(
-  listener: (eventType: string, meta?: { revokedTag?: string }) => void
+  listener: (eventType: string, meta?: CrossTabInvalidationMeta) => void
 ): () => void {
   crossTabListeners.add(listener)
 
   let channel: BroadcastChannel | null = null
+  const buildMeta = (payload: { revokedTag?: string; ts?: number }): CrossTabInvalidationMeta | undefined => {
+    const meta: CrossTabInvalidationMeta = {}
+    if (typeof payload.revokedTag === 'string' && payload.revokedTag.trim()) {
+      meta.revokedTag = payload.revokedTag.trim()
+    }
+    if (typeof payload.ts === 'number' && Number.isFinite(payload.ts)) {
+      meta.ts = payload.ts
+    }
+    return Object.keys(meta).length > 0 ? meta : undefined
+  }
+
   const onChannelMessage = (ev: MessageEvent) => {
     const payload = ev.data as
-      | { type?: string; senderId?: string; revokedTag?: string }
+      | { type?: string; senderId?: string; revokedTag?: string; ts?: number }
       | null
       | undefined
     if (!payload?.type || payload.senderId === TAB_INSTANCE_ID) {
       return
     }
-    if (payload.revokedTag) {
+    // Only record revocation tags for explicit sign-out events; generic
+    // account-switch or storage events must never revoke session tags.
+    if (payload.type === 'sign-out' && payload.revokedTag) {
       markClientSessionTagRevoked(payload.revokedTag)
     }
-    listener(payload.type, payload.revokedTag ? { revokedTag: payload.revokedTag } : undefined)
+    listener(payload.type, buildMeta(payload))
   }
 
   const onStorageChange = (ev: StorageEvent) => {
@@ -547,14 +566,15 @@ export function subscribeCrossTabScopeInvalidation(
           type?: string
           senderId?: string
           revokedTag?: string
+          ts?: number
         }
         if (!payload?.type || payload.senderId === TAB_INSTANCE_ID) {
           return
         }
-        if (payload.revokedTag) {
+        if (payload.type === 'sign-out' && payload.revokedTag) {
           markClientSessionTagRevoked(payload.revokedTag)
         }
-        listener(payload.type, payload.revokedTag ? { revokedTag: payload.revokedTag } : undefined)
+        listener(payload.type, buildMeta(payload))
       } catch {
         // ignore malformed signal
       }
@@ -569,7 +589,7 @@ export function subscribeCrossTabScopeInvalidation(
       ev.key.startsWith(`${SCOPED_DRAFT_PREFIX}::`)
     ) {
       if (ev.newValue === null) {
-        listener('storage-cleared')
+        listener('storage-cleared', { clearedKey: ev.key, ts: Date.now() })
       }
     }
   }

@@ -769,7 +769,9 @@ describe('Stage 1B — Server-Enforced Session Revocation & Authentication Integ
     expect(middlewareSrc).toContain('hasStructuralEdgeSessionToken')
     expect(deploySrc).toContain('auth_session_expires_ttl')
     expect(deploySrc).toContain('email_quota_expires_ttl')
-    expect(deploySrc).toContain('hashBurstKey')
+    expect(deploySrc).toContain('computeKeyedEmailIdentifier')
+    expect(deploySrc).toContain('wishbloom:email-ratelimit:hmac:v1')
+    expect(deploySrc).toContain('wishbloom:email-quota:hmac:v1')
     expect(idxScriptSrc).toContain('auth_session_expires_ttl')
     expect(idxScriptSrc).toContain('email_quota_expires_ttl')
 

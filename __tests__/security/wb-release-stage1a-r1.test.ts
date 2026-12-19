@@ -554,8 +554,16 @@ describe('WishBloom Stage 1A-R1 Security & Consent Hardening', () => {
       }
 
       // Verify slug-3 remained at 1 (rolled back cleanly when global guard rejected)
-      const slug3Bucket = emailQuotaDocs.find((d) => String(d._id).startsWith('pub:slug-3:'))
+      // and MongoDB EmailQuota stores only HMAC-SHA256 digests, never raw slugs.
+      const { computeKeyedEmailIdentifier } = await import('@/lib/email-privacy')
+      const slug3Digest = computeKeyedEmailIdentifier({
+        store: 'mongo-quota',
+        namespace: 'pub',
+        value: 'slug-3',
+      })
+      const slug3Bucket = emailQuotaDocs.find((d) => String(d._id).startsWith(`pub:${slug3Digest}:`))
       expect(slug3Bucket?.count).toBe(1)
+      expect(emailQuotaDocs.some((d) => String(d._id).includes('slug-3'))).toBe(false)
     })
 
     it('enforces exact concurrency bounds (including E11000 upsert retries) without quota overrun', async () => {
@@ -608,8 +616,15 @@ describe('WishBloom Stage 1A-R1 Security & Consent Hardening', () => {
         },
       })
       expect(dupRetryResult.allowed).toBe(true)
-      const dupBucket = emailQuotaDocs.find((d) => String(d._id).startsWith('pub:dup-race-bloom:'))
+      const { computeKeyedEmailIdentifier } = await import('@/lib/email-privacy')
+      const dupDigest = computeKeyedEmailIdentifier({
+        store: 'mongo-quota',
+        namespace: 'pub',
+        value: 'dup-race-bloom',
+      })
+      const dupBucket = emailQuotaDocs.find((d) => String(d._id).startsWith(`pub:${dupDigest}:`))
       expect(dupBucket?.count).toBe(1)
+      expect(emailQuotaDocs.some((d) => String(d._id).includes('dup-race-bloom'))).toBe(false)
     })
 
     it('fails closed on quota backend or rate-limiter outages, blocks archived blooms, and preserves legitimate owner shares', async () => {

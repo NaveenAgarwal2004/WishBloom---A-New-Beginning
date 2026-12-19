@@ -237,9 +237,17 @@ db.authsessions.createIndex({ ownerKey: 1, status: 1 }, { name: "auth_session_ow
 db.emailquotas.createIndex({ expiresAt: 1 }, { expireAfterSeconds: 0, name: "email_quota_expires_ttl" });
 ```
 
+### Email Identifier Privacy & Key Rotation (`lib/email-privacy.ts`)
+
+Both Upstash Redis burst-limit keys (`app/api/email/route.ts`) and MongoDB `EmailQuota` bucket `_id` values (`lib/email-quota.ts`) store **domain-separated, secret-keyed HMAC-SHA256 digests** (`computeKeyedEmailIdentifier`, 128-bit hex) rather than raw gift slugs, creator keys, or capability token IDs.
+
+- **Key derivation:** HKDF-SHA256 derives distinct subkeys from `NEXTAUTH_SECRET` using separate info labels for Redis (`wishbloom:email-ratelimit:hmac:v1`) and MongoDB (`wishbloom:email-quota:hmac:v1`), plus per-namespace (`pub`, `creator`, `cap`) message domain separation.
+- **Fail-closed:** Missing or too-short (<16 chars) `NEXTAUTH_SECRET` causes email sending to fail closed with `503` instead of persisting raw or unkeyed identifiers.
+- **Key rotation implications:** Rotating `NEXTAUTH_SECRET` invalidates active JWT sessions and email share capability tokens as expected, and maps email rate-limit/quota counters onto fresh HMAC-keyed buckets (temporarily granting a fresh quota window across the 1–48 hour TTL window; perform rotation during low traffic if strict quota continuity is desired).
+- **Existing legacy quota records:** Any pre-Stage-1B-R1 `emailquotas` documents written with raw `pub:<slug>:<YYYY-MM-DD>` or unkeyed SHA-256 IDs are no longer read or written after deployment and expire automatically via the `email_quota_expires_ttl` TTL index (do not manually bulk-delete during live traffic).
+
 ### Remaining Pre-Production Release Prerequisites
 
-- **Redis rate-limit identifier digest:** Replace raw public gift slugs in `app/api/email/route.ts` (`email:pub:${target.slug}`) with a keyed/hashed digest (`hashBurstKey`) before production deployment so third-party Redis telemetry/keys do not store raw public gift slugs.
 - **Stage 1C:** Atomic idempotent publication enforcement across direct & draft-based `WishBloom` creation.
 - **Founder-controlled ops:** Historical `.env` credential rotation (prior commit `89957f2fd7f45f012b72c5784ca941479a965145`), verified Google `ADMIN_OWNER_KEYS` configuration in production, and completion of WB-002 before lifting the self-serve account deletion gate.
 

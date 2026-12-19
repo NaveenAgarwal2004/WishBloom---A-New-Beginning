@@ -1,4 +1,3 @@
-import crypto from 'node:crypto'
 import { getServerSession } from 'next-auth/next'
 import { authOptions } from '@/lib/auth'
 import dbConnect from '@/lib/mongodb'
@@ -19,11 +18,8 @@ import {
   inspectEmailShareToken,
 } from '@/lib/email-capability'
 import { consumeEmailQuotas } from '@/lib/email-quota'
+import { computeKeyedEmailIdentifier } from '@/lib/email-privacy'
 import { logger } from '@/lib/logger'
-
-function hashBurstKey(raw: string): string {
-  return crypto.createHash('sha256').update(raw, 'utf8').digest('hex').slice(0, 24)
-}
 
 export async function POST(request: Request) {
   const originCheck = verifySameOrigin(request)
@@ -171,7 +167,44 @@ export async function POST(request: Request) {
           creatorScope = authState.owner.ownerKey
         }
 
-        // Fail-closed burst limits keyed beyond IP (publication, creator, and capability)
+        // Fail-closed burst limits keyed beyond IP using domain-separated HMAC-SHA256
+        // digests so raw publication slugs, creator IDs, and capability IDs never enter Redis.
+        let pubDigest: string
+        let creatorDigest: string
+        let capDigest: string | undefined
+        try {
+          pubDigest = computeKeyedEmailIdentifier({
+            store: 'redis-ratelimit',
+            namespace: 'pub',
+            value: target.slug,
+          })
+          creatorDigest = computeKeyedEmailIdentifier({
+            store: 'redis-ratelimit',
+            namespace: 'creator',
+            value: creatorScope,
+          })
+          capDigest = capabilityId
+            ? computeKeyedEmailIdentifier({
+                store: 'redis-ratelimit',
+                namespace: 'cap',
+                value: capabilityId,
+              })
+            : undefined
+        } catch (keyError) {
+          logger.error(
+            'Email identifier hashing key unavailable (failing closed)',
+            keyError instanceof Error ? keyError.message : 'Unknown error'
+          )
+          return jsonNoStore(
+            {
+              success: false,
+              code: 'RATE_LIMITER_UNAVAILABLE',
+              error: 'Email rate limiting is temporarily unavailable. Please try again shortly.',
+            },
+            { status: 503, varyAuth: true }
+          )
+        }
+
         const scopedChecks: Array<{
           limiter: (typeof rateLimiters)[keyof typeof rateLimiters]
           identifier: string
@@ -179,20 +212,20 @@ export async function POST(request: Request) {
         }> = [
           {
             limiter: rateLimiters.emailPerPublication,
-            identifier: `email:pub:${target.slug}`,
+            identifier: `email:pub:${pubDigest}`,
             error: 'Too many email invites sent for this WishBloom recently. Please try again later.',
           },
           {
             limiter: rateLimiters.emailPerCreator,
-            identifier: `email:creator:${hashBurstKey(creatorScope)}`,
+            identifier: `email:creator:${creatorDigest}`,
             error: 'Too many email invites sent from this account recently. Please try again later.',
           },
         ]
 
-        if (capabilityId) {
+        if (capDigest) {
           scopedChecks.push({
             limiter: rateLimiters.emailPerCapability,
-            identifier: `email:cap:${hashBurstKey(capabilityId)}`,
+            identifier: `email:cap:${capDigest}`,
             error: 'Too many email retries for this sharing token. Please try again later.',
           })
         }

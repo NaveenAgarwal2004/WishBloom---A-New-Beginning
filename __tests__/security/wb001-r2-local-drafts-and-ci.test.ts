@@ -78,6 +78,7 @@ let mockSessionState: {
 
 const mockToastFn = jest.fn()
 const mockSignOutFn = jest.fn(async (...args: unknown[]) => ({ url: '/', args }))
+const mockGetCsrfTokenFn = jest.fn(async () => 'csrf_test_token_r2')
 
 jest.mock('react', () => {
   const actual = jest.requireActual('react') as typeof import('react')
@@ -129,6 +130,7 @@ jest.mock('next-auth/react', () => ({
   useSession: () => mockSessionState,
   signIn: jest.fn(),
   signOut: (...args: unknown[]) => mockSignOutFn(...args),
+  getCsrfToken: () => mockGetCsrfTokenFn(),
   SessionProvider: ({ children }: { children: unknown }) => children,
 }))
 
@@ -219,6 +221,7 @@ describe('WB-001-R2: Browser-Local Draft Privacy & CI Safeguards', () => {
     useWishBloomStore.getState().resetStore()
     mockToastFn.mockClear()
     mockSignOutFn.mockClear()
+    mockGetCsrfTokenFn.mockClear()
     mockSessionState = { data: null, status: 'unauthenticated' }
 
     memoryStorage = createMemoryStorage()
@@ -598,10 +601,37 @@ describe('WB-001-R2: Browser-Local Draft Privacy & CI Safeguards', () => {
         return el.props?.children ? findSignOutClick(el.props.children) : null
       }
 
-      const tree = Navigation()
-      const handleSignOut = findSignOutClick(tree)
-      expect(handleSignOut).toBeTruthy()
-      await handleSignOut!()
+      const origFetch = global.fetch
+      const signoutFetchMock = jest.fn<typeof fetch>(
+        async () =>
+          new Response(JSON.stringify({ url: 'http://localhost:3000/' }), {
+            status: 200,
+            headers: { 'Content-Type': 'application/json' },
+          })
+      )
+      global.fetch = signoutFetchMock
+
+      try {
+        const tree = Navigation()
+        const handleSignOut = findSignOutClick(tree)
+        expect(handleSignOut).toBeTruthy()
+        await handleSignOut!()
+
+        expect(mockGetCsrfTokenFn).toHaveBeenCalledTimes(1)
+        expect(signoutFetchMock).toHaveBeenCalledWith(
+          '/api/auth/signout',
+          expect.objectContaining({
+            method: 'POST',
+            credentials: 'include',
+            cache: 'no-store',
+          })
+        )
+        const calledInit = signoutFetchMock.mock.calls[0]?.[1]
+        expect(String(calledInit?.body)).toContain('csrfToken=csrf_test_token_r2')
+        expect(String(calledInit?.body)).toContain('json=true')
+      } finally {
+        global.fetch = origFetch
+      }
 
       expect(useWishBloomStore.getState().recipientName).toBe('')
       expect(memoryStorage.getItem(LEGACY_STORAGE_KEY)).toBeNull()
@@ -614,7 +644,6 @@ describe('WB-001-R2: Browser-Local Draft Privacy & CI Safeguards', () => {
       expect(memoryStorage.getItem('unrelated-preference')).toBe('keep-me')
 
       expect(deletedCacheNames).toEqual(expect.arrayContaining([...SENSITIVE_CACHE_NAMES]))
-      expect(mockSignOutFn).toHaveBeenCalledWith({ callbackUrl: '/' })
     })
   })
 

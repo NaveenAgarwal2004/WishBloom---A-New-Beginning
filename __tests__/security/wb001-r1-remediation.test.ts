@@ -374,10 +374,12 @@ jest.mock('next/navigation', () => ({
 const mockSignOut = jest.fn(async (opts?: unknown) => {
   void opts
 })
+const mockGetCsrfToken = jest.fn(async () => 'csrf_test_token_r1')
 jest.mock('next-auth/react', () => ({
   __esModule: true,
   signIn: jest.fn(),
   signOut: (opts?: unknown) => mockSignOut(opts),
+  getCsrfToken: () => mockGetCsrfToken(),
   useSession: () => ({
     data: { user: { name: 'Tester', email: 'tester@example.com' } },
     status: 'authenticated',
@@ -1108,11 +1110,48 @@ describe('WB-001-R1 Remediation Verification Suite', () => {
         return el.props?.children ? findTestIdHandler(el.props.children) : null
       }
 
-      const navTree = Navigation()
-      const signOutHandler = findTestIdHandler(navTree)
-      expect(signOutHandler).toBeTruthy()
-      await signOutHandler!()
-      expect(mockSignOut).toHaveBeenCalledWith({ callbackUrl: '/' })
+      const useStateSpy = jest
+        .spyOn(React, 'useState')
+        .mockImplementation(((initial?: unknown) => [
+          typeof initial === 'function' ? (initial as () => unknown)() : initial,
+          jest.fn(),
+        ]) as unknown as typeof React.useState)
+      const useRefSpy = jest
+        .spyOn(React, 'useRef')
+        .mockImplementation(((initial?: unknown) => ({ current: initial })) as unknown as typeof React.useRef)
+
+      const origFetch = global.fetch
+      const signoutFetchMock = jest.fn<typeof fetch>(
+        async () =>
+          new Response(JSON.stringify({ url: 'http://localhost:3000/' }), {
+            status: 200,
+            headers: { 'Content-Type': 'application/json' },
+          })
+      )
+      global.fetch = signoutFetchMock
+
+      try {
+        const navTree = Navigation()
+        const signOutHandler = findTestIdHandler(navTree)
+        expect(signOutHandler).toBeTruthy()
+        await signOutHandler!()
+        expect(mockGetCsrfToken).toHaveBeenCalledTimes(1)
+        expect(signoutFetchMock).toHaveBeenCalledWith(
+          '/api/auth/signout',
+          expect.objectContaining({
+            method: 'POST',
+            credentials: 'include',
+            cache: 'no-store',
+          })
+        )
+        const calledInit = signoutFetchMock.mock.calls[0]?.[1]
+        expect(String(calledInit?.body)).toContain('csrfToken=csrf_test_token_r1')
+        expect(String(calledInit?.body)).toContain('json=true')
+      } finally {
+        global.fetch = origFetch
+        useStateSpy.mockRestore()
+        useRefSpy.mockRestore()
+      }
     })
   })
 

@@ -3,9 +3,13 @@
 import { SessionContext, SessionProvider, useSession } from 'next-auth/react'
 import { ReactNode, useEffect, useMemo, useRef, useState } from 'react'
 import {
+  type CrossTabInvalidationMeta,
   type SessionScopeInput,
+  type StorageScope,
   abortRegisteredDraftRequests,
   clearLocalDraftsOnSignOut,
+  getScopedDraftKey,
+  getScopedStorageKey,
   isClientSessionTagRevoked,
   markClientSessionTagRevoked,
   resolveSessionStorageScope,
@@ -21,6 +25,75 @@ interface RawSessionShape {
   authError?: string
 }
 
+export type CrossTabAction =
+  | { kind: 'ignore' }
+  | { kind: 'revoke-stale-tag-only'; revokedTag: string }
+  | { kind: 'abort-drafts-only' }
+  | { kind: 'apply-signout'; revokedTag?: string }
+
+/**
+ * Determine how an active tab should react to a cross-tab invalidation event.
+ * - Delayed sign-out events carrying an older sessionTag only mark that old tag
+ *   revoked and never suppress or clear a newer authenticated session.
+ * - Untagged legacy sign-out events stamped before the current session was observed
+ *   are ignored.
+ * - Generic 'storage-cleared' and 'account-switch' events never revoke sessions,
+ *   wipe unrelated partitions, or force the scope to 'anonymous'.
+ */
+export function classifyCrossTabInvalidation(params: {
+  eventType: string
+  meta?: CrossTabInvalidationMeta
+  activeTag?: string
+  activeScope: StorageScope
+  sessionObservedAt: number
+}): CrossTabAction {
+  const { eventType, meta, activeTag, activeScope, sessionObservedAt } = params
+
+  if (eventType === 'sign-out') {
+    const incomingTag = meta?.revokedTag?.trim() || undefined
+
+    if (incomingTag) {
+      if (activeTag && activeTag !== incomingTag) {
+        return { kind: 'revoke-stale-tag-only', revokedTag: incomingTag }
+      }
+      return { kind: 'apply-signout', revokedTag: incomingTag }
+    }
+
+    if (
+      activeTag &&
+      typeof meta?.ts === 'number' &&
+      sessionObservedAt > 0 &&
+      meta.ts < sessionObservedAt
+    ) {
+      return { kind: 'ignore' }
+    }
+
+    return { kind: 'apply-signout' }
+  }
+
+  if (eventType === 'account-switch') {
+    return { kind: 'abort-drafts-only' }
+  }
+
+  if (eventType === 'storage-cleared') {
+    const clearedKey = meta?.clearedKey
+    if (clearedKey === null || clearedKey === undefined) {
+      return { kind: 'abort-drafts-only' }
+    }
+    const activeStorageKey = getScopedStorageKey(activeScope)
+    const activeDraftKey = getScopedDraftKey(activeScope)
+    if (
+      (activeStorageKey && clearedKey === activeStorageKey) ||
+      (activeDraftKey && clearedKey === activeDraftKey)
+    ) {
+      return { kind: 'abort-drafts-only' }
+    }
+    return { kind: 'ignore' }
+  }
+
+  return { kind: 'ignore' }
+}
+
 function AuthSessionGuard({ children }: { children: ReactNode }) {
   const rawSession = useSession()
   const [suppressionState, setSuppressionState] = useState<{
@@ -32,14 +105,11 @@ function AuthSessionGuard({ children }: { children: ReactNode }) {
   })
   const latestDataRef = useRef<RawSessionShape | null | undefined>(undefined)
   const latestTagRef = useRef<string | undefined>(undefined)
+  const latestScopeRef = useRef<StorageScope>('loading')
+  const latestSessionObservedAtRef = useRef<number>(0)
 
   const rawData = rawSession.data as RawSessionShape | null | undefined
   const currentTag = typeof rawData?.sessionTag === 'string' ? rawData.sessionTag : undefined
-
-  useEffect(() => {
-    latestDataRef.current = rawData
-    latestTagRef.current = currentTag
-  }, [rawData, currentTag])
 
   const shouldSuppressSession = useMemo(() => {
     if (suppressionState.tick < 0 || !rawData) return false
@@ -68,6 +138,20 @@ function AuthSessionGuard({ children }: { children: ReactNode }) {
   const nextScope = resolveSessionStorageScope(sessionData, effectiveStatus)
 
   useEffect(() => {
+    const prevTag = latestTagRef.current
+    const prevUser = latestDataRef.current?.user
+    latestDataRef.current = rawData
+    latestTagRef.current = currentTag
+    latestScopeRef.current = nextScope
+
+    if (!rawData?.user) {
+      latestSessionObservedAtRef.current = 0
+    } else if (prevTag !== currentTag || prevUser !== rawData.user) {
+      latestSessionObservedAtRef.current = Date.now()
+    }
+  }, [rawData, currentTag, nextScope])
+
+  useEffect(() => {
     if (nextScope === 'loading') return
 
     void syncClientDraftScope({
@@ -78,29 +162,49 @@ function AuthSessionGuard({ children }: { children: ReactNode }) {
   }, [nextScope])
 
   useEffect(() => {
-    const recordRevocation = (revokedTag?: string, isSignOut?: boolean) => {
+    const applyRevocationForActiveSession = (revokedTag?: string) => {
       if (revokedTag) {
         markClientSessionTagRevoked(revokedTag)
       }
-      if (latestTagRef.current) {
+      if (!revokedTag && latestTagRef.current) {
         markClientSessionTagRevoked(latestTagRef.current)
       }
       setSuppressionState((prev) => ({
         tick: prev.tick + 1,
-        revokedFallbackObject:
-          isSignOut && !latestTagRef.current ? latestDataRef.current : prev.revokedFallbackObject,
+        revokedFallbackObject: !latestTagRef.current
+          ? latestDataRef.current
+          : prev.revokedFallbackObject,
       }))
     }
 
-    const handleInvalidation = (eventType: string, meta?: { revokedTag?: string }) => {
-      const isSignOut = eventType === 'sign-out' || eventType === 'storage-cleared'
-      recordRevocation(meta?.revokedTag, isSignOut)
+    const handleInvalidation = (eventType: string, meta?: CrossTabInvalidationMeta) => {
+      const action = classifyCrossTabInvalidation({
+        eventType,
+        meta,
+        activeTag: latestTagRef.current,
+        activeScope: latestScopeRef.current,
+        sessionObservedAt: latestSessionObservedAtRef.current,
+      })
 
+      if (action.kind === 'ignore') {
+        return
+      }
+
+      if (action.kind === 'revoke-stale-tag-only') {
+        markClientSessionTagRevoked(action.revokedTag)
+        setSuppressionState((prev) => ({ ...prev, tick: prev.tick + 1 }))
+        return
+      }
+
+      if (action.kind === 'abort-drafts-only') {
+        abortRegisteredDraftRequests()
+        return
+      }
+
+      applyRevocationForActiveSession(action.revokedTag)
       abortRegisteredDraftRequests()
       useWishBloomStore.getState().resetStore()
-      if (isSignOut) {
-        clearLocalDraftsOnSignOut()
-      }
+      clearLocalDraftsOnSignOut()
 
       void syncClientDraftScope({
         nextScope: 'anonymous',
@@ -113,7 +217,13 @@ function AuthSessionGuard({ children }: { children: ReactNode }) {
     })
 
     const unsubLocalSignOut = subscribeLocalSignOut((revokedTag) => {
-      recordRevocation(revokedTag, true)
+      const activeTag = latestTagRef.current
+      if (revokedTag && activeTag && revokedTag !== activeTag) {
+        markClientSessionTagRevoked(revokedTag)
+        setSuppressionState((prev) => ({ ...prev, tick: prev.tick + 1 }))
+        return
+      }
+      applyRevocationForActiveSession(revokedTag)
     })
 
     return () => {

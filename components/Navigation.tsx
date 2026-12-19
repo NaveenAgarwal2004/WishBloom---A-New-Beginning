@@ -1,13 +1,26 @@
 'use client'
 
+import { useRef, useState } from 'react'
 import Link from 'next/link'
 import Image from 'next/image'
-import { useSession, signIn, signOut } from 'next-auth/react'
+import { useSession, signIn } from 'next-auth/react'
 import { usePathname } from 'next/navigation'
 import { Button } from '@/components/ui/button'
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+} from '@/components/ui/dialog'
 import { LayoutDashboard, Plus, LogIn, LogOut, User, Home } from 'lucide-react'
 import { clearSensitiveBrowserCaches } from '@/lib/cache-cleanup'
-import { resetClientDraftsForSignOut } from '@/lib/local-draft-storage'
+import {
+  abortRegisteredDraftRequests,
+  resetClientDraftsForSignOut,
+} from '@/lib/local-draft-storage'
+import { executeVerifiedSignOut } from '@/lib/client-signout'
 import useWishBloomStore from '@/store/useWishBloomStore'
 import DraftTransitionModals, {
   requestIntentionalAnonymousSignIn,
@@ -23,12 +36,42 @@ export default function Navigation() {
   const { data: session, status } = useSession()
   const isLoading = status === 'loading'
   const pathname = usePathname()
+  const [isSigningOut, setIsSigningOut] = useState(false)
+  const [signOutError, setSignOutError] = useState<string | null>(null)
+  const signOutInFlightRef = useRef(false)
 
   const performCleanSignOut = async () => {
-    const sessionTag = (session as { sessionTag?: string } | null | undefined)?.sessionTag
-    resetClientDraftsForSignOut(() => useWishBloomStore.getState().resetStore(), sessionTag)
-    await clearSensitiveBrowserCaches()
-    await signOut({ callbackUrl: '/' })
+    if (signOutInFlightRef.current) {
+      return
+    }
+    signOutInFlightRef.current = true
+    setIsSigningOut(true)
+    setSignOutError(null)
+
+    try {
+      const sessionTag = (session as { sessionTag?: string } | null | undefined)?.sessionTag
+      const result = await executeVerifiedSignOut({
+        callbackUrl: '/',
+        onBeforeRequest: () => abortRegisteredDraftRequests(),
+      })
+
+      if (!result.ok) {
+        setSignOutError(result.error)
+        return
+      }
+
+      // Only clear local drafts, suppress client session state, broadcast cross-tab
+      // sign-out, purge sensitive caches, and redirect after server revocation succeeds.
+      resetClientDraftsForSignOut(() => useWishBloomStore.getState().resetStore(), sessionTag)
+      await clearSensitiveBrowserCaches()
+
+      if (typeof window !== 'undefined' && typeof window.location?.assign === 'function') {
+        window.location.assign(result.redirectUrl)
+      }
+    } finally {
+      signOutInFlightRef.current = false
+      setIsSigningOut(false)
+    }
   }
 
   const handleSignOut = async () => {
@@ -124,11 +167,14 @@ export default function Navigation() {
                           variant="ghost"
                           size="sm"
                           onClick={handleSignOut}
+                          disabled={isSigningOut}
                           className="gap-2 font-heading text-warmCream-700 hover:text-sepiaInk"
                           data-testid="nav-signout-btn"
                         >
                           <LogOut size={18} />
-                          <span className="hidden sm:inline">Sign Out</span>
+                          <span className="hidden sm:inline">
+                            {isSigningOut ? 'Signing Out...' : 'Sign Out'}
+                          </span>
                         </Button>
                       </div>
                     </>
@@ -239,6 +285,51 @@ export default function Navigation() {
         </div>
       </nav>
       <DraftTransitionModals />
+      <Dialog
+        open={Boolean(signOutError)}
+        onOpenChange={(open) => {
+          if (!open && !isSigningOut) {
+            setSignOutError(null)
+          }
+        }}
+      >
+        <DialogContent
+          role="alertdialog"
+          className="bg-warmCream-50 border-warmCream-300 text-sepiaInk"
+          data-testid="signout-error-dialog"
+        >
+          <DialogHeader>
+            <DialogTitle className="font-heading text-h5">
+              Sign-out did not complete
+            </DialogTitle>
+            <DialogDescription className="font-body text-warmCream-700" role="alert">
+              {signOutError}
+            </DialogDescription>
+          </DialogHeader>
+          <DialogFooter className="flex flex-col sm:flex-row gap-2 sm:justify-end">
+            <Button
+              type="button"
+              variant="outline"
+              onClick={() => setSignOutError(null)}
+              disabled={isSigningOut}
+              data-testid="signout-error-cancel-btn"
+            >
+              Stay Signed In
+            </Button>
+            <Button
+              type="button"
+              onClick={() => {
+                void performCleanSignOut()
+              }}
+              disabled={isSigningOut}
+              className="bg-burntSienna text-warmCream-50 hover:bg-burntSienna/90"
+              data-testid="signout-retry-btn"
+            >
+              {isSigningOut ? 'Retrying...' : 'Retry Sign Out'}
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
     </>
   )
 }

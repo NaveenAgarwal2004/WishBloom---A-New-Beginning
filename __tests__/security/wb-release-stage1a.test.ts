@@ -101,6 +101,26 @@ function makeQuery<T>(resolver: () => T) {
 
 function createCollectionMock(store: DocRecord[]) {
   return {
+    collection: {
+      async indexes() {
+        return [
+          {
+            name: 'uniqueUrl_1',
+            unique: true,
+            key: { uniqueUrl: 1 },
+          },
+          {
+            name: 'wishbloom_idempotency_owner_creation_unique',
+            unique: true,
+            key: { 'idempotency.ownerScope': 1, 'idempotency.creationId': 1 },
+            partialFilterExpression: {
+              'idempotency.ownerScope': { $type: 'string' },
+              'idempotency.creationId': { $type: 'string' },
+            },
+          },
+        ]
+      },
+    },
     async exists(filter: Record<string, unknown>) {
       const match = store.find((d) => matchesFilter(d, filter))
       return match ? { _id: match._id } : null
@@ -467,7 +487,11 @@ describe('WishBloom Stage 1A Security, Email Capability, Privacy & Legacy Compat
       const createRes = await createWishBloom(
         makeRequest('/api/wishblooms', {
           method: 'POST',
-          body: makeValidCreatePayload(),
+          body: {
+            ...makeValidCreatePayload(),
+            creationId: `cr_${'a'.repeat(48)}`,
+            creationCapability: `ap_${'b'.repeat(64)}`,
+          },
         })
       )
       expect(createRes.status).toBe(201)
@@ -614,7 +638,10 @@ describe('WishBloom Stage 1A Security, Email Capability, Privacy & Legacy Compat
       const createRes = await createWishBloom(
         makeRequest('/api/wishblooms', {
           method: 'POST',
-          body: makeValidCreatePayload(),
+          body: {
+            ...makeValidCreatePayload(),
+            creationId: `cr_${'c'.repeat(48)}`,
+          },
         })
       )
       const created = await createRes.json()

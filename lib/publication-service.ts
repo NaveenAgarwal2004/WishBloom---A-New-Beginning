@@ -13,62 +13,125 @@ import { issueEmailShareToken } from './email-capability'
 import { logger } from './logger'
 
 export const PUBLICATION_IDEMPOTENCY_INDEX_NAME = 'wishbloom_idempotency_owner_creation_unique'
+export const PUBLICATION_UNIQUE_URL_INDEX_NAME = 'uniqueUrl_1'
 export const PUBLICATION_SOURCE_DRAFT_INDEX_NAME = 'wishbloom_owner_source_draft'
 
-const INDEX_CHECK_CACHE_TTL_MS = 60_000
-let lastVerifiedIndexAt = 0
-
+/**
+ * Retained strictly as a no-op export for test compatibility; index checks always
+ * query MongoDB live so missing or altered indexes fail closed on warm servers too.
+ */
 export function resetPublicationIndexCheckCacheForTesting(): void {
-  lastVerifiedIndexAt = 0
+  // Intentionally no cached state
 }
 
-export interface PublicationIdempotencyIndexSpec {
+export interface PublicationIndexSpec {
   name?: string
   unique?: boolean
+  sparse?: boolean
+  hidden?: boolean
+  expireAfterSeconds?: number
   key?: Record<string, unknown>
   partialFilterExpression?: Record<string, unknown>
+  collation?: Record<string, unknown>
 }
 
-export function isValidPublicationIdempotencyIndex(idx: PublicationIdempotencyIndexSpec): boolean {
+export type PublicationIdempotencyIndexSpec = PublicationIndexSpec
+
+function hasCompatibleBinaryCollation(collation?: Record<string, unknown>): boolean {
+  if (collation === undefined) return true
+  if (!collation || typeof collation !== 'object') return false
+  const keys = Object.keys(collation)
+  if (keys.length === 0) return true
+  return keys.length === 1 && collation.locale === 'simple'
+}
+
+function isStrictlyTypeStringFilter(entry: unknown): boolean {
+  if (!entry || typeof entry !== 'object' || Array.isArray(entry)) return false
+  const keys = Object.keys(entry as Record<string, unknown>)
+  return keys.length === 1 && (entry as { $type?: unknown }).$type === 'string'
+}
+
+/**
+ * Strictly validate the partial unique index backing publication idempotency:
+ * - exact index name (`wishbloom_idempotency_owner_creation_unique`)
+ * - unique: true, non-sparse, non-hidden, non-TTL, simple/default collation
+ * - exact ordered key `{ 'idempotency.ownerScope': 1, 'idempotency.creationId': 1 }`
+ * - exact 2-key `partialFilterExpression` requiring strictly `{ $type: 'string' }`
+ *   on both fields (rejects restrictive filters like `isArchived: false`).
+ */
+export function isValidPublicationIdempotencyIndex(idx: PublicationIndexSpec): boolean {
+  if (idx.name !== PUBLICATION_IDEMPOTENCY_INDEX_NAME) return false
   if (idx.unique !== true) return false
+  if (idx.sparse === true || idx.hidden === true) return false
+  if (idx.expireAfterSeconds !== undefined) return false
+  if (!hasCompatibleBinaryCollation(idx.collation)) return false
+
   const key = idx.key
   if (!key || typeof key !== 'object') return false
-  const keys = Object.keys(key)
+  const keyNames = Object.keys(key)
   if (
-    keys.length !== 2 ||
+    keyNames.length !== 2 ||
+    keyNames[0] !== 'idempotency.ownerScope' ||
+    keyNames[1] !== 'idempotency.creationId' ||
     key['idempotency.ownerScope'] !== 1 ||
     key['idempotency.creationId'] !== 1
   ) {
     return false
   }
+
   const partial = idx.partialFilterExpression
   if (!partial || typeof partial !== 'object') return false
-  const scopeFilter = partial['idempotency.ownerScope'] as { $type?: unknown } | undefined
-  const creationFilter = partial['idempotency.creationId'] as { $type?: unknown } | undefined
-  if (scopeFilter?.$type !== 'string' || creationFilter?.$type !== 'string') {
+  const partialKeys = Object.keys(partial)
+  if (partialKeys.length !== 2) return false
+  if (
+    !isStrictlyTypeStringFilter(partial['idempotency.ownerScope']) ||
+    !isStrictlyTypeStringFilter(partial['idempotency.creationId'])
+  ) {
     return false
   }
   return true
 }
 
 /**
- * Verify that MongoDB enforces the partial unique index backing publication
- * idempotency before allowing idempotent writes. Never caches failures so
- * recovery takes effect immediately once indexes are provisioned.
+ * Strictly validate the unique slug index backing `uniqueUrl`:
+ * - exact index name (`uniqueUrl_1`)
+ * - unique: true, non-sparse, non-hidden, non-TTL, simple/default collation
+ * - no partialFilterExpression
+ * - exact key `{ uniqueUrl: 1 }`.
  */
-export async function assertPublicationIdempotencyIndex(options?: {
-  force?: boolean
-}): Promise<{ ok: true } | { ok: false; code: 'PUBLICATION_IDEMPOTENCY_UNAVAILABLE'; error: string }> {
-  const now = Date.now()
-  if (!options?.force && lastVerifiedIndexAt > 0 && now - lastVerifiedIndexAt < INDEX_CHECK_CACHE_TTL_MS) {
-    return { ok: true }
+export function isValidUniqueUrlIndex(idx: PublicationIndexSpec): boolean {
+  if (idx.name !== PUBLICATION_UNIQUE_URL_INDEX_NAME) return false
+  if (idx.unique !== true) return false
+  if (idx.sparse === true || idx.hidden === true) return false
+  if (idx.expireAfterSeconds !== undefined) return false
+  if (!hasCompatibleBinaryCollation(idx.collation)) return false
+  if (idx.partialFilterExpression && Object.keys(idx.partialFilterExpression).length > 0) {
+    return false
   }
+  const key = idx.key
+  if (!key || typeof key !== 'object') return false
+  const keyNames = Object.keys(key)
+  return keyNames.length === 1 && keyNames[0] === 'uniqueUrl' && key.uniqueUrl === 1
+}
 
+/**
+ * Verify live against MongoDB (no stale success cache) that BOTH the partial
+ * unique idempotency index AND the unique `uniqueUrl` index exist with exact
+ * safe specifications before permitting any publication write.
+ */
+export async function assertPublicationIdempotencyIndex(): Promise<
+  { ok: true } | { ok: false; code: 'PUBLICATION_IDEMPOTENCY_UNAVAILABLE'; error: string }
+> {
   try {
-    const indexes = (await WishBloom.collection.indexes()) as PublicationIdempotencyIndexSpec[]
-    const valid = Array.isArray(indexes) && indexes.some((idx) => isValidPublicationIdempotencyIndex(idx))
-    if (!valid) {
-      logger.error('Publication idempotency unique index is missing or misconfigured')
+    const indexes = (await WishBloom.collection.indexes()) as PublicationIndexSpec[]
+    const hasIdempotencyIndex =
+      Array.isArray(indexes) && indexes.some((idx) => isValidPublicationIdempotencyIndex(idx))
+    const hasUniqueUrlIndex =
+      Array.isArray(indexes) && indexes.some((idx) => isValidUniqueUrlIndex(idx))
+    if (!hasIdempotencyIndex || !hasUniqueUrlIndex) {
+      logger.error(
+        `Required publication unique index is missing or misconfigured (idempotency=${hasIdempotencyIndex}, uniqueUrl=${hasUniqueUrlIndex})`
+      )
       return {
         ok: false,
         code: 'PUBLICATION_IDEMPOTENCY_UNAVAILABLE',
@@ -76,11 +139,10 @@ export async function assertPublicationIdempotencyIndex(options?: {
           'Publishing is temporarily unavailable while uniqueness protections are verified. Your draft remains safely saved.',
       }
     }
-    lastVerifiedIndexAt = now
     return { ok: true }
   } catch (error) {
     logger.error(
-      'Unable to verify publication idempotency index',
+      'Unable to verify publication unique indexes',
       error instanceof Error ? error.message : 'Unknown error'
     )
     return {
@@ -385,6 +447,52 @@ function resolveExistingPublicationConflictOrReplay(params: {
 }
 
 /**
+ * Durably record the owner-scoped `idempotency.sourceDraftId` association on the
+ * authoritative WishBloom BEFORE deleting a published draft, so retries after
+ * draft deletion always resolve the same publication even when direct publish won
+ * the cross-endpoint race.
+ */
+export async function persistDraftAssociationOnWishBloom(params: {
+  owner: VerifiedOwner
+  wishbloomId: string
+  draftId: string
+}): Promise<{ ok: true } | { ok: false; error: string }> {
+  const ownerFilter = buildVerifiedOwnerFilter(params.owner)
+  const updateRes = await WishBloom.updateOne(
+    {
+      _id: params.wishbloomId,
+      ...ownerFilter,
+      $or: [
+        { 'idempotency.sourceDraftId': { $exists: false } },
+        { 'idempotency.sourceDraftId': null },
+        { 'idempotency.sourceDraftId': params.draftId },
+      ],
+    },
+    { $set: { 'idempotency.sourceDraftId': params.draftId } }
+  )
+
+  if ((updateRes?.matchedCount ?? 0) >= 1) {
+    return { ok: true }
+  }
+
+  const existing = (await WishBloom.findOne({
+    _id: params.wishbloomId,
+    ...ownerFilter,
+  })
+    .select('idempotency.sourceDraftId')
+    .lean()) as { idempotency?: { sourceDraftId?: string } } | null
+
+  if (existing?.idempotency?.sourceDraftId === params.draftId) {
+    return { ok: true }
+  }
+
+  return {
+    ok: false,
+    error: 'Unable to link published WishBloom to this draft before cleanup.',
+  }
+}
+
+/**
  * Look up an already-published WishBloom originating from a specific draft ID
  * (scoped strictly to the verified authenticated owner) so retries after draft
  * finalization/removal return the original publication without duplicating or
@@ -577,59 +685,6 @@ export async function publishWishBloomIdempotently(params: {
         continue
       }
 
-      throw error
-    }
-  }
-
-  return {
-    ok: false,
-    status: 500,
-    code: 'UNIQUE_URL_EXHAUSTED',
-    error: 'Failed to generate unique URL',
-  }
-}
-
-/**
- * Legacy one-shot publication path used strictly when older direct API clients
- * omit `creationId` (not claimed as idempotent).
- */
-export async function publishLegacyOneShotWishBloom(params: {
-  data: CreateWishBloomInput
-  owner: VerifiedOwner | null
-}): Promise<PublishWishBloomResult> {
-  let attempts = 0
-  while (attempts < 5) {
-    const uniqueUrl = nanoid(10)
-    const publicationData = buildServerPublicationData({
-      data: params.data,
-      owner: params.owner,
-      createdVia: 'direct',
-      uniqueUrl,
-    })
-
-    try {
-      const created = await WishBloom.create(publicationData)
-      const capabilityScope = params.owner ? params.owner.ownerKey : 'anonymous'
-      return {
-        ok: true,
-        status: 201,
-        replayed: false,
-        wishbloom: {
-          id: String(created._id),
-          uniqueUrl: created.uniqueUrl,
-          createdDate: created.createdDate,
-          ownershipType: created.ownership?.type === 'authenticated' ? 'authenticated' : 'anonymous',
-          emailCapabilityToken: issueEmailShareToken({
-            uniqueUrl: created.uniqueUrl,
-            scope: capabilityScope,
-          }),
-        },
-      }
-    } catch (error) {
-      if (classifyMongoDuplicateKeyError(error) === 'uniqueUrl') {
-        attempts += 1
-        continue
-      }
       throw error
     }
   }

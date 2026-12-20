@@ -1,0 +1,882 @@
+#!/usr/bin/env node
+/**
+ * Reproducible, strictly isolated real-MongoDB integration & outage verification
+ * runner for WishBloom Stage 1C / 1C-R1.
+ *
+ * Usage (CI or local isolated MongoDB):
+ *   WISHBLOOM_E2E_ISOLATED=true \
+ *   MONGODB_URI=mongodb://127.0.0.1:27017/wishbloom_ci_integration \
+ *   DB_NAME=wishbloom_ci_integration \
+ *   ... (synthetic external service values only) ...
+ *   node scripts/verify-stage1c-integration.mjs
+ */
+
+import { spawn } from 'node:child_process'
+import crypto from 'node:crypto'
+import fs from 'node:fs'
+import net from 'node:net'
+import path from 'node:path'
+import { fileURLToPath } from 'node:url'
+import { createRequire } from 'node:module'
+
+const __dirname = path.dirname(fileURLToPath(import.meta.url))
+const REPO = path.resolve(__dirname, '..')
+const require = createRequire(path.join(REPO, 'package.json'))
+const { MongoClient, ObjectId } = require('mongodb')
+
+const ISOLATED_DB_PATTERN = /^(wishbloom_(ci_[a-z0-9_]+|test[a-z0-9_]*|e2e[a-z0-9_]*)|test)$/i
+const ISOLATED_MONGO_PATTERN =
+  /^mongodb:\/\/(127\.0\.0\.1|localhost|mongodb)(:\d+)?\/(wishbloom_(ci_[a-z0-9_]+|test[a-z0-9_]*|e2e[a-z0-9_]*)|test)(\?.*)?$/i
+const REMOTE_HOST_PATTERN =
+  /(mongodb\+srv:\/\/|\.mongodb\.net|wishblooms\.in|\.vercel\.app|\.netlify\.app|\.upstash\.io)/i
+const SYNTHETIC_PREFIX = /^(ci-|test-|local-|dummy-|mock-|isolated-)/i
+const SENTINELS = new Set(['isolated-disabled', 'ci-disabled', 'test-disabled'])
+
+function assert(cond, msg) {
+  if (!cond) throw new Error(`ASSERTION FAILED: ${msg}`)
+}
+
+function validateStrictIsolation(env) {
+  const isolated =
+    env.WISHBLOOM_E2E_ISOLATED === 'true' ||
+    env.WISHBLOOM_E2E_ISOLATED === '1' ||
+    env.CI === 'true'
+  if (!isolated) {
+    throw new Error(
+      'Blocked: WISHBLOOM_E2E_ISOLATED=true (or CI=true) is required to run real-MongoDB integration tests.'
+    )
+  }
+
+  const uri = (env.MONGODB_URI || '').trim()
+  const dbName = (env.DB_NAME || '').trim()
+  if (!uri || REMOTE_HOST_PATTERN.test(uri) || !ISOLATED_MONGO_PATTERN.test(uri)) {
+    throw new Error(
+      'Blocked: MONGODB_URI must point to an isolated local/CI MongoDB database (wishbloom_test, wishbloom_e2e*, or wishbloom_ci_*).'
+    )
+  }
+  if (!dbName || !ISOLATED_DB_PATTERN.test(dbName)) {
+    throw new Error(
+      'Blocked: DB_NAME must explicitly name an isolated test database, never production wishbloom.'
+    )
+  }
+  const uriDb = new URL(uri).pathname.replace(/^\/+/, '').trim()
+  if (uriDb !== dbName) {
+    throw new Error(`Blocked: DB_NAME (${dbName}) does not match MONGODB_URI path (${uriDb}).`)
+  }
+
+  const guarded = [
+    'CLOUDINARY_CLOUD_NAME',
+    'CLOUDINARY_API_KEY',
+    'CLOUDINARY_API_SECRET',
+    'BREVO_API_KEY',
+    'GEMINI_API_KEY',
+    'UPSTASH_REDIS_REST_TOKEN',
+    'GOOGLE_CLIENT_ID',
+    'GOOGLE_CLIENT_SECRET',
+    'ADMIN_OWNER_KEYS',
+  ]
+  for (const key of guarded) {
+    const val = (env[key] || '').trim()
+    if (!val) continue
+    if (!SENTINELS.has(val) && !SYNTHETIC_PREFIX.test(val)) {
+      throw new Error(
+        `Blocked: ${key} must be empty or a synthetic isolated value (never a live credential).`
+      )
+    }
+  }
+
+  return { uri, dbName }
+}
+
+/**
+ * Lightweight loopback TCP proxy placed between `next start` and isolated MongoDB
+ * so genuine connection outages and recoveries can be tested identically on Linux CI
+ * and Windows without killing shared service containers.
+ */
+function createMongoTcpProxy(targetHost, targetPort) {
+  let enabled = true
+  const sockets = new Set()
+
+  const server = net.createServer((client) => {
+    if (!enabled) {
+      client.destroy()
+      return
+    }
+    const upstream = net.createConnection({ host: targetHost, port: targetPort })
+    sockets.add(client)
+    sockets.add(upstream)
+    const cleanup = () => {
+      sockets.delete(client)
+      sockets.delete(upstream)
+    }
+    client.on('error', () => upstream.destroy())
+    upstream.on('error', () => client.destroy())
+    client.on('close', cleanup)
+    upstream.on('close', cleanup)
+    client.pipe(upstream)
+    upstream.pipe(client)
+  })
+
+  return {
+    async start() {
+      await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve))
+      return server.address().port
+    },
+    dropAll() {
+      enabled = false
+      for (const s of sockets) {
+        try {
+          s.destroy()
+        } catch {}
+      }
+      sockets.clear()
+    },
+    restore() {
+      enabled = true
+    },
+    async close() {
+      this.dropAll()
+      await new Promise((resolve) => server.close(() => resolve()))
+    },
+  }
+}
+
+function makePayload(recipientName, overrides = {}) {
+  return {
+    recipientName,
+    age: 28,
+    creativeAgeDescription: 'Twenty-eight bright chapters',
+    introMessage: 'Celebrating all the memories and warmth you bring into our lives.',
+    createdBy: { id: 'contrib_0123456789abcdef', name: 'Maya', contributionCount: 1 },
+    memories: [
+      {
+        id: 'mem-1',
+        title: 'First Roadtrip',
+        description: 'Windows down, singing loudly through the hills.',
+        date: '2024-04-10',
+        type: 'standard',
+        tags: [],
+        rotation: 0,
+        contributor: { id: 'contrib_0123456789abcdef', name: 'Maya', contributionCount: 1 },
+      },
+      {
+        id: 'mem-2',
+        title: 'Bookshop Rain',
+        description: 'Shared tea while the storm cleared outside.',
+        date: '2024-07-15',
+        type: 'featured',
+        tags: [],
+        rotation: 1,
+        contributor: { id: 'contrib_0123456789abcdef', name: 'Maya', contributionCount: 1 },
+      },
+      {
+        id: 'mem-3',
+        title: 'Rooftop Sparklers',
+        description: 'Laughing under city lights on New Year Eve.',
+        date: '2025-01-01',
+        type: 'quote',
+        tags: [],
+        rotation: -1,
+        contributor: { id: 'contrib_fedcba9876543210', name: 'Riya', contributionCount: 1 },
+      },
+    ],
+    messages: [
+      {
+        id: 'msg-1',
+        type: 'letter',
+        date: '2026-01-01',
+        content: 'Wishing you a year filled with calm mornings and unforgettable adventures.',
+        signature: 'Maya',
+        contributor: { id: 'contrib_0123456789abcdef', name: 'Maya', contributionCount: 1 },
+      },
+    ],
+    celebrationWishPhrases: ['Endless joy!', 'Best year yet!'],
+    ...overrides,
+  }
+}
+
+function decodeToken(token) {
+  const part = token.split('.')[1]
+  return JSON.parse(Buffer.from(part, 'base64url').toString('utf8'))
+}
+
+function randCreationId() {
+  return `cr_${crypto.randomBytes(24).toString('hex')}`
+}
+
+function randAnonCap() {
+  return `ap_${crypto.randomBytes(32).toString('hex')}`
+}
+
+function sha256Fingerprint(data) {
+  const canonicalize = (v) => {
+    if (v instanceof Date) return v.toISOString()
+    if (Array.isArray(v)) return v.map(canonicalize)
+    if (v && typeof v === 'object') {
+      const out = {}
+      for (const k of Object.keys(v).sort()) {
+        if (v[k] !== undefined) out[k] = canonicalize(v[k])
+      }
+      return out
+    }
+    return v
+  }
+  const canonical = canonicalize({
+    recipientName: data.recipientName.trim(),
+    age: data.age ?? null,
+    creativeAgeDescription: (data.creativeAgeDescription ?? '').trim(),
+    introMessage: data.introMessage.trim(),
+    createdBy: { id: (data.createdBy.id ?? '').trim(), name: data.createdBy.name.trim() },
+    memories: data.memories.map((m) => ({
+      id: (m.id ?? '').trim(),
+      title: m.title,
+      description: m.description,
+      date: m.date,
+      type: m.type || 'standard',
+      imageUrl: m.imageUrl || '',
+      tags: Array.isArray(m.tags) ? [...m.tags] : [],
+      rotation: m.rotation ?? 0,
+      contributor: { id: (m.contributor.id ?? '').trim(), name: m.contributor.name.trim() },
+    })),
+    messages: data.messages.map((m) => ({
+      id: (m.id ?? '').trim(),
+      type: m.type,
+      date: m.date,
+      greeting: m.greeting || '',
+      content: m.content,
+      closing: m.closing || '',
+      signature: m.signature || '',
+      title: m.title || '',
+      postscript: m.postscript || '',
+      audioUrl: m.audioUrl || '',
+      contributor: { id: (m.contributor.id ?? '').trim(), name: m.contributor.name.trim() },
+    })),
+    celebrationWishPhrases: data.celebrationWishPhrases,
+  })
+  return crypto
+    .createHash('sha256')
+    .update(`wishbloom:pub-fingerprint:v1\0${JSON.stringify(canonical)}`, 'utf8')
+    .digest('hex')
+}
+
+async function waitForHttp(url, timeoutMs = 45000) {
+  const deadline = Date.now() + timeoutMs
+  while (Date.now() < deadline) {
+    try {
+      const r = await fetch(url)
+      if (r.ok) return
+    } catch {}
+    await new Promise((r) => setTimeout(r, 250))
+  }
+  throw new Error(`Timed out waiting for ${url}`)
+}
+
+async function stopProcess(proc) {
+  if (!proc || proc.killed || proc.exitCode !== null) return
+  await new Promise((resolve) => {
+    proc.once('exit', resolve)
+    proc.kill('SIGTERM')
+    setTimeout(() => {
+      try {
+        proc.kill('SIGKILL')
+      } catch {}
+      resolve()
+    }, 5000)
+  })
+}
+
+async function runDbIndexes(env) {
+  return new Promise((resolve, reject) => {
+    const child = spawn('npm', ['run', 'db:indexes'], {
+      cwd: REPO,
+      env: { ...env, NODE_ENV: 'test' },
+      shell: process.platform === 'win32',
+      stdio: 'pipe',
+    })
+    let out = ''
+    child.stdout.on('data', (d) => (out += d.toString()))
+    child.stderr.on('data', (d) => (out += d.toString()))
+    child.on('exit', (code) => {
+      if (code === 0) resolve(out)
+      else reject(new Error(`db:indexes exited ${code}:\n${out}`))
+    })
+  })
+}
+
+function startNextServer(port, env) {
+  const nextBin = path.join(REPO, 'node_modules', 'next', 'dist', 'bin', 'next')
+  return spawn(process.execPath, [nextBin, 'start', '-p', String(port), '-H', '127.0.0.1'], {
+    cwd: REPO,
+    env,
+    stdio: 'ignore',
+  })
+}
+
+async function signUpAndSignIn(baseUrl, email, password, name) {
+  const signup = await fetch(`${baseUrl}/api/auth/signup`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', Origin: baseUrl },
+    body: JSON.stringify({ name, email, password }),
+  })
+  assert(signup.status === 201, `signup failed (${signup.status})`)
+
+  const csrfRes = await fetch(`${baseUrl}/api/auth/csrf`)
+  const csrfCookies = csrfRes.headers.getSetCookie?.() ?? []
+  const { csrfToken } = await csrfRes.json()
+  const csrfHeader = csrfCookies.map((c) => c.split(';')[0]).join('; ')
+
+  const loginRes = await fetch(`${baseUrl}/api/auth/callback/credentials`, {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/x-www-form-urlencoded',
+      Origin: baseUrl,
+      Cookie: csrfHeader,
+    },
+    redirect: 'manual',
+    body: new URLSearchParams({
+      csrfToken,
+      email,
+      password,
+      json: 'true',
+      callbackUrl: `${baseUrl}/dashboard`,
+    }).toString(),
+  })
+  const loginCookies = loginRes.headers.getSetCookie?.() ?? []
+  const sessionCookie = loginCookies
+    .map((c) => c.split(';')[0])
+    .find((c) => c.startsWith('next-auth.session-token='))
+  assert(sessionCookie, `no session cookie returned for ${email} (${loginRes.status})`)
+  return sessionCookie
+}
+
+async function signOutCookie(baseUrl, sessionCookie, expectedSessionTag) {
+  const csrfRes = await fetch(`${baseUrl}/api/auth/csrf`, {
+    headers: { Cookie: sessionCookie },
+  })
+  const csrfCookies = csrfRes.headers.getSetCookie?.() ?? []
+  const { csrfToken } = await csrfRes.json()
+  const combinedCookie = [sessionCookie, ...csrfCookies.map((c) => c.split(';')[0])].join('; ')
+  return fetch(`${baseUrl}/api/auth/signout`, {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/x-www-form-urlencoded',
+      Origin: baseUrl,
+      Cookie: combinedCookie,
+    },
+    body: new URLSearchParams({
+      csrfToken,
+      callbackUrl: '/',
+      json: 'true',
+      ...(expectedSessionTag ? { expectedSessionTag } : {}),
+    }).toString(),
+  })
+}
+
+async function main() {
+  const { uri: directMongoUri, dbName } = validateStrictIsolation(process.env)
+  const parsedUri = new URL(directMongoUri)
+  const mongoHost = parsedUri.hostname
+  const mongoPort = Number(parsedUri.port || 27017)
+
+  const appPort = Number(process.env.STAGE1C_APP_PORT || 3289)
+  const baseUrl = `http://127.0.0.1:${appPort}`
+
+  // Require prebuilt Next.js bundle (.next/BUILD_ID)
+  if (!fs.existsSync(path.join(REPO, '.next', 'BUILD_ID'))) {
+    throw new Error('Missing production build (.next/BUILD_ID). Run npm run build first.')
+  }
+
+  const proxy = createMongoTcpProxy(mongoHost, mongoPort)
+  const proxyPort = await proxy.start()
+  const proxiedMongoUri = `mongodb://127.0.0.1:${proxyPort}/${dbName}`
+
+  const serverEnv = {
+    ...process.env,
+    NODE_ENV: 'production',
+    WISHBLOOM_E2E_ISOLATED: 'true',
+    MONGODB_URI: proxiedMongoUri,
+    DB_NAME: dbName,
+    CLOUDINARY_CLOUD_NAME: process.env.CLOUDINARY_CLOUD_NAME || 'ci-stage1c-cloud',
+    CLOUDINARY_API_KEY: process.env.CLOUDINARY_API_KEY || 'ci-stage1c-key',
+    CLOUDINARY_API_SECRET: process.env.CLOUDINARY_API_SECRET || 'ci-stage1c-secret',
+    BREVO_API_KEY: process.env.BREVO_API_KEY || 'ci-stage1c-brevo-key',
+    BREVO_SENDER_EMAIL: process.env.BREVO_SENDER_EMAIL || 'noreply@ci-stage1c.invalid',
+    BREVO_SENDER_NAME: process.env.BREVO_SENDER_NAME || 'WishBloom CI',
+    GEMINI_API_KEY: '',
+    UPSTASH_REDIS_REST_URL: '',
+    UPSTASH_REDIS_REST_TOKEN: '',
+    GOOGLE_CLIENT_ID: '',
+    GOOGLE_CLIENT_SECRET: '',
+    ADMIN_OWNER_KEYS: '',
+    NEXTAUTH_SECRET: process.env.NEXTAUTH_SECRET || 'ci-only-stage1c-integration-secret-32chars',
+    NEXTAUTH_URL: baseUrl,
+    NEXT_PUBLIC_BASE_URL: baseUrl,
+    ALLOWED_ORIGINS: baseUrl,
+  }
+
+  const directEnv = { ...serverEnv, MONGODB_URI: directMongoUri }
+
+  let mongoClient = null
+  let nextServer = null
+
+  try {
+    mongoClient = await MongoClient.connect(directMongoUri)
+    const db = mongoClient.db(dbName)
+    await db.dropDatabase()
+    await db.createCollection('wishblooms')
+
+    nextServer = startNextServer(appPort, serverEnv)
+    await waitForHttp(`${baseUrl}/api/health`)
+
+    // ---- 1) Cold missing-index, malformed index & missing uniqueUrl_1 tests ----
+    const coldCookie = await signUpAndSignIn(baseUrl, `idx-${Date.now()}@example.com`, 'Stage1CPass!123', 'Index Check')
+
+    const missCold = await fetch(`${baseUrl}/api/wishblooms`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Origin: baseUrl, Cookie: coldCookie },
+      body: JSON.stringify({ ...makePayload('Cold Missing Idx'), creationId: randCreationId() }),
+    })
+    assert(missCold.status === 503, `cold missing index expected 503, got ${missCold.status}`)
+    assert((await db.collection('wishblooms').countDocuments({})) === 0, 'cold missing index wrote doc')
+
+    // Malformed restrictive partialFilterExpression
+    await db.collection('wishblooms').createIndex({ uniqueUrl: 1 }, { unique: true, name: 'uniqueUrl_1' })
+    await db.collection('wishblooms').createIndex(
+      { 'idempotency.ownerScope': 1, 'idempotency.creationId': 1 },
+      {
+        unique: true,
+        name: 'wishbloom_idempotency_owner_creation_unique',
+        partialFilterExpression: {
+          'idempotency.ownerScope': { $type: 'string' },
+          'idempotency.creationId': { $type: 'string' },
+          isArchived: false,
+        },
+      }
+    )
+    const malformedPartial = await fetch(`${baseUrl}/api/wishblooms`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Origin: baseUrl, Cookie: coldCookie },
+      body: JSON.stringify({ ...makePayload('Malformed Partial'), creationId: randCreationId() }),
+    })
+    assert(malformedPartial.status === 503, `restrictive partial index expected 503, got ${malformedPartial.status}`)
+    assert((await db.collection('wishblooms').countDocuments({})) === 0, 'malformed index wrote doc')
+
+    // Provision valid indexes via real npm run db:indexes (drop malformed first)
+    await db.collection('wishblooms').dropIndex('wishbloom_idempotency_owner_creation_unique')
+    await runDbIndexes(directEnv)
+    console.log('✅ Cold missing-index & malformed-index fail-closed + db:indexes recovery PASSED')
+
+    // Incompatible collation test on uniqueUrl_1
+    await db.collection('wishblooms').dropIndex('uniqueUrl_1')
+    await db.collection('wishblooms').createIndex(
+      { uniqueUrl: 1 },
+      { unique: true, name: 'uniqueUrl_1', collation: { locale: 'en', strength: 2 } }
+    )
+    const badCollation = await fetch(`${baseUrl}/api/wishblooms`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Origin: baseUrl, Cookie: coldCookie },
+      body: JSON.stringify({ ...makePayload('Bad Collation'), creationId: randCreationId() }),
+    })
+    assert(badCollation.status === 503, `bad collation uniqueUrl_1 expected 503, got ${badCollation.status}`)
+    await db.collection('wishblooms').dropIndex('uniqueUrl_1')
+    await runDbIndexes(directEnv)
+    console.log('✅ Malformed uniqueUrl_1 collation fail-closed PASSED')
+
+    // Missing creationId rejected (no legacy fallback)
+    const noCid = await fetch(`${baseUrl}/api/wishblooms`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Origin: baseUrl, Cookie: coldCookie },
+      body: JSON.stringify(makePayload('Missing CID')),
+    })
+    assert(noCid.status === 400 && (await noCid.json()).code === 'INVALID_CREATION_ID', 'missing creationId must 400')
+    assert((await db.collection('wishblooms').countDocuments({})) === 0, 'missing creationId wrote doc')
+
+    // Warm missing-index check (succeed first, then drop index on live server with ZERO restart)
+    const warmCid = randCreationId()
+    const warmOk = await fetch(`${baseUrl}/api/wishblooms`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Origin: baseUrl, Cookie: coldCookie },
+      body: JSON.stringify({ ...makePayload('Warm Valid'), creationId: warmCid }),
+    })
+    assert(warmOk.status === 201, `warm valid publish failed: ${warmOk.status}`)
+    const countBeforeWarmDrop = await db.collection('wishblooms').countDocuments({})
+    await db.collection('wishblooms').dropIndex('wishbloom_idempotency_owner_creation_unique')
+    const warmDropped = await fetch(`${baseUrl}/api/wishblooms`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Origin: baseUrl, Cookie: coldCookie },
+      body: JSON.stringify({ ...makePayload('Warm Dropped'), creationId: randCreationId() }),
+    })
+    assert(warmDropped.status === 503, `warm dropped index expected 503, got ${warmDropped.status}`)
+    assert((await db.collection('wishblooms').countDocuments({})) === countBeforeWarmDrop, 'warm dropped index wrote doc')
+    await runDbIndexes(directEnv)
+    console.log('✅ Warm missing-index immediate fail-closed + live recovery PASSED')
+
+    // ---- 2) Repeat ALL 13 scenarios 3x cleanly (fresh server per iteration so IP limits stay intact) ----
+    for (let iter = 1; iter <= 3; iter += 1) {
+      await stopProcess(nextServer)
+      nextServer = startNextServer(appPort, serverEnv)
+      await waitForHttp(`${baseUrl}/api/health`)
+
+      const suffix = `${Date.now()}-${iter}-${crypto.randomBytes(3).toString('hex')}`
+      const emailA = `int-a-${suffix}@example.com`
+      const emailB = `int-b-${suffix}@example.com`
+      const cookieA = await signUpAndSignIn(baseUrl, emailA, 'Stage1CPass!123', 'Author A')
+      const cookieB = await signUpAndSignIn(baseUrl, emailB, 'Stage1CPass!123', 'Author B')
+      const meA = await db.collection('users').findOne({ email: emailA })
+      const ownerKeyA = `credentials:${meA._id.toString()}`
+
+      // Scenario 1: Sequential retries (auth) + Scenario 13: email capability jti/iat/exp preserved
+      const seqCid = randCreationId()
+      const seqPayload = makePayload(`Sequential ${iter}`)
+      const s1 = await fetch(`${baseUrl}/api/wishblooms`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Origin: baseUrl, Cookie: cookieA },
+        body: JSON.stringify({ ...seqPayload, creationId: seqCid }),
+      })
+      const s1Json = await s1.json()
+      assert(s1.status === 201 && s1Json.replayed === false, `s1 failed: ${s1.status}`)
+      const t1 = decodeToken(s1Json.wishbloom.emailCapabilityToken)
+
+      const s2 = await fetch(`${baseUrl}/api/wishblooms`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Origin: baseUrl, Cookie: cookieA },
+        body: JSON.stringify({ ...seqPayload, creationId: seqCid }),
+      })
+      const s2Json = await s2.json()
+      assert(s2.status === 200 && s2Json.replayed === true, `s2 failed: ${s2.status}`)
+      assert(s2Json.wishbloom.id === s1Json.wishbloom.id, 'seq id mismatch')
+      assert(s2Json.wishbloom.uniqueUrl === s1Json.wishbloom.uniqueUrl, 'seq url mismatch')
+      assert(s2Json.wishbloom.createdDate === s1Json.wishbloom.createdDate, 'seq date mismatch')
+      const t2 = decodeToken(s2Json.wishbloom.emailCapabilityToken)
+      assert(t2.jti === t1.jti && t2.iat === t1.iat && t2.exp === t1.exp, 'email jti/iat/exp changed on replay')
+      assert((await db.collection('wishblooms').countDocuments({ 'idempotency.creationId': seqCid })) === 1, 'seq dup')
+
+      // Scenario 1 (anon) + missing capability rejected
+      const anonCid = randCreationId()
+      const anonCap = randAnonCap()
+      const anonNoCap = await fetch(`${baseUrl}/api/wishblooms`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Origin: baseUrl },
+        body: JSON.stringify({ ...seqPayload, creationId: anonCid }),
+      })
+      assert(anonNoCap.status === 400, `anon no cap expected 400, got ${anonNoCap.status}`)
+      const a1 = await fetch(`${baseUrl}/api/wishblooms`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Origin: baseUrl },
+        body: JSON.stringify({ ...seqPayload, creationId: anonCid, creationCapability: anonCap }),
+      })
+      const a1Json = await a1.json()
+      const a2 = await fetch(`${baseUrl}/api/wishblooms`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Origin: baseUrl },
+        body: JSON.stringify({ ...seqPayload, creationId: anonCid, creationCapability: anonCap }),
+      })
+      const a2Json = await a2.json()
+      assert(a1.status === 201 && a2.status === 200 && a2Json.replayed === true && a1Json.wishbloom.id === a2Json.wishbloom.id, 'anon replay failed')
+      assert((await db.collection('wishblooms').countDocuments({ 'idempotency.creationId': anonCid })) === 1, 'anon dup')
+
+      // Scenario 2: Concurrent direct burst (8 parallel requests)
+      const concCid = randCreationId()
+      const concPayload = makePayload(`Concurrent ${iter}`)
+      const conc = await Promise.all(
+        Array.from({ length: 8 }, () =>
+          fetch(`${baseUrl}/api/wishblooms`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json', Origin: baseUrl, Cookie: cookieA },
+            body: JSON.stringify({ ...concPayload, creationId: concCid }),
+          }).then(async (r) => ({ status: r.status, body: await r.json() }))
+        )
+      )
+      assert(conc.filter((r) => r.status === 201).length === 1, 'conc burst expected exactly one 201')
+      assert(conc.filter((r) => r.status === 200 && r.body.replayed === true).length === 7, 'conc burst expected 7 replays')
+      assert(new Set(conc.map((r) => r.body.wishbloom.id)).size === 1, 'conc burst created distinct IDs')
+      assert((await db.collection('wishblooms').countDocuments({ 'idempotency.creationId': concCid })) === 1, 'conc dup')
+
+      // Scenario 3A: Direct first -> Draft publish -> retry after draft deletion (durable sourceDraftId!)
+      const d2dCid = randCreationId()
+      const d2dPayload = makePayload(`Direct First ${iter}`)
+      const d2dDraftSave = await fetch(`${baseUrl}/api/drafts`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Origin: baseUrl, Cookie: cookieA },
+        body: JSON.stringify({ draftId: null, creationId: d2dCid, payload: d2dPayload }),
+      })
+      const d2dDraftId = (await d2dDraftSave.json()).draft.id
+      const directFirst = await (
+        await fetch(`${baseUrl}/api/wishblooms`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', Origin: baseUrl, Cookie: cookieA },
+          body: JSON.stringify({ ...d2dPayload, creationId: d2dCid }),
+        })
+      ).json()
+      const draftSecond = await fetch(`${baseUrl}/api/drafts/${d2dDraftId}/publish`, {
+        method: 'POST',
+        headers: { Origin: baseUrl, Cookie: cookieA },
+      })
+      const draftSecondJson = await draftSecond.json()
+      assert(draftSecond.status === 200 && draftSecondJson.replayed === true && draftSecondJson.wishbloom.id === directFirst.wishbloom.id, 'direct->draft mismatch')
+      const postDelRetry = await fetch(`${baseUrl}/api/drafts/${d2dDraftId}/publish`, {
+        method: 'POST',
+        headers: { Origin: baseUrl, Cookie: cookieA },
+      })
+      const postDelJson = await postDelRetry.json()
+      assert(postDelRetry.status === 200 && postDelJson.replayed === true && postDelJson.wishbloom.id === directFirst.wishbloom.id, 'direct->draft post-delete retry failed!')
+
+      // Scenario 3B: Cross-endpoint race (direct + draft simultaneous)
+      const crossCid = randCreationId()
+      const crossPayload = makePayload(`Cross Race ${iter}`)
+      const crossDraftId = (
+        await (
+          await fetch(`${baseUrl}/api/drafts`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json', Origin: baseUrl, Cookie: cookieA },
+            body: JSON.stringify({ draftId: null, creationId: crossCid, payload: crossPayload }),
+          })
+        ).json()
+      ).draft.id
+      const [rDirect, rDraft] = await Promise.all([
+        fetch(`${baseUrl}/api/wishblooms`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', Origin: baseUrl, Cookie: cookieA },
+          body: JSON.stringify({ ...crossPayload, creationId: crossCid }),
+        }).then(async (r) => ({ status: r.status, body: await r.json() })),
+        fetch(`${baseUrl}/api/drafts/${crossDraftId}/publish`, {
+          method: 'POST',
+          headers: { Origin: baseUrl, Cookie: cookieA },
+        }).then(async (r) => ({ status: r.status, body: await r.json() })),
+      ])
+      assert([200, 201].includes(rDirect.status) && [200, 201].includes(rDraft.status), 'cross race status failed')
+      assert(rDirect.body.wishbloom.id === rDraft.body.wishbloom.id, 'cross race id mismatch')
+      assert((await db.collection('wishblooms').countDocuments({ 'idempotency.creationId': crossCid })) === 1, 'cross race dup')
+
+      // Scenario 4: Same identity with conflicting payload -> 409 zero leak
+      const conflictRes = await fetch(`${baseUrl}/api/wishblooms`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Origin: baseUrl, Cookie: cookieA },
+        body: JSON.stringify({ ...makePayload(`Conflict ${iter}`), creationId: crossCid }),
+      })
+      const conflictText = await conflictRes.text()
+      assert(conflictRes.status === 409 && !conflictText.includes(rDirect.body.wishbloom.uniqueUrl), 'conflict leaked or wrong status')
+
+      // Scenario 5: Lost HTTP response after successful DB write (abort client read / discard response -> poll DB -> retry)
+      const lostCid = randCreationId()
+      const lostPayload = makePayload(`Lost Response ${iter}`)
+      const abortCtrl = new AbortController()
+      await fetch(`${baseUrl}/api/wishblooms`, {
+        method: 'POST',
+        signal: abortCtrl.signal,
+        headers: { 'Content-Type': 'application/json', Origin: baseUrl, Cookie: cookieA },
+        body: JSON.stringify({ ...lostPayload, creationId: lostCid }),
+      })
+        .then(async (res) => {
+          abortCtrl.abort() // Simulate dropped connection / lost response before caller processes payload
+          await res.body?.cancel?.().catch(() => {})
+        })
+        .catch(() => {})
+      assert((await db.collection('wishblooms').countDocuments({ 'idempotency.creationId': lostCid })) === 1, 'lost response did not commit')
+      const lostRetry = await fetch(`${baseUrl}/api/wishblooms`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Origin: baseUrl, Cookie: cookieA },
+        body: JSON.stringify({ ...lostPayload, creationId: lostCid }),
+      })
+      const lostRetryJson = await lostRetry.json()
+      assert(lostRetry.status === 200 && lostRetryJson.replayed === true, 'lost response retry must return 200 replayed')
+      assert((await db.collection('wishblooms').countDocuments({ 'idempotency.creationId': lostCid })) === 1, 'lost response retry duplicated')
+
+      // Scenario 6: Crash between WishBloom.create and Draft.findOneAndDelete + stale lease reclaim
+      const crashCid = randCreationId()
+      const crashPayload = makePayload(`Crash Recover ${iter}`)
+      const crashDraftId = new ObjectId()
+      await db.collection('drafts').insertOne({
+        _id: crashDraftId,
+        userId: emailA,
+        ownership: { type: 'authenticated', ownerKey: ownerKeyA, provider: 'credentials', accountId: meA._id.toString(), verifiedAt: new Date() },
+        creationId: crashCid,
+        revision: 1,
+        publishState: 'publishing',
+        publishAttemptId: 'crashed-proc',
+        publishAttemptAt: new Date(Date.now() - 120_000),
+        payload: crashPayload,
+        lastUpdated: new Date(),
+        expiresAt: new Date(Date.now() + 86400_000),
+      })
+      await db.collection('wishblooms').insertOne({
+        recipientName: crashPayload.recipientName,
+        introMessage: crashPayload.introMessage,
+        uniqueUrl: `crsh${iter}${crypto.randomBytes(2).toString('hex')}`,
+        ownership: { type: 'authenticated', ownerKey: ownerKeyA, provider: 'credentials', accountId: meA._id.toString(), createdVia: 'draft', verifiedAt: new Date() },
+        createdBy: { id: 'p1', name: 'Maya', contributionCount: 1 },
+        contributors: [{ id: 'p1', name: 'Maya', contributionCount: 1 }],
+        memories: crashPayload.memories,
+        messages: crashPayload.messages,
+        celebrationWishPhrases: crashPayload.celebrationWishPhrases,
+        guestbook: [],
+        createdDate: new Date(),
+        viewCount: 0,
+        isArchived: false,
+        idempotency: {
+          ownerScope: `auth:${ownerKeyA}`,
+          creationId: crashCid,
+          payloadFingerprint: sha256Fingerprint(crashPayload),
+          sourceDraftId: crashDraftId.toString(),
+          emailCapabilityJti: `crashjti_${iter}`,
+          finalizedAt: new Date(),
+        },
+      })
+      const recover = await fetch(`${baseUrl}/api/drafts/${crashDraftId.toString()}/publish`, {
+        method: 'POST',
+        headers: { Origin: baseUrl, Cookie: cookieA },
+      })
+      assert(recover.status === 200 && (await recover.json()).replayed === true, 'crash recovery failed')
+      assert((await db.collection('drafts').findOne({ _id: crashDraftId })) === null, 'leftover draft not finalized')
+
+      // Scenario 6b: Stale lease without WishBloom yet -> reclaims cleanly and publishes once!
+      const staleCid = randCreationId()
+      const staleDraftId = new ObjectId()
+      await db.collection('drafts').insertOne({
+        _id: staleDraftId,
+        userId: emailA,
+        ownership: { type: 'authenticated', ownerKey: ownerKeyA, provider: 'credentials', accountId: meA._id.toString(), verifiedAt: new Date() },
+        creationId: staleCid,
+        revision: 1,
+        publishState: 'publishing',
+        publishAttemptId: 'dead-worker-lease',
+        publishAttemptAt: new Date(Date.now() - 120_000),
+        payload: makePayload(`Stale Lease ${iter}`),
+        lastUpdated: new Date(),
+        expiresAt: new Date(Date.now() + 86400_000),
+      })
+      const staleReclaim = await fetch(`${baseUrl}/api/drafts/${staleDraftId.toString()}/publish`, {
+        method: 'POST',
+        headers: { Origin: baseUrl, Cookie: cookieA },
+      })
+      assert(staleReclaim.status === 201, `stale lease reclaim expected 201, got ${staleReclaim.status}`)
+
+      // Reset ephemeral in-memory IP rate-limit bucket mid-iteration via fresh server process
+      // (preserves production 20/hr publication rate limit without weakening it).
+      await stopProcess(nextServer)
+      nextServer = startNextServer(appPort, serverEnv)
+      await waitForHttp(`${baseUrl}/api/health`)
+
+      // Scenario 8 & 10: Independent creator isolation + cross-owner draft 404
+      const bOwnRes = await fetch(`${baseUrl}/api/wishblooms`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Origin: baseUrl, Cookie: cookieB },
+        body: JSON.stringify({ ...seqPayload, creationId: seqCid }),
+      })
+      const bOwn = await bOwnRes.json()
+      assert(bOwnRes.status === 201 && bOwn.wishbloom?.id, `bOwn failed (${bOwnRes.status}): ${JSON.stringify(bOwn)}`)
+      assert(bOwn.wishbloom.id !== s1Json.wishbloom.id, 'User B collided with User A')
+      const bTryA = await fetch(`${baseUrl}/api/drafts/${crashDraftId.toString()}/publish`, {
+        method: 'POST',
+        headers: { Origin: baseUrl, Cookie: cookieB },
+      })
+      assert(bTryA.status === 404, `User B expected 404 on User A draft, got ${bTryA.status}`)
+
+      // Scenario 9: Revoked session rejected on BOTH direct and draft publish with ZERO mutations
+      const revokedEmail = `rev-${suffix}@example.com`
+      const revokedCookie = await signUpAndSignIn(baseUrl, revokedEmail, 'Stage1CPass!123', 'Revoked')
+      const revSignOut = await signOutCookie(baseUrl, revokedCookie)
+      assert(revSignOut.status === 200, 'revoked setup sign-out failed')
+      const revCountBefore = await db.collection('wishblooms').countDocuments({})
+      const revDirect = await fetch(`${baseUrl}/api/wishblooms`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Origin: baseUrl, Cookie: revokedCookie },
+        body: JSON.stringify({ ...makePayload(`Revoked ${iter}`), creationId: randCreationId() }),
+      })
+      const revDraft = await fetch(`${baseUrl}/api/drafts/${d2dDraftId}/publish`, {
+        method: 'POST',
+        headers: { Origin: baseUrl, Cookie: revokedCookie },
+      })
+      assert(revDirect.status === 401 && (await revDirect.json()).code === 'SESSION_REVOKED', 'revoked direct must 401 SESSION_REVOKED')
+      assert(revDraft.status === 401 && (await revDraft.json()).code === 'SESSION_REVOKED', 'revoked draft must 401 SESSION_REVOKED')
+      assert((await db.collection('wishblooms').countDocuments({})) === revCountBefore, 'revoked session wrote doc')
+
+      // Scenario 11: Archived replay (409, zero leak) + permanently deleted publication (404, no resurrection)
+      await db.collection('wishblooms').updateOne(
+        { _id: new ObjectId(s1Json.wishbloom.id) },
+        { $set: { isArchived: true } }
+      )
+      const archRes = await fetch(`${baseUrl}/api/wishblooms`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Origin: baseUrl, Cookie: cookieA },
+        body: JSON.stringify({ ...seqPayload, creationId: seqCid }),
+      })
+      const archText = await archRes.text()
+      assert(archRes.status === 409 && archText.includes('PUBLICATION_ARCHIVED') && !archText.includes(s1Json.wishbloom.uniqueUrl), 'archived replay failed')
+
+      await db.collection('wishblooms').deleteOne({ _id: new ObjectId(directFirst.wishbloom.id) })
+      const deletedDraftRetry = await fetch(`${baseUrl}/api/drafts/${d2dDraftId}/publish`, {
+        method: 'POST',
+        headers: { Origin: baseUrl, Cookie: cookieA },
+      })
+      assert(deletedDraftRetry.status === 404, `hard-deleted draft retry expected 404, got ${deletedDraftRetry.status}`)
+
+      // Scenario 12: Brand new creation succeeds with distinct ID
+      const newRes = await fetch(`${baseUrl}/api/wishblooms`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Origin: baseUrl, Cookie: cookieA },
+        body: JSON.stringify({ ...makePayload(`New ${iter}`), creationId: randCreationId() }),
+      })
+      const newJson = await newRes.json()
+      assert(newRes.status === 201 && newJson.replayed === false && newJson.wishbloom.id !== s1Json.wishbloom.id, 'new creation failed')
+
+      // Legacy draft lacking creationId converges atomically
+      const legacyDraftId = new ObjectId()
+      await db.collection('drafts').insertOne({
+        _id: legacyDraftId,
+        userId: emailA,
+        ownership: { type: 'authenticated', ownerKey: ownerKeyA, provider: 'credentials', accountId: meA._id.toString(), verifiedAt: new Date() },
+        revision: 1,
+        payload: makePayload(`Legacy ${iter}`),
+        lastUpdated: new Date(),
+        expiresAt: new Date(Date.now() + 86400_000),
+      })
+      const legRes = await Promise.all([
+        fetch(`${baseUrl}/api/drafts/${legacyDraftId.toString()}/publish`, { method: 'POST', headers: { Origin: baseUrl, Cookie: cookieA } }),
+        fetch(`${baseUrl}/api/drafts/${legacyDraftId.toString()}/publish`, { method: 'POST', headers: { Origin: baseUrl, Cookie: cookieA } }),
+      ])
+      assert(legRes.some((r) => r.status === 201), 'legacy draft publish missing 201')
+      assert((await db.collection('wishblooms').countDocuments({ 'idempotency.sourceDraftId': legacyDraftId.toString() })) === 1, 'legacy draft dup')
+
+      console.log(`✅ Integration Iteration ${iter}/3 PASSED (Scenarios 1–6b, 8–13, legacy draft)`)
+    }
+
+    // ---- 3) Real TCP DB outage during publish & sign-out -> recovery -> retry ----
+    await stopProcess(nextServer)
+    nextServer = startNextServer(appPort, serverEnv)
+    await waitForHttp(`${baseUrl}/api/health`)
+
+    const outEmail = `outage-${Date.now()}@example.com`
+    const outCookie = await signUpAndSignIn(baseUrl, outEmail, 'OutagePass!123', 'Outage User')
+    const countBeforeOutage = await db.collection('wishblooms').countDocuments({})
+
+    proxy.dropAll()
+    const outPub = await fetch(`${baseUrl}/api/wishblooms`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Origin: baseUrl, Cookie: outCookie },
+      body: JSON.stringify({ ...makePayload('Outage Pub'), creationId: randCreationId() }),
+    })
+    assert(outPub.status === 503, `outage publish expected 503, got ${outPub.status}`)
+
+    const outSignOut = await signOutCookie(baseUrl, outCookie)
+    assert(outSignOut.status === 503, `outage sign-out expected 503, got ${outSignOut.status}`)
+
+    proxy.restore()
+    assert((await db.collection('wishblooms').countDocuments({})) === countBeforeOutage, 'outage wrote doc')
+
+    const retrySignOut = await signOutCookie(baseUrl, outCookie)
+    assert(retrySignOut.status === 200, `recovery sign-out expected 200, got ${retrySignOut.status}`)
+    const afterRevoke = await fetch(`${baseUrl}/api/drafts`, { headers: { Cookie: outCookie } })
+    assert(afterRevoke.status === 401 && (await afterRevoke.json()).code === 'SESSION_REVOKED', 'post-recovery replay must 401 SESSION_REVOKED')
+    console.log('✅ Real TCP MongoDB outage -> 503 zero-write -> recovery -> retry PASSED')
+  } finally {
+    await stopProcess(nextServer)
+    await proxy.close()
+    await mongoClient?.close().catch(() => {})
+  }
+}
+
+main().catch((err) => {
+  console.error('❌ Stage 1C integration runner failed:', err)
+  process.exit(1)
+})

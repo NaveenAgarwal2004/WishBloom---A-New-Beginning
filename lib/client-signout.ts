@@ -2,6 +2,7 @@ import { getCsrfToken as nextAuthGetCsrfToken } from 'next-auth/react'
 
 export interface VerifiedSignOutOptions {
   callbackUrl?: string
+  expectedSessionTag?: string
   timeoutMs?: number
   getCsrfToken?: () => Promise<string | undefined>
   fetchImpl?: typeof fetch
@@ -14,6 +15,7 @@ export type VerifiedSignOutErrorCode =
   | 'CSRF_FAILED'
   | 'NETWORK_ERROR'
   | 'TIMEOUT'
+  | 'SESSION_CHANGED'
   | 'REVOCATION_FAILED'
   | 'HTTP_ERROR'
   | 'AMBIGUOUS_RESPONSE'
@@ -172,6 +174,9 @@ export async function executeVerifiedSignOut(
           csrfToken: csrfToken.trim(),
           callbackUrl,
           json: 'true',
+          ...(options.expectedSessionTag && /^[a-f0-9]{16}$/i.test(options.expectedSessionTag.trim())
+            ? { expectedSessionTag: options.expectedSessionTag.trim() }
+            : {}),
         }).toString(),
       })
     } catch (error) {
@@ -192,6 +197,7 @@ export async function executeVerifiedSignOut(
     if (!response.ok) {
       let serverError: string | undefined
       let isRevocationUnavailable = response.status === 503
+      let isSessionChanged = false
       try {
         const text = await withTimeout(response.text(), timeoutMs)
         if (text) {
@@ -199,6 +205,9 @@ export async function executeVerifiedSignOut(
           if (parsed && typeof parsed === 'object') {
             if (parsed.code === 'SIGNOUT_REVOCATION_UNAVAILABLE') {
               isRevocationUnavailable = true
+            }
+            if (parsed.code === 'SESSION_CHANGED' && response.status === 409) {
+              isSessionChanged = true
             }
             if (typeof parsed.error === 'string' && parsed.error.trim()) {
               serverError = parsed.error.trim()
@@ -218,7 +227,11 @@ export async function executeVerifiedSignOut(
 
       return {
         ok: false,
-        code: isRevocationUnavailable ? 'REVOCATION_FAILED' : 'HTTP_ERROR',
+        code: isSessionChanged
+          ? 'SESSION_CHANGED'
+          : isRevocationUnavailable
+            ? 'REVOCATION_FAILED'
+            : 'HTTP_ERROR',
         status: response.status,
         error: serverError || DEFAULT_FAILURE_MESSAGE,
       }

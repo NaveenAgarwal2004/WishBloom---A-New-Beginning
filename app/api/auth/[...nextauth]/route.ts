@@ -1,8 +1,10 @@
 import NextAuth from 'next-auth'
+import { getToken } from 'next-auth/jwt'
 import { authOptions } from '@/lib/auth'
 import { runWithAuthRouteTrace, type AuthRouteTrace } from '@/lib/auth-route-context'
 import { AUTH_NO_CACHE_HEADERS, NO_CACHE_HEADERS } from '@/lib/http-security'
-import { verifyServerSession } from '@/lib/session-registry'
+import { env } from '@/lib/env'
+import { deriveSessionUiTag, verifyServerSession } from '@/lib/session-registry'
 
 type RouteContext = {
   params: Promise<{ nextauth?: string[] }>
@@ -86,6 +88,47 @@ async function handleNextAuthRequest(request: Request, context: RouteContext): P
   const resolvedParams = await context.params
   const action = resolvedParams?.nextauth?.[0]
   const trace: AuthRouteTrace = {}
+
+  // Optimistic cross-tab sign-out precondition: if a delayed sign-out request carries
+  // expectedSessionTag from an older session while the browser cookie now belongs to a
+  // newer session, refuse to revoke or clear the newer session cookie.
+  if (action === 'signout' && request.method === 'POST') {
+    let expectedSessionTag = ''
+    try {
+      const contentType = request.headers.get('content-type') || ''
+      if (contentType.includes('application/x-www-form-urlencoded')) {
+        const rawBody = await request.clone().text()
+        expectedSessionTag = (new URLSearchParams(rawBody).get('expectedSessionTag') || '').trim()
+      }
+    } catch {
+      expectedSessionTag = ''
+    }
+
+    if (/^[a-f0-9]{16}$/i.test(expectedSessionTag)) {
+      try {
+        const token = await getToken({
+          req: request as never,
+          secret: env.NEXTAUTH_SECRET || process.env.NEXTAUTH_SECRET,
+        })
+        const actualTag = deriveSessionUiTag(token?.sid)
+        if (actualTag && actualTag.toLowerCase() !== expectedSessionTag.toLowerCase()) {
+          const headers = new Headers(AUTH_NO_CACHE_HEADERS)
+          headers.set('Content-Type', 'application/json')
+          return new Response(
+            JSON.stringify({
+              success: false,
+              code: 'SESSION_CHANGED',
+              error:
+                'Your active session changed in another tab before sign-out completed. The newer session was preserved.',
+            }),
+            { status: 409, headers }
+          )
+        }
+      } catch {
+        // Proceed to normal NextAuth signout if token inspection fails
+      }
+    }
+  }
 
   const response = await runWithAuthRouteTrace(trace, () => handler(request, context))
 

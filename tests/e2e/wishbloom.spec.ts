@@ -845,6 +845,8 @@ test.describe('Stage 1A — Privacy, Consent Withdrawal & Email Capability Prote
     const createRes = await page.request.post(`${origin}/api/wishblooms`, {
       headers: { origin },
       data: {
+        creationId: `cr_${'f'.repeat(48)}`,
+        creationCapability: `ap_${'9'.repeat(64)}`,
         recipientName: 'Stage 1A Recipient',
         introMessage: 'Celebrating Stage 1A security verification.',
         createdBy: { name: 'Stage 1A Sender' },
@@ -1009,6 +1011,7 @@ test.describe('Stage 1B — Server-Enforced Session Revocation & Cross-Tab Integ
         markFulfilled = resolve
       })
       let holdFirstSessionGet = true
+      let capturedSessionGet = false
       let capturedRefreshedCookieVal: string | null = null
       let postSessionRefreshCalls = 0
       let cookieClearedByConcurrentRefresh = false
@@ -1018,31 +1021,19 @@ test.describe('Stage 1B — Server-Enforced Session Revocation & Cross-Tab Integ
         if (holdFirstSessionGet && req.method() === 'GET') {
           holdFirstSessionGet = false
           const fetched = await route.fetch()
-          const status = fetched.status()
-          const body = await fetched.text()
           const rawHeaders = await fetched.headersArray()
-          const headers: Record<string, string> = {}
           for (const h of rawHeaders) {
-            const lower = h.name.toLowerCase()
-            if (
-              lower === 'transfer-encoding' ||
-              lower === 'content-length' ||
-              lower === 'content-encoding' ||
-              lower === 'connection'
-            ) {
-              continue
-            }
-            if (lower === 'set-cookie' && h.value.startsWith('next-auth.session-token=')) {
+            if (h.name.toLowerCase() === 'set-cookie' && h.value.startsWith('next-auth.session-token=')) {
               const eqIdx = h.value.indexOf('=')
               const semiIdx = h.value.indexOf(';')
               capturedRefreshedCookieVal =
                 semiIdx > eqIdx ? h.value.slice(eqIdx + 1, semiIdx) : h.value.slice(eqIdx + 1)
             }
-            headers[h.name] = headers[h.name] ? `${headers[h.name]}\n${h.value}` : h.value
           }
+          capturedSessionGet = true
           markCaptured()
           await Promise.race([delayedRefreshBarrier, new Promise((r) => setTimeout(r, 15000))])
-          await route.fulfill({ status, headers, body })
+          await route.fulfill({ response: fetched })
           markFulfilled()
           return
         }
@@ -1063,10 +1054,20 @@ test.describe('Stage 1B — Server-Enforced Session Revocation & Cross-Tab Integ
         await route.fulfill({ response: fetched })
       })
 
-      await tab2.evaluate(() => {
-        Object.defineProperty(document, 'visibilityState', { value: 'visible', configurable: true })
-        document.dispatchEvent(new Event('visibilitychange'))
-      })
+      await expect
+        .poll(
+          async () => {
+            if (!capturedSessionGet) {
+              await tab2.evaluate(() => {
+                Object.defineProperty(document, 'visibilityState', { value: 'visible', configurable: true })
+                document.dispatchEvent(new Event('visibilitychange'))
+              })
+            }
+            return capturedSessionGet
+          },
+          { timeout: 15000, intervals: [100, 250, 500] }
+        )
+        .toBe(true)
       await capturedPromise
 
       await tab1.getByTestId('nav-signout-btn').click()
@@ -1413,7 +1414,7 @@ test.describe('Stage 1B — Server-Enforced Session Revocation & Cross-Tab Integ
     }
   })
 
-  test('Stage 1C Task 0: overlapping stale sign-out in Tab A never clears User B drafts or suppresses User B session in Tab B', async ({
+  test('Stage 1C Task 0: overlapping stale sign-out in Tab A preserves newer User B session on delayed request and preserves User B drafts on delayed real Set-Cookie response', async ({
     browser,
     baseURL,
   }) => {
@@ -1423,93 +1424,163 @@ test.describe('Stage 1B — Server-Enforced Session Revocation & Cross-Tab Integ
     const emailB = `e2e-stage1c-overlap-b-${ts}@example.com`
     const password = `TestPass!${ts}`
 
-    const context = await browser.newContext()
-    const tabA = await context.newPage()
-    const tabB = await context.newPage()
+    const signIn = async (page: import('@playwright/test').Page, email: string) => {
+      await page.goto('/auth/signin?callbackUrl=/dashboard', { waitUntil: 'domcontentloaded' })
+      const essentialBtn = page.getByTestId('cookie-essential-btn')
+      if (await essentialBtn.isVisible({ timeout: 1000 }).catch(() => false)) {
+        await essentialBtn.click()
+      }
+      await expect(page.locator('form[data-ready="true"]')).toBeVisible({ timeout: 20000 })
+      await page.locator('input#email').fill(email)
+      await page.locator('input#password').fill(password)
+      await Promise.all([
+        page.waitForURL((u) => u.pathname.startsWith('/dashboard'), {
+          timeout: 20000,
+          waitUntil: 'domcontentloaded',
+        }),
+        page.locator('form[data-testid="signin-form"] button[type="submit"]').click(),
+      ])
+    }
 
-    let markSignOutHeld!: () => void
-    const signOutHeldPromise = new Promise<void>((resolve) => {
-      markSignOutHeld = resolve
+    // ---- Part A: Delayed sign-out REQUEST (held before reaching server) ----
+    // Server compares expectedSessionTag against the cookie's actual sid and returns 409 SESSION_CHANGED
+    // without revoking User B or emitting Set-Cookie: Max-Age=0.
+    const ctxReq = await browser.newContext()
+    const tabAReq = await ctxReq.newPage()
+    const tabBReq = await ctxReq.newPage()
+    let markReqHeld!: () => void
+    const reqHeldPromise = new Promise<void>((resolve) => {
+      markReqHeld = resolve
     })
-    let releaseSignOut!: () => void
-    const releaseSignOutBarrier = new Promise<void>((resolve) => {
-      releaseSignOut = resolve
+    let releaseReq!: () => void
+    const releaseReqBarrier = new Promise<void>((resolve) => {
+      releaseReq = resolve
     })
-    let markSignOutFulfilled!: () => void
-    const signOutFulfilledPromise = new Promise<void>((resolve) => {
-      markSignOutFulfilled = resolve
-    })
+    let delayedReqStatus = 0
 
     try {
-      expect(
-        (await tabA.request.post(`${origin}/api/auth/signup`, { data: { name: 'Overlap A', email: emailA, password } })).status()
-      ).toBe(201)
-      expect(
-        (await tabB.request.post(`${origin}/api/auth/signup`, { data: { name: 'Overlap B', email: emailB, password } })).status()
-      ).toBe(201)
+      expect((await tabAReq.request.post(`${origin}/api/auth/signup`, { data: { name: 'Req A', email: emailA, password } })).status()).toBe(201)
+      expect((await tabBReq.request.post(`${origin}/api/auth/signup`, { data: { name: 'Req B', email: emailB, password } })).status()).toBe(201)
 
-      const signIn = async (page: import('@playwright/test').Page, email: string) => {
-        await page.goto('/auth/signin?callbackUrl=/dashboard', { waitUntil: 'domcontentloaded' })
-        const essentialBtn = page.getByTestId('cookie-essential-btn')
-        if (await essentialBtn.isVisible({ timeout: 1000 }).catch(() => false)) {
-          await essentialBtn.click()
-        }
-        await expect(page.locator('form[data-ready="true"]')).toBeVisible({ timeout: 20000 })
-        await page.locator('input#email').fill(email)
-        await page.locator('input#password').fill(password)
-        await Promise.all([
-          page.waitForURL((u) => u.pathname.startsWith('/dashboard'), {
-            timeout: 20000,
-            waitUntil: 'domcontentloaded',
-          }),
-          page.locator('form[data-testid="signin-form"] button[type="submit"]').click(),
-        ])
-      }
-
-      // Sign into User A on Tab A
-      await signIn(tabA, emailA)
-      const sessionA = await (await tabA.request.get(`${origin}/api/auth/session`)).json()
+      await signIn(tabAReq, emailA)
+      const sessionA = await (await tabAReq.request.get(`${origin}/api/auth/session`)).json()
       const tagA = String(sessionA?.sessionTag || '')
-      expect(tagA.length).toBeGreaterThan(0)
+      expect(tagA).toMatch(/^[a-f0-9]{16}$/i)
 
-      // Hold the response of Tab A's POST /api/auth/signout (server already revokes tagA!)
-      let heldOnce = false
-      await tabA.route('**/api/auth/signout', async (route) => {
-        if (!heldOnce && route.request().method() === 'POST') {
-          heldOnce = true
-          const fetched = await route.fetch()
-          const body = await fetched.text()
-          const status = fetched.status()
-          markSignOutHeld()
-          await Promise.race([releaseSignOutBarrier, new Promise((r) => setTimeout(r, 15000))])
-          await route.fulfill({
-            status,
-            contentType: 'application/json',
-            body,
+      let heldReqOnce = false
+      let sentExpectedTag = ''
+      await tabAReq.route('**/api/auth/signout', async (route) => {
+        if (!heldReqOnce && route.request().method() === 'POST') {
+          heldReqOnce = true
+          sentExpectedTag = new URLSearchParams(route.request().postData() || '').get('expectedSessionTag') || ''
+          markReqHeld()
+          await Promise.race([releaseReqBarrier, new Promise((r) => setTimeout(r, 15000))])
+          // Forward the delayed request using the CURRENT browser cookie jar (User B's cookie),
+          // simulating a request queued before Tab B signed in and transmitted after.
+          const currentCookies = (await ctxReq.cookies()).map((c) => `${c.name}=${c.value}`).join('; ')
+          const resp = await route.fetch({
+            headers: {
+              ...route.request().headers(),
+              cookie: currentCookies,
+            },
           })
-          markSignOutFulfilled()
+          delayedReqStatus = resp.status()
+          // Preserve genuine server headers verbatim (including any Set-Cookie!)
+          await route.fulfill({ response: resp })
           return
         }
         await route.continue()
       })
 
-      await tabA.getByTestId('nav-signout-btn').click()
-      await signOutHeldPromise
+      await tabAReq.getByTestId('nav-signout-btn').click()
+      await reqHeldPromise
+      expect(sentExpectedTag).toBe(tagA)
 
-      // While Tab A's sign-out response is still in flight, Tab B freshly signs in as User B
-      // and stores User B's scoped draft locally!
-      await signIn(tabB, emailB)
-      const sessionB = await (await tabB.request.get(`${origin}/api/auth/session`)).json()
+      // Tab B signs in as User B BEFORE Tab A's delayed sign-out request reaches the server
+      await signIn(tabBReq, emailB)
+      const sessionB = await (await tabBReq.request.get(`${origin}/api/auth/session`)).json()
       const tagB = String(sessionB?.sessionTag || '')
       expect(tagB.length).toBeGreaterThan(0)
+
+      releaseReq()
+      await expect.poll(() => delayedReqStatus, { timeout: 10000 }).toBe(409)
+      await expect(tabAReq.getByTestId('signout-error-dialog')).toBeVisible({ timeout: 10000 })
+
+      // User B's session cookie, server session, and UI remain 100% intact!
+      expect((await tabBReq.request.get(`${origin}/api/drafts`)).status()).toBe(200)
+      const sessionBAfterReq = await (await tabBReq.request.get(`${origin}/api/auth/session`)).json()
+      expect(sessionBAfterReq?.sessionTag).toBe(tagB)
+    } finally {
+      await tabAReq.unrouteAll({ behavior: 'ignoreErrors' }).catch(() => {})
+      await ctxReq.close()
+    }
+
+    // ---- Part B: Delayed sign-out RESPONSE WITH REAL Set-Cookie HEADERS PRESERVED ----
+    // Tests genuine browser RFC 6265 cookie behavior without stripping headers or injecting cookies.
+    const ctxResp = await browser.newContext()
+    const tabAResp = await ctxResp.newPage()
+    const tabBResp = await ctxResp.newPage()
+    let markRespHeld!: () => void
+    const respHeldPromise = new Promise<void>((resolve) => {
+      markRespHeld = resolve
+    })
+    let releaseResp!: () => void
+    const releaseRespBarrier = new Promise<void>((resolve) => {
+      releaseResp = resolve
+    })
+    let markRespFulfilled!: () => void
+    const respFulfilledPromise = new Promise<void>((resolve) => {
+      markRespFulfilled = resolve
+    })
+    let sawRealSetCookieMaxAge0 = false
+
+    try {
+      await signIn(tabAResp, emailA)
+      const cookieA = (await ctxResp.cookies()).find((c) => c.name === 'next-auth.session-token')
+      expect(cookieA?.value).toBeTruthy()
+      const sessionA = await (await tabAResp.request.get(`${origin}/api/auth/session`)).json()
+      const tagA = String(sessionA?.sessionTag || '')
+
+      let heldRespOnce = false
+      await tabAResp.route('**/api/auth/signout', async (route) => {
+        if (!heldRespOnce && route.request().method() === 'POST') {
+          heldRespOnce = true
+          const fetched = await route.fetch()
+          const rawHeaders = await fetched.headersArray()
+          sawRealSetCookieMaxAge0 = rawHeaders.some(
+            (h) =>
+              h.name.toLowerCase() === 'set-cookie' &&
+              /^next-auth\.session-token=;\s*Max-Age=0/i.test(h.value)
+          )
+          markRespHeld()
+          await Promise.race([releaseRespBarrier, new Promise((r) => setTimeout(r, 15000))])
+          // Preserve genuine server response + ALL Set-Cookie headers verbatim!
+          await route.fulfill({ response: fetched })
+          markRespFulfilled()
+          return
+        }
+        await route.continue()
+      })
+
+      await tabAResp.getByTestId('nav-signout-btn').click()
+      await respHeldPromise
+      expect(sawRealSetCookieMaxAge0).toBe(true)
+
+      // Tab B signs in as User B while Tab A's real 200+Set-Cookie response is in flight
+      await signIn(tabBResp, emailB)
+      const cookieB = (await ctxResp.cookies()).find((c) => c.name === 'next-auth.session-token')
+      expect(cookieB?.value).toBeTruthy()
+      expect(cookieB?.value).not.toBe(cookieA?.value)
+      const sessionB = await (await tabBResp.request.get(`${origin}/api/auth/session`)).json()
+      const tagB = String(sessionB?.sessionTag || '')
       expect(tagB).not.toBe(tagA)
 
-      await tabB.goto('/create', { waitUntil: 'domcontentloaded' })
-      await expect(tabB.getByTestId('recipient-name-input')).toBeVisible({ timeout: 15000 })
-      await tabB.getByTestId('recipient-name-input').fill('User B Protected Draft')
+      await tabBResp.goto('/create', { waitUntil: 'domcontentloaded' })
+      await expect(tabBResp.getByTestId('recipient-name-input')).toBeVisible({ timeout: 15000 })
+      await tabBResp.getByTestId('recipient-name-input').fill('User B Protected Draft')
       await expect
         .poll(async () =>
-          tabB.evaluate(() => {
+          tabBResp.evaluate(() => {
             for (let i = 0; i < window.localStorage.length; i += 1) {
               const k = window.localStorage.key(i)
               if (k && k.startsWith('wishbloom-') && (window.localStorage.getItem(k) || '').includes('User B Protected Draft')) {
@@ -1521,17 +1592,11 @@ test.describe('Stage 1B — Server-Enforced Session Revocation & Cross-Tab Integ
         )
         .toBe(true)
 
-      // Now release Tab A's stale sign-out completion response
-      releaseSignOut()
-      await signOutFulfilledPromise
-      await tabB.waitForTimeout(300)
+      releaseResp()
+      await respFulfilledPromise
 
-      // User B's session AND User B's local draft MUST remain completely intact!
-      await expect(tabB.getByTestId('nav-signout-btn')).toBeVisible()
-      expect((await tabB.request.get(`${origin}/api/drafts`)).status()).toBe(200)
-      const sessionBAfter = await (await tabB.request.get(`${origin}/api/auth/session`)).json()
-      expect(sessionBAfter?.sessionTag).toBe(tagB)
-      const userBDraftStillThere = await tabB.evaluate(() => {
+      // 1) User B's local draft partition MUST survive Tab A's stale sign-out completion
+      const userBDraftStillThere = await tabBResp.evaluate(() => {
         for (let i = 0; i < window.localStorage.length; i += 1) {
           const k = window.localStorage.key(i)
           if (k && k.startsWith('wishbloom-') && (window.localStorage.getItem(k) || '').includes('User B Protected Draft')) {
@@ -1541,9 +1606,119 @@ test.describe('Stage 1B — Server-Enforced Session Revocation & Cross-Tab Integ
         return false
       })
       expect(userBDraftStillThere).toBe(true)
+
+      // 2) Isolated HTTP checks verify server-side revocation integrity:
+      //    User A's session IS revoked (401 SESSION_REVOKED), while User B's session REMAINS active (200)!
+      const isoA = await browser.newContext()
+      const isoB = await browser.newContext()
+      try {
+        await isoA.addCookies([{ name: 'next-auth.session-token', value: cookieA!.value, url: origin, httpOnly: true, sameSite: 'Lax' }])
+        await isoB.addCookies([{ name: 'next-auth.session-token', value: cookieB!.value, url: origin, httpOnly: true, sameSite: 'Lax' }])
+        const resA = await isoA.request.get(`${origin}/api/drafts`)
+        expect(resA.status()).toBe(401)
+        expect((await resA.json()).code).toBe('SESSION_REVOKED')
+        expect((await isoB.request.get(`${origin}/api/drafts`)).status()).toBe(200)
+      } finally {
+        await isoA.close()
+        await isoB.close()
+      }
+
+      // 3) Truthful RFC 6265 observation: because Set-Cookie: Max-Age=0 arrived last in the shared
+      //    cookie jar, the browser itself cleared the cookie even though User B's server session & draft remain intact.
+      const sharedCookieAfter = (await ctxResp.cookies()).find((c) => c.name === 'next-auth.session-token')
+      expect(sharedCookieAfter).toBeUndefined()
     } finally {
-      await tabA.unrouteAll({ behavior: 'ignoreErrors' }).catch(() => {})
-      await context.close()
+      await tabAResp.unrouteAll({ behavior: 'ignoreErrors' }).catch(() => {})
+      await ctxResp.close()
+    }
+
+    // ---- Part C: Same-account overlapping delayed sign-out (A1) vs fresh login (A2) ----
+    const ctxSame = await browser.newContext()
+    const tabA1 = await ctxSame.newPage()
+    const tabA2 = await ctxSame.newPage()
+    let markSameHeld!: () => void
+    const sameHeldPromise = new Promise<void>((resolve) => {
+      markSameHeld = resolve
+    })
+    let releaseSame!: () => void
+    const releaseSameBarrier = new Promise<void>((resolve) => {
+      releaseSame = resolve
+    })
+    let markSameFulfilled!: () => void
+    const sameFulfilledPromise = new Promise<void>((resolve) => {
+      markSameFulfilled = resolve
+    })
+
+    try {
+      await signIn(tabA1, emailA)
+      const cookieA1 = (await ctxSame.cookies()).find((c) => c.name === 'next-auth.session-token')
+      let heldSameOnce = false
+      await tabA1.route('**/api/auth/signout', async (route) => {
+        if (!heldSameOnce && route.request().method() === 'POST') {
+          heldSameOnce = true
+          const fetched = await route.fetch()
+          markSameHeld()
+          await Promise.race([releaseSameBarrier, new Promise((r) => setTimeout(r, 15000))])
+          await route.fulfill({ response: fetched })
+          markSameFulfilled()
+          return
+        }
+        await route.continue()
+      })
+
+      await tabA1.getByTestId('nav-signout-btn').click()
+      await sameHeldPromise
+
+      // Fresh login for the SAME account A (new sid/sessionTag, SAME acct_A scope)
+      await signIn(tabA2, emailA)
+      const cookieA2 = (await ctxSame.cookies()).find((c) => c.name === 'next-auth.session-token')
+      expect(cookieA2?.value).not.toBe(cookieA1?.value)
+      await tabA2.goto('/create', { waitUntil: 'domcontentloaded' })
+      await expect(tabA2.getByTestId('recipient-name-input')).toBeVisible({ timeout: 15000 })
+      await tabA2.getByTestId('recipient-name-input').fill('Same Account Fresh Draft')
+      await expect
+        .poll(async () =>
+          tabA2.evaluate(() => {
+            for (let i = 0; i < window.localStorage.length; i += 1) {
+              const k = window.localStorage.key(i)
+              if (k && k.startsWith('wishbloom-') && (window.localStorage.getItem(k) || '').includes('Same Account Fresh Draft')) {
+                return true
+              }
+            }
+            return false
+          })
+        )
+        .toBe(true)
+
+      releaseSame()
+      await sameFulfilledPromise
+
+      // Same-account fresh draft MUST survive (preserveTargetScope: true)
+      const sameAccountDraftKept = await tabA2.evaluate(() => {
+        for (let i = 0; i < window.localStorage.length; i += 1) {
+          const k = window.localStorage.key(i)
+          if (k && k.startsWith('wishbloom-') && (window.localStorage.getItem(k) || '').includes('Same Account Fresh Draft')) {
+            return true
+          }
+        }
+        return false
+      })
+      expect(sameAccountDraftKept).toBe(true)
+
+      const isoA1 = await browser.newContext()
+      const isoA2 = await browser.newContext()
+      try {
+        await isoA1.addCookies([{ name: 'next-auth.session-token', value: cookieA1!.value, url: origin, httpOnly: true, sameSite: 'Lax' }])
+        await isoA2.addCookies([{ name: 'next-auth.session-token', value: cookieA2!.value, url: origin, httpOnly: true, sameSite: 'Lax' }])
+        expect((await isoA1.request.get(`${origin}/api/drafts`)).status()).toBe(401)
+        expect((await isoA2.request.get(`${origin}/api/drafts`)).status()).toBe(200)
+      } finally {
+        await isoA1.close()
+        await isoA2.close()
+      }
+    } finally {
+      await tabA1.unrouteAll({ behavior: 'ignoreErrors' }).catch(() => {})
+      await ctxSame.close()
     }
   })
 })

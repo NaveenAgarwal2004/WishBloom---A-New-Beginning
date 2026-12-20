@@ -249,6 +249,11 @@ function createCollectionMock(store: DocRecord[]) {
       async indexes() {
         return [
           {
+            name: 'uniqueUrl_1',
+            unique: true,
+            key: { uniqueUrl: 1 },
+          },
+          {
             name: 'wishbloom_idempotency_owner_creation_unique',
             unique: true,
             key: { 'idempotency.ownerScope': 1, 'idempotency.creationId': 1 },
@@ -671,7 +676,11 @@ describe('WB-001 Security Route Suite', () => {
       const res = await createWishBloom(
         makeRequest('/api/wishblooms', {
           method: 'POST',
-          body: makeValidCreatePayload(),
+          body: {
+            ...makeValidCreatePayload(),
+            creationId: `cr_${'1'.repeat(48)}`,
+            creationCapability: `ap_${'2'.repeat(64)}`,
+          },
         })
       )
 
@@ -701,9 +710,12 @@ describe('WB-001 Security Route Suite', () => {
       const res = await createWishBloom(
         makeRequest('/api/wishblooms', {
           method: 'POST',
-          body: makeValidCreatePayload({
-            createdBy: { id: 'victim-owner-id', name: 'Neha', email: 'victim@evil.example' },
-          }),
+          body: {
+            ...makeValidCreatePayload({
+              createdBy: { id: 'victim-owner-id', name: 'Neha', email: 'victim@evil.example' },
+            }),
+            creationId: `cr_${'3'.repeat(48)}`,
+          },
         })
       )
 

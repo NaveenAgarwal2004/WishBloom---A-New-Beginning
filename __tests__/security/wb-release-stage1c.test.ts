@@ -49,7 +49,13 @@ function matchesFilter(doc: Record<string, unknown>, filter: Record<string, unkn
 function applyUpdate(doc: Record<string, unknown>, update: Record<string, unknown>): void {
   if (update.$set && typeof update.$set === 'object') {
     for (const [k, v] of Object.entries(update.$set as Record<string, unknown>)) {
-      doc[k] = v
+      const parts = k.split('.')
+      let cur: Record<string, unknown> = doc
+      for (let i = 0; i < parts.length - 1; i += 1) {
+        if (!cur[parts[i]] || typeof cur[parts[i]] !== 'object') cur[parts[i]] = {}
+        cur = cur[parts[i]] as Record<string, unknown>
+      }
+      cur[parts[parts.length - 1]] = v
     }
   }
   if (update.$unset && typeof update.$unset === 'object') {
@@ -133,6 +139,12 @@ jest.mock('@/models/WishBloom', () => ({
       wishbloomDocs.push(doc)
       return structuredClone(doc)
     }),
+    updateOne: jest.fn(async (filter: Record<string, unknown>, update: Record<string, unknown>) => {
+      const hit = wishbloomDocs.find((d) => matchesFilter(d, filter))
+      if (!hit) return { matchedCount: 0, modifiedCount: 0 }
+      applyUpdate(hit, update)
+      return { matchedCount: 1, modifiedCount: 1 }
+    }),
   },
 }))
 
@@ -176,17 +188,22 @@ jest.mock('@/models/Draft', () => ({
 
 import {
   PUBLICATION_IDEMPOTENCY_INDEX_NAME,
+  PUBLICATION_UNIQUE_URL_INDEX_NAME,
   classifyMongoDuplicateKeyError,
   computePublicationPayloadFingerprint,
   derivePublicationOwnerScope,
   isValidPublicationIdempotencyIndex,
+  isValidUniqueUrlIndex,
+  persistDraftAssociationOnWishBloom,
   publishWishBloomIdempotently,
   resetPublicationIndexCheckCacheForTesting,
 } from '@/lib/publication-service'
+import { POST as createWishBloomRoute } from '@/app/api/wishblooms/route'
 import { POST as publishDraftRoute } from '@/app/api/drafts/[id]/publish/route'
 import {
   createAnonymousPublishCapability,
   createDraftCreationId,
+  createDraftPresentationSalt,
   getScopedDraftKey,
   getScopedStorageKey,
   hashAccountScope,
@@ -203,6 +220,12 @@ import {
   serializePublicWishBloom,
 } from '@/lib/wishbloom-serializer'
 import type { CreateWishBloomInput } from '@/schemas/wishbloom.schema'
+
+const VALID_UNIQUE_URL_INDEX = {
+  name: PUBLICATION_UNIQUE_URL_INDEX_NAME,
+  unique: true,
+  key: { uniqueUrl: 1 },
+}
 
 const VALID_INDEX = {
   name: PUBLICATION_IDEMPOTENCY_INDEX_NAME,
@@ -289,7 +312,7 @@ describe('Stage 1C: Atomic Publication Idempotency & Task 0 Hardening', () => {
   beforeEach(() => {
     wishbloomDocs.length = 0
     draftDocs.length = 0
-    mockIndexes = [VALID_INDEX]
+    mockIndexes = [VALID_UNIQUE_URL_INDEX, VALID_INDEX]
     throwIndexError = false
     injectDuplicateUniqueUrlOnce = false
     injectIdempotencyRaceWinner = null
@@ -375,40 +398,124 @@ describe('Stage 1C: Atomic Publication Idempotency & Task 0 Hardening', () => {
   })
 
   describe('Tasks 1, 2 & 4 — Publication identity, partial unique index, replay & email quota integrity', () => {
-    it('generates strong CSPRNG identities and validates strict partial unique index shape', () => {
+    it('generates strong CSPRNG identities, rejects missing crypto, and validates strict indexes', () => {
       expect(createDraftCreationId()).toMatch(/^cr_[a-f0-9]{48}$/)
       expect(createAnonymousPublishCapability()).toMatch(/^ap_[a-f0-9]{64}$/)
+      expect(createDraftPresentationSalt()).toMatch(/^[a-f0-9]{24}$/)
+
+      const origCrypto = Object.getOwnPropertyDescriptor(globalThis, 'crypto')
+      Object.defineProperty(globalThis, 'crypto', {
+        configurable: true,
+        writable: true,
+        value: undefined,
+      })
+      try {
+        expect(() => createDraftCreationId()).toThrow(/Secure random/)
+        expect(() => createAnonymousPublishCapability()).toThrow(/Secure random/)
+        expect(() => createDraftPresentationSalt()).toThrow(/Secure random/)
+      } finally {
+        if (origCrypto) {
+          Object.defineProperty(globalThis, 'crypto', origCrypto)
+        }
+      }
 
       expect(isValidPublicationIdempotencyIndex(VALID_INDEX)).toBe(true)
+      expect(isValidPublicationIdempotencyIndex({ ...VALID_INDEX, name: 'wrong_name' })).toBe(false)
       expect(isValidPublicationIdempotencyIndex({ ...VALID_INDEX, unique: false })).toBe(false)
+      expect(isValidPublicationIdempotencyIndex({ ...VALID_INDEX, sparse: true })).toBe(false)
+      expect(isValidPublicationIdempotencyIndex({ ...VALID_INDEX, hidden: true })).toBe(false)
+      expect(isValidPublicationIdempotencyIndex({ ...VALID_INDEX, expireAfterSeconds: 60 })).toBe(false)
       expect(
         isValidPublicationIdempotencyIndex({
           ...VALID_INDEX,
-          key: { 'idempotency.ownerScope': 1 },
+          collation: { locale: 'en', strength: 2 },
         })
       ).toBe(false)
       expect(
         isValidPublicationIdempotencyIndex({
           ...VALID_INDEX,
-          partialFilterExpression: {},
+          key: { 'idempotency.creationId': 1, 'idempotency.ownerScope': 1 },
+        })
+      ).toBe(false)
+      expect(
+        isValidPublicationIdempotencyIndex({
+          ...VALID_INDEX,
+          partialFilterExpression: {
+            'idempotency.ownerScope': { $type: 'string' },
+            'idempotency.creationId': { $type: 'string' },
+            isArchived: false,
+          },
+        })
+      ).toBe(false)
+
+      expect(isValidUniqueUrlIndex(VALID_UNIQUE_URL_INDEX)).toBe(true)
+      expect(isValidUniqueUrlIndex({ ...VALID_UNIQUE_URL_INDEX, unique: false })).toBe(false)
+      expect(isValidUniqueUrlIndex({ ...VALID_UNIQUE_URL_INDEX, name: 'other_slug_idx' })).toBe(false)
+      expect(
+        isValidUniqueUrlIndex({
+          ...VALID_UNIQUE_URL_INDEX,
+          partialFilterExpression: { isArchived: false },
+        })
+      ).toBe(false)
+      expect(
+        isValidUniqueUrlIndex({
+          ...VALID_UNIQUE_URL_INDEX,
+          collation: { locale: 'en', strength: 1 },
         })
       ).toBe(false)
     })
 
-    it('fails closed (503) when the unique index is missing, invalid, or unreadable', async () => {
-      mockIndexes = []
-      const r1 = await publishWishBloomIdempotently({
-        data: makeSamplePayload(),
+    it('rejects direct POST /api/wishblooms omitting creationId without writing (no legacy fallback)', async () => {
+      mockSession = null
+      const req = new Request('http://localhost:3000/api/wishblooms', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Origin: 'http://localhost:3000',
+        },
+        body: JSON.stringify(makeSamplePayload('Missing CreationId')),
+      })
+      const res = await createWishBloomRoute(req)
+      expect(res.status).toBe(400)
+      expect((await res.json()).code).toBe('INVALID_CREATION_ID')
+      expect(wishbloomDocs).toHaveLength(0)
+    })
+
+    it('fails closed (503) on cold, warm missing-index, missing uniqueUrl_1, malformed, or outage conditions', async () => {
+      // Warm check: succeed first, then drop index WITHOUT resetting any cache -> MUST immediately fail closed
+      const warmOk = await publishWishBloomIdempotently({
+        data: makeSamplePayload('Warm OK'),
         owner: OWNER_A,
         createdVia: 'direct',
         creationId: createDraftCreationId(),
       })
-      expect(r1.ok).toBe(false)
-      if (!r1.ok) {
-        expect(r1.status).toBe(503)
-        expect(r1.code).toBe('PUBLICATION_IDEMPOTENCY_UNAVAILABLE')
+      expect(warmOk.ok).toBe(true)
+      expect(wishbloomDocs).toHaveLength(1)
+
+      mockIndexes = [VALID_UNIQUE_URL_INDEX] // drop idempotency index on warm server
+      const warmMissingIdem = await publishWishBloomIdempotently({
+        data: makeSamplePayload('Warm Missing Idem'),
+        owner: OWNER_A,
+        createdVia: 'direct',
+        creationId: createDraftCreationId(),
+      })
+      expect(warmMissingIdem.ok).toBe(false)
+      if (!warmMissingIdem.ok) {
+        expect(warmMissingIdem.status).toBe(503)
+        expect(warmMissingIdem.code).toBe('PUBLICATION_IDEMPOTENCY_UNAVAILABLE')
       }
-      expect(wishbloomDocs).toHaveLength(0)
+      expect(wishbloomDocs).toHaveLength(1)
+
+      mockIndexes = [VALID_INDEX] // missing uniqueUrl_1 index
+      const missingSlugIdx = await publishWishBloomIdempotently({
+        data: makeSamplePayload('Missing Slug Idx'),
+        owner: OWNER_A,
+        createdVia: 'direct',
+        creationId: createDraftCreationId(),
+      })
+      expect(missingSlugIdx.ok).toBe(false)
+      if (!missingSlugIdx.ok) expect(missingSlugIdx.status).toBe(503)
+      expect(wishbloomDocs).toHaveLength(1)
 
       throwIndexError = true
       const r2 = await publishWishBloomIdempotently({
@@ -419,6 +526,7 @@ describe('Stage 1C: Atomic Publication Idempotency & Task 0 Hardening', () => {
       })
       expect(r2.ok).toBe(false)
       if (!r2.ok) expect(r2.status).toBe(503)
+      expect(wishbloomDocs).toHaveLength(1)
     })
 
     it('rejects anonymous idempotent publish without valid 256-bit capability', async () => {
@@ -649,6 +757,115 @@ describe('Stage 1C: Atomic Publication Idempotency & Task 0 Hardening', () => {
       expect(afterRemovalBody.wishbloom.uniqueUrl).toBe('crashedPub1')
       expect(decodeTokenPayload(afterRemovalBody.wishbloom.emailCapabilityToken).jti).toBe('crash_jti_abcdef')
       expect(wishbloomDocs).toHaveLength(1)
+    })
+
+    it('durably links sourceDraftId onto a direct-won WishBloom before deleting draft, and preserves same-scope drafts on overlapping sign-out', async () => {
+      const draftId = '444444444444444444444444'
+      const cid = createDraftCreationId()
+      const payload = makeSamplePayload('Direct Won First')
+      mockSession = {
+        user: { id: 'user-a', provider: 'google', name: 'Maya', email: 'maya@example.com' },
+      }
+
+      const direct = await publishWishBloomIdempotently({
+        data: payload,
+        owner: OWNER_A,
+        createdVia: 'direct',
+        creationId: cid,
+      })
+      expect(direct.ok).toBe(true)
+      if (!direct.ok) throw new Error('expected ok')
+      expect((wishbloomDocs[0].idempotency as { sourceDraftId?: string }).sourceDraftId).toBeUndefined()
+
+      draftDocs.push({
+        _id: draftId,
+        userId: 'maya@example.com',
+        ownership: {
+          type: 'authenticated',
+          ownerKey: OWNER_A.ownerKey,
+          provider: 'google',
+          accountId: 'user-a',
+          verifiedAt: new Date(),
+        },
+        creationId: cid,
+        revision: 1,
+        publishState: 'idle',
+        payload,
+      })
+
+      const req = new Request(`http://localhost:3000/api/drafts/${draftId}/publish`, {
+        method: 'POST',
+        headers: { Origin: 'http://localhost:3000' },
+      })
+      const draftFinalize = await publishDraftRoute(req, { params: Promise.resolve({ id: draftId }) })
+      expect(draftFinalize.status).toBe(200)
+      expect((wishbloomDocs[0].idempotency as { sourceDraftId?: string }).sourceDraftId).toBe(draftId)
+      expect(draftDocs).toHaveLength(0)
+
+      // Retry after draft removal MUST resolve via durable sourceDraftId link!
+      const postDeleteRetry = await publishDraftRoute(req, { params: Promise.resolve({ id: draftId }) })
+      expect(postDeleteRetry.status).toBe(200)
+      const body = await postDeleteRetry.json()
+      expect(body.replayed).toBe(true)
+      expect(body.wishbloom.id).toBe(direct.wishbloom.id)
+      expect(body.wishbloom.uniqueUrl).toBe(direct.wishbloom.uniqueUrl)
+
+      // Confirm helper rejects linking a different owner
+      const crossLink = await persistDraftAssociationOnWishBloom({
+        owner: OWNER_B,
+        wishbloomId: direct.wishbloom.id,
+        draftId: '555555555555555555555555',
+      })
+      expect(crossLink.ok).toBe(false)
+
+      // Confirm same-scope overlapping sign-out preserves targetScope drafts too
+      const scopeA = hashAccountScope('google', 'user-a')
+      const storeMap = new Map<string, string>([[getScopedDraftKey(scopeA)!, '{"fresh":true}']])
+      Object.defineProperty(globalThis, 'window', {
+        configurable: true,
+        writable: true,
+        value: {
+          localStorage: {
+            getItem: (k: string) => storeMap.get(k) ?? null,
+            setItem: (k: string, v: string) => { storeMap.set(k, v) },
+            removeItem: (k: string) => { storeMap.delete(k) },
+            clear: () => { storeMap.clear() },
+            key: (i: number) => Array.from(storeMap.keys())[i] ?? null,
+            get length() { return storeMap.size },
+          },
+        },
+      })
+      resetClientDraftsForSignOut(() => undefined, 'tag_a_old_123456', {
+        preserveOtherScopes: true,
+        preserveTargetScope: true,
+        targetScope: scopeA,
+      })
+      expect(isClientSessionTagRevoked('tag_a_old_123456')).toBe(true)
+      expect(storeMap.get(getScopedDraftKey(scopeA)!)).toBe('{"fresh":true}')
+
+      // Verify executeVerifiedSignOut sends expectedSessionTag and surfaces 409 SESSION_CHANGED
+      const signoutFetch = jest.fn(
+        async () =>
+          new Response(JSON.stringify({ success: false, code: 'SESSION_CHANGED', error: 'Session changed' }), {
+            status: 409,
+            headers: { 'Content-Type': 'application/json' },
+          })
+      )
+      const changed = await executeVerifiedSignOut({
+        baseOrigin: 'http://localhost:3000',
+        expectedSessionTag: '0123456789abcdef',
+        getCsrfToken: async () => 'csrf-ok',
+        fetchImpl: signoutFetch as unknown as typeof fetch,
+      })
+      expect(changed).toEqual({
+        ok: false,
+        code: 'SESSION_CHANGED',
+        status: 409,
+        error: 'Session changed',
+      })
+      expect(String((signoutFetch.mock.calls[0] as unknown as [string, RequestInit])[1].body)).toContain(
+        'expectedSessionTag=0123456789abcdef'
+      )
     })
 
     it('rejects draft publish cleanly when index check fails and preserves draft intact', async () => {

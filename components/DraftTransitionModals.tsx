@@ -211,9 +211,15 @@ export default function DraftTransitionModals() {
   const handleBringDraftAndSignIn = () => {
     if (!anonReq) return
     const state = useWishBloomStore.getState()
+    let freshCreationId: string
+    try {
+      freshCreationId = createDraftCreationId()
+    } catch {
+      return
+    }
     stageAnonymousDraftTransfer({
       draftId: null,
-      creationId: createDraftCreationId(),
+      creationId: freshCreationId,
       cloudRevision: 0,
       currentStep: state.currentStep,
       recipientName: state.recipientName,

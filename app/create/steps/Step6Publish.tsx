@@ -77,6 +77,14 @@ export default function Step6Publish() {
     setPublishError(null)
 
     try {
+      if (!store.creationId || store.creationId.trim().length < 6) {
+        setPublishError({
+          message:
+            'Your publication identifier is missing. Your draft remains saved — please refresh the page and try again.',
+        })
+        return
+      }
+
       const anonymousCapability =
         scheduledScope === 'anonymous'
           ? store.ensureAnonymousPublishCapability()

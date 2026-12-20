@@ -117,6 +117,26 @@ function makeQuery<T>(resolver: () => T) {
 
 function createCollectionMock(store: DocRecord[], throwOnOp?: () => Error | null) {
   return {
+    collection: {
+      async indexes() {
+        return [
+          {
+            name: 'uniqueUrl_1',
+            unique: true,
+            key: { uniqueUrl: 1 },
+          },
+          {
+            name: 'wishbloom_idempotency_owner_creation_unique',
+            unique: true,
+            key: { 'idempotency.ownerScope': 1, 'idempotency.creationId': 1 },
+            partialFilterExpression: {
+              'idempotency.ownerScope': { $type: 'string' },
+              'idempotency.creationId': { $type: 'string' },
+            },
+          },
+        ]
+      },
+    },
     async exists(filter: Record<string, unknown>) {
       const err = throwOnOp?.()
       if (err) throw err
@@ -621,7 +641,14 @@ describe('Stage 1B — Server-Enforced Session Revocation & Authentication Integ
 
     // Valid anonymous publication + email share capability works ONLY without revoked session
     const createdAnon = await createWishBloom(
-      makeRequest('/api/wishblooms', { method: 'POST', body: makeValidPublishPayload() })
+      makeRequest('/api/wishblooms', {
+        method: 'POST',
+        body: {
+          ...makeValidPublishPayload(),
+          creationId: `cr_${'d'.repeat(48)}`,
+          creationCapability: `ap_${'e'.repeat(64)}`,
+        },
+      })
     )
     expect(createdAnon.status).toBe(201)
     const createdJson = (await createdAnon.json()) as {

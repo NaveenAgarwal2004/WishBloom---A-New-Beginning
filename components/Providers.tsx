@@ -151,8 +151,11 @@ function AuthSessionGuard({ children }: { children: ReactNode }) {
     } else if (prevTag !== currentTag || prevUser !== rawData.user) {
       latestSessionObservedAtRef.current = Date.now()
       if (currentTag) {
-        recordObservedSessionTransition(currentTag)
-        broadcastScopeInvalidation('account-switch', { sessionTag: currentTag })
+        recordObservedSessionTransition(currentTag, nextScope)
+        broadcastScopeInvalidation('account-switch', {
+          sessionTag: currentTag,
+          scopeTag: nextScope,
+        })
       }
     }
   }, [rawData, currentTag, nextScope])

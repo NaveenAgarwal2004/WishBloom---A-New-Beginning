@@ -20,7 +20,7 @@ import {
   abortRegisteredDraftRequests,
   getActiveStorageScope,
   getNewSessionEpoch,
-  hasDifferentSessionStartedSince,
+  getOverlappingSessionState,
   resetClientDraftsForSignOut,
 } from '@/lib/local-draft-storage'
 import {
@@ -67,27 +67,57 @@ export default function Navigation() {
     try {
       const result = await executeVerifiedSignOut({
         callbackUrl: '/',
+        expectedSessionTag: signOutStartedTag,
         onBeforeRequest: () => abortRegisteredDraftRequests(),
       })
 
       if (!result.ok) {
+        if (result.code === 'SESSION_CHANGED') {
+          // A newer session replaced this tab's cookie before the delayed sign-out request arrived.
+          // Mark only the departing session tag revoked without clearing newer drafts or navigating away.
+          const overlap = getOverlappingSessionState(
+            signOutStartedEpoch,
+            signOutStartedTag,
+            signOutStartedScope
+          )
+          resetClientDraftsForSignOut(
+            () => useWishBloomStore.getState().resetStore(),
+            signOutStartedTag,
+            {
+              preserveOtherScopes: true,
+              preserveTargetScope: overlap.sameScopeActive,
+              targetScope: signOutStartedScope,
+            }
+          )
+          setSignOutError(result.error)
+          return
+        }
         setSignOutError(result.error)
         return
       }
 
+      const overlap = getOverlappingSessionState(
+        signOutStartedEpoch,
+        signOutStartedTag,
+        signOutStartedScope
+      )
       const supersededByNewerSession =
         (Boolean(signOutStartedTag) &&
           Boolean(latestSessionTagRef.current) &&
           latestSessionTagRef.current !== signOutStartedTag) ||
-        hasDifferentSessionStartedSince(signOutStartedEpoch, signOutStartedTag)
+        overlap.superseded
 
       if (supersededByNewerSession) {
         // Another tab (or this tab) signed into a newer session while sign-out was in flight.
-        // Only revoke the departing sessionTag and clear its own partition; preserve the new session & drafts.
+        // Only revoke the departing sessionTag; preserve the new session and (when same-scope) its drafts.
         resetClientDraftsForSignOut(
           () => useWishBloomStore.getState().resetStore(),
           signOutStartedTag,
-          { preserveOtherScopes: true, targetScope: signOutStartedScope }
+          {
+            preserveOtherScopes: true,
+            preserveTargetScope: overlap.sameScopeActive,
+            targetScope: signOutStartedScope,
+          }
         )
         return
       }

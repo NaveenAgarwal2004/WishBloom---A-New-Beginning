@@ -197,6 +197,26 @@ function makeQuery<T>(resolver: (projection?: unknown) => T) {
 
 function createModelMock(store: DocRecord[]) {
   return {
+    collection: {
+      async indexes() {
+        return [
+          {
+            name: 'uniqueUrl_1',
+            unique: true,
+            key: { uniqueUrl: 1 },
+          },
+          {
+            name: 'wishbloom_idempotency_owner_creation_unique',
+            unique: true,
+            key: { 'idempotency.ownerScope': 1, 'idempotency.creationId': 1 },
+            partialFilterExpression: {
+              'idempotency.ownerScope': { $type: 'string' },
+              'idempotency.creationId': { $type: 'string' },
+            },
+          },
+        ]
+      },
+    },
     async exists(filter: Record<string, unknown>) {
       const found = store.find((d) => matchesFilter(d, filter))
       return found ? { _id: found._id } : null
@@ -963,7 +983,11 @@ describe('WB-001-R1 Remediation Verification Suite', () => {
       const anonRes = await createWishBloom(
         makeRequest('/api/wishblooms', {
           method: 'POST',
-          body: makeValidPublishPayload(),
+          body: {
+            ...makeValidPublishPayload(),
+            creationId: `cr_${'7'.repeat(48)}`,
+            creationCapability: `ap_${'8'.repeat(64)}`,
+          },
         })
       )
       expect(anonRes.status).toBe(201)

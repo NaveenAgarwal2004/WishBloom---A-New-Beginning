@@ -13,10 +13,7 @@ import {
   resolveSessionOwnershipState,
   verifyExpectedAccountContext,
 } from '@/lib/ownership'
-import {
-  publishLegacyOneShotWishBloom,
-  publishWishBloomIdempotently,
-} from '@/lib/publication-service'
+import { publishWishBloomIdempotently } from '@/lib/publication-service'
 import { logger } from '@/lib/logger'
 
 const DEFAULT_PAGE_LIMIT = 20
@@ -103,18 +100,25 @@ export async function POST(request: Request) {
 
         await dbConnect()
 
-        const result = data.creationId
-          ? await publishWishBloomIdempotently({
-              data,
-              owner,
-              createdVia: 'direct',
-              creationId: data.creationId,
-              creationCapability: data.creationCapability,
-            })
-          : await publishLegacyOneShotWishBloom({
-              data,
-              owner,
-            })
+        if (!data.creationId) {
+          return jsonNoStore(
+            {
+              success: false,
+              code: 'INVALID_CREATION_ID',
+              error:
+                'A valid publication identifier is required before publishing. Your draft remains saved — please refresh the page and try again.',
+            },
+            { status: 400, varyAuth: true }
+          )
+        }
+
+        const result = await publishWishBloomIdempotently({
+          data,
+          owner,
+          createdVia: 'direct',
+          creationId: data.creationId,
+          creationCapability: data.creationCapability,
+        })
 
         if (!result.ok) {
           return jsonNoStore(

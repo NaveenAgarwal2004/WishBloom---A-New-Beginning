@@ -107,5 +107,6 @@ android-sdk/
 scratch/
 scripts/local-*
 scripts/*.mjs
+!scripts/verify-stage1c-integration.mjs
 scripts/temp-*
 scripts/*user-data*

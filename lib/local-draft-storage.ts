@@ -52,63 +52,50 @@ function mix32(seed: number, input: string): number {
   return hash >>> 0
 }
 
+function getSecureRandomBytes(byteLength: number): Uint8Array {
+  const cryptoObj = typeof globalThis !== 'undefined' ? globalThis.crypto : undefined
+  if (!cryptoObj || typeof cryptoObj.getRandomValues !== 'function') {
+    const err = new Error(
+      'Secure random number generation is unavailable in this browser environment. Your draft remains saved; please use an updated browser or reload.'
+    )
+    err.name = 'CryptoUnavailableError'
+    throw err
+  }
+  const bytes = new Uint8Array(byteLength)
+  cryptoObj.getRandomValues(bytes)
+  return bytes
+}
+
+function bytesToHex(bytes: Uint8Array): string {
+  return Array.from(bytes, (b) => b.toString(16).padStart(2, '0')).join('')
+}
+
 /**
- * Generate a random non-PII per-draft salt used to map client contributor IDs
- * into stable opaque draft-presentation IDs without persisting auth IDs.
+ * Generate a random non-PII per-draft salt using CSPRNG only.
+ * Fails closed without Date.now()/Math.random() fallbacks if secure randomness is unavailable.
  */
 export function createDraftPresentationSalt(): string {
-  const cryptoObj = typeof globalThis !== 'undefined' ? globalThis.crypto : undefined
-  if (cryptoObj && typeof cryptoObj.getRandomValues === 'function') {
-    const bytes = new Uint8Array(12)
-    cryptoObj.getRandomValues(bytes)
-    return Array.from(bytes, (b) => b.toString(16).padStart(2, '0')).join('')
-  }
-  const t = Date.now().toString(16)
-  const r1 = mix32(0x811c9dc5, `${t}:${Math.random()}`).toString(16).padStart(8, '0')
-  const r2 = mix32(0x9e3779b9, `${r1}:${Math.random()}`).toString(16).padStart(8, '0')
-  return `${r1}${r2}`.slice(0, 24)
+  return bytesToHex(getSecureRandomBytes(12))
 }
 
 /**
  * Generate a stable, opaque, non-PII client creation ID (`cr_<48hex>`, 192-bit CSPRNG)
  * so initial autosaves, retries, direct publishes, and draft publishes share one
  * collision-resistant logical identity without leaking user identifiers.
+ * Fails closed without Date.now()/Math.random() fallbacks if secure randomness is unavailable.
  */
 export function createDraftCreationId(): string {
-  const cryptoObj = typeof globalThis !== 'undefined' ? globalThis.crypto : undefined
-  if (cryptoObj && typeof cryptoObj.getRandomValues === 'function') {
-    const bytes = new Uint8Array(24)
-    cryptoObj.getRandomValues(bytes)
-    return `cr_${Array.from(bytes, (b) => b.toString(16).padStart(2, '0')).join('')}`
-  }
-  const chunks: string[] = []
-  let seed = 0x811c9dc5 ^ Date.now()
-  for (let i = 0; i < 6; i += 1) {
-    seed = mix32(seed, `${Date.now()}:${i}:${Math.random()}`)
-    chunks.push(seed.toString(16).padStart(8, '0'))
-  }
-  return `cr_${chunks.join('')}`
+  return `cr_${bytesToHex(getSecureRandomBytes(24))}`
 }
 
 /**
  * Generate a 256-bit CSPRNG anonymous publication capability (`ap_<64hex>`)
  * binding anonymous publication idempotency strictly to the originating browser
  * session without using IP addresses, emails, or predictable identifiers.
+ * Fails closed without Date.now()/Math.random() fallbacks if secure randomness is unavailable.
  */
 export function createAnonymousPublishCapability(): string {
-  const cryptoObj = typeof globalThis !== 'undefined' ? globalThis.crypto : undefined
-  if (cryptoObj && typeof cryptoObj.getRandomValues === 'function') {
-    const bytes = new Uint8Array(32)
-    cryptoObj.getRandomValues(bytes)
-    return `ap_${Array.from(bytes, (b) => b.toString(16).padStart(2, '0')).join('')}`
-  }
-  const chunks: string[] = []
-  let seed = 0x9e3779b9 ^ Date.now()
-  for (let i = 0; i < 8; i += 1) {
-    seed = mix32(seed, `ap:${Date.now()}:${i}:${Math.random()}`)
-    chunks.push(seed.toString(16).padStart(8, '0'))
-  }
-  return `ap_${chunks.join('')}`
+  return `ap_${bytesToHex(getSecureRandomBytes(32))}`
 }
 
 /**
@@ -521,18 +508,19 @@ export function clearScopedDraftsForScope(
 export interface CrossTabInvalidationMeta {
   revokedTag?: string
   sessionTag?: string
+  scopeTag?: StorageScope
   ts?: number
   clearedKey?: string | null
 }
 
-const observedNewSessions = new Map<string, number>()
+const observedNewSessions = new Map<string, { epoch: number; scope?: StorageScope }>()
 let newSessionEpoch = 0
 
-export function recordObservedSessionTransition(sessionTag?: string): void {
+export function recordObservedSessionTransition(sessionTag?: string, scope?: StorageScope): void {
   const normalized = typeof sessionTag === 'string' && sessionTag.trim() ? sessionTag.trim() : ''
   newSessionEpoch += 1
   if (normalized) {
-    observedNewSessions.set(normalized, newSessionEpoch)
+    observedNewSessions.set(normalized, { epoch: newSessionEpoch, scope })
   }
 }
 
@@ -540,20 +528,36 @@ export function getNewSessionEpoch(): number {
   return newSessionEpoch
 }
 
+export function getOverlappingSessionState(
+  startedEpoch: number,
+  originatingTag?: string,
+  originatingScope?: StorageScope
+): { superseded: boolean; sameScopeActive: boolean } {
+  if (newSessionEpoch <= startedEpoch) {
+    return { superseded: false, sameScopeActive: false }
+  }
+  const orig = typeof originatingTag === 'string' ? originatingTag.trim() : ''
+  let superseded = false
+  let sameScopeActive = false
+  for (const [tag, entry] of observedNewSessions) {
+    if (entry.epoch > startedEpoch && tag !== orig) {
+      superseded = true
+      if (originatingScope && entry.scope === originatingScope) {
+        sameScopeActive = true
+      } else if (originatingScope && entry.scope === undefined) {
+        // Conservatively avoid deleting originatingScope when newer session scope is unknown
+        sameScopeActive = true
+      }
+    }
+  }
+  return { superseded, sameScopeActive }
+}
+
 export function hasDifferentSessionStartedSince(
   startedEpoch: number,
   originatingTag?: string
 ): boolean {
-  if (newSessionEpoch <= startedEpoch) {
-    return false
-  }
-  const orig = typeof originatingTag === 'string' ? originatingTag.trim() : ''
-  for (const [tag, epoch] of observedNewSessions) {
-    if (epoch > startedEpoch && tag !== orig) {
-      return true
-    }
-  }
-  return false
+  return getOverlappingSessionState(startedEpoch, originatingTag).superseded
 }
 
 const scopeListeners = new Set<() => void>()
@@ -589,7 +593,7 @@ function emitScopeChange(): void {
 
 export function broadcastScopeInvalidation(
   eventType: 'sign-out' | 'account-switch',
-  meta?: { revokedTag?: string; sessionTag?: string }
+  meta?: { revokedTag?: string; sessionTag?: string; scopeTag?: StorageScope }
 ): void {
   const payload = {
     type: eventType,
@@ -597,6 +601,7 @@ export function broadcastScopeInvalidation(
     senderId: TAB_INSTANCE_ID,
     ...(meta?.revokedTag ? { revokedTag: meta.revokedTag } : {}),
     ...(meta?.sessionTag ? { sessionTag: meta.sessionTag } : {}),
+    ...(meta?.scopeTag ? { scopeTag: meta.scopeTag } : {}),
   }
 
   if (typeof globalThis !== 'undefined' && 'BroadcastChannel' in globalThis) {
@@ -632,6 +637,7 @@ export function subscribeCrossTabScopeInvalidation(
   const buildMeta = (payload: {
     revokedTag?: string
     sessionTag?: string
+    scopeTag?: string
     ts?: number
   }): CrossTabInvalidationMeta | undefined => {
     const meta: CrossTabInvalidationMeta = {}
@@ -641,6 +647,12 @@ export function subscribeCrossTabScopeInvalidation(
     if (typeof payload.sessionTag === 'string' && payload.sessionTag.trim()) {
       meta.sessionTag = payload.sessionTag.trim()
     }
+    if (
+      typeof payload.scopeTag === 'string' &&
+      (payload.scopeTag === 'anonymous' || /^acct_[a-f0-9]{32}$/.test(payload.scopeTag))
+    ) {
+      meta.scopeTag = payload.scopeTag as StorageScope
+    }
     if (typeof payload.ts === 'number' && Number.isFinite(payload.ts)) {
       meta.ts = payload.ts
     }
@@ -649,7 +661,14 @@ export function subscribeCrossTabScopeInvalidation(
 
   const onChannelMessage = (ev: MessageEvent) => {
     const payload = ev.data as
-      | { type?: string; senderId?: string; revokedTag?: string; sessionTag?: string; ts?: number }
+      | {
+          type?: string
+          senderId?: string
+          revokedTag?: string
+          sessionTag?: string
+          scopeTag?: string
+          ts?: number
+        }
       | null
       | undefined
     if (!payload?.type || payload.senderId === TAB_INSTANCE_ID) {
@@ -660,7 +679,12 @@ export function subscribeCrossTabScopeInvalidation(
     if (payload.type === 'sign-out' && payload.revokedTag) {
       markClientSessionTagRevoked(payload.revokedTag)
     } else if (payload.type === 'account-switch') {
-      recordObservedSessionTransition(payload.sessionTag)
+      const normalizedScope =
+        typeof payload.scopeTag === 'string' &&
+        (payload.scopeTag === 'anonymous' || /^acct_[a-f0-9]{32}$/.test(payload.scopeTag))
+          ? (payload.scopeTag as StorageScope)
+          : undefined
+      recordObservedSessionTransition(payload.sessionTag, normalizedScope)
     }
     listener(payload.type, buildMeta(payload))
   }
@@ -674,6 +698,7 @@ export function subscribeCrossTabScopeInvalidation(
           senderId?: string
           revokedTag?: string
           sessionTag?: string
+          scopeTag?: string
           ts?: number
         }
         if (!payload?.type || payload.senderId === TAB_INSTANCE_ID) {
@@ -682,7 +707,12 @@ export function subscribeCrossTabScopeInvalidation(
         if (payload.type === 'sign-out' && payload.revokedTag) {
           markClientSessionTagRevoked(payload.revokedTag)
         } else if (payload.type === 'account-switch') {
-          recordObservedSessionTransition(payload.sessionTag)
+          const normalizedScope =
+            typeof payload.scopeTag === 'string' &&
+            (payload.scopeTag === 'anonymous' || /^acct_[a-f0-9]{32}$/.test(payload.scopeTag))
+              ? (payload.scopeTag as StorageScope)
+              : undefined
+          recordObservedSessionTransition(payload.sessionTag, normalizedScope)
         }
         listener(payload.type, buildMeta(payload))
       } catch {
@@ -872,19 +902,24 @@ export async function syncClientDraftScope({
 export function resetClientDraftsForSignOut(
   resetInMemoryStore: () => void,
   revokedTag?: string,
-  options?: { preserveOtherScopes?: boolean; targetScope?: StorageScope }
+  options?: {
+    preserveOtherScopes?: boolean
+    preserveTargetScope?: boolean
+    targetScope?: StorageScope
+  }
 ): string[] {
   if (revokedTag) {
     markClientSessionTagRevoked(revokedTag)
   }
 
   // Overlapping fresh sign-in in another tab (or this tab) superseded the departing session:
-  // purge ONLY the departing scope's draft keys and notify stale tabs of `revokedTag`
-  // without wiping the newly signed-in account's drafts or suppressing its session.
+  // - If the newer session shares the same scope (e.g., same-account fresh login), preserve ALL drafts.
+  // - If the newer session uses a different scope, purge ONLY the departing scope's draft keys.
   if (options?.preserveOtherScopes) {
-    const removed = options.targetScope
-      ? clearScopedDraftsForScope(options.targetScope)
-      : []
+    const removed =
+      !options.preserveTargetScope && options.targetScope
+        ? clearScopedDraftsForScope(options.targetScope)
+        : []
     broadcastScopeInvalidation('sign-out', revokedTag ? { revokedTag } : undefined)
     return removed
   }

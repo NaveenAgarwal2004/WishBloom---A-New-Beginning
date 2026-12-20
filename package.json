@@ -19,6 +19,7 @@
     "test:indexes": "ts-node --project tsconfig.scripts.json scripts/test-indexes.ts",
     "test:e2e": "playwright test tests/e2e",
     "test:a11y": "playwright test tests/accessibility",
+    "test:integration:mongo": "node scripts/verify-stage1c-integration.mjs",
     "lighthouse": "lhci autorun",
     "generate:icons": "node scripts/generate-icons.js"
   },

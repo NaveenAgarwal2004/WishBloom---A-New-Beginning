@@ -21,8 +21,10 @@ import {
   derivePublicationOwnerScope,
   findPublishedWishBloomByDraftId,
   inspectExistingIdempotentPublication,
+  persistDraftAssociationOnWishBloom,
   publishWishBloomIdempotently,
 } from '@/lib/publication-service'
+import type { VerifiedOwner } from '@/lib/ownership'
 import { logger } from '@/lib/logger'
 
 const PUBLISH_LEASE_TIMEOUT_MS = 60_000
@@ -52,6 +54,7 @@ async function releaseDraftPublishLease(params: {
 }
 
 async function finalizeDraftAfterPublication(params: {
+  owner: VerifiedOwner
   draftId: string
   ownerFilter: Record<string, unknown>
   capturedRevision: number
@@ -59,6 +62,18 @@ async function finalizeDraftAfterPublication(params: {
   attemptId?: string
   wishbloomId: string
 }): Promise<void> {
+  // Always persist the owner-scoped draft association on the authoritative WishBloom
+  // BEFORE deleting the draft, so retries after draft deletion converge even when
+  // direct POST /api/wishblooms won a cross-endpoint race.
+  const linked = await persistDraftAssociationOnWishBloom({
+    owner: params.owner,
+    wishbloomId: params.wishbloomId,
+    draftId: params.draftId,
+  })
+  if (!linked.ok) {
+    throw new Error(linked.error)
+  }
+
   // Fence deletion strictly on the exact draft revision that was published so a
   // concurrent edit incrementing revision is NEVER silently deleted.
   const revisionFilter = params.hasNumericRevision
@@ -320,6 +335,7 @@ export async function POST(
             )
           }
           await finalizeDraftAfterPublication({
+            owner,
             draftId,
             ownerFilter,
             capturedRevision,
@@ -468,6 +484,7 @@ export async function POST(
         }
 
         await finalizeDraftAfterPublication({
+          owner,
           draftId,
           ownerFilter,
           capturedRevision,

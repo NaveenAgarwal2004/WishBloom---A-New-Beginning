@@ -70,6 +70,7 @@ const ALLOWED_INHERITED_OS_VARS = [
   'NODE_PATH',
 ]
 const SESSION_COOKIE_PAIR_REGEX = /^(?:__Secure-)?(?:wb-session\.[a-f0-9]{16}|next-auth\.session-token)=/i
+const FLOOR_COOKIE_PAIR_REGEX = /^(?:__Secure-)?wb-floor\.[a-f0-9]{16}=/i
 
 function buildSanitizedBaseEnv(sourceEnv) {
   const out = {}
@@ -458,8 +459,41 @@ async function signUpAndSignIn(baseUrl, email, password, name) {
   const sessionCookie = loginCookies
     .map((c) => c.split(';')[0])
     .find((c) => SESSION_COOKIE_PAIR_REGEX.test(c) && !c.endsWith('='))
+  const floorCookie = loginCookies
+    .map((c) => c.split(';')[0])
+    .find((c) => FLOOR_COOKIE_PAIR_REGEX.test(c) && !c.endsWith('='))
   assert(sessionCookie, `no session cookie returned for ${email} (${loginRes.status})`)
+  assert(floorCookie, `no floor cookie returned for ${email} (${loginRes.status})`)
   return sessionCookie
+}
+
+async function signInWithCookies(baseUrl, email, password) {
+  const csrfRes = await fetch(`${baseUrl}/api/auth/csrf`)
+  const csrfCookies = csrfRes.headers.getSetCookie?.() ?? []
+  const { csrfToken } = await csrfRes.json()
+  const csrfHeader = csrfCookies.map((c) => c.split(';')[0]).join('; ')
+
+  const loginRes = await fetch(`${baseUrl}/api/auth/callback/credentials`, {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/x-www-form-urlencoded',
+      Origin: baseUrl,
+      Cookie: csrfHeader,
+    },
+    redirect: 'manual',
+    body: new URLSearchParams({
+      csrfToken,
+      email,
+      password,
+      json: 'true',
+      callbackUrl: `${baseUrl}/dashboard`,
+    }).toString(),
+  })
+  const loginCookies = (loginRes.headers.getSetCookie?.() ?? []).map((c) => c.split(';')[0])
+  const sessionCookie = loginCookies.find((c) => SESSION_COOKIE_PAIR_REGEX.test(c) && !c.endsWith('='))
+  const floorCookie = loginCookies.find((c) => FLOOR_COOKIE_PAIR_REGEX.test(c) && !c.endsWith('='))
+  assert(sessionCookie && floorCookie, `missing session/floor cookie for ${email}`)
+  return { sessionCookie, floorCookie }
 }
 
 async function getSessionTag(baseUrl, sessionCookie) {
@@ -996,9 +1030,59 @@ async function main() {
         revSetCookieNames.includes(expectedRevName) &&
           revSetCookieNames
             .filter((n) => /session/i.test(n))
-            .every((n) => n === expectedRevName),
-        `sign-out must only clear the exact revoked wb-session cookie, got: ${revSetCookieNames.join(', ')}`
+            .every((n) => n === expectedRevName) &&
+          revSetCookieNames.every((n) => !/wb-floor\./i.test(n)),
+        `sign-out must only clear the exact revoked wb-session cookie (keeping wb-floor), got: ${revSetCookieNames.join(', ')}`
       )
+
+      // Stage 1C-R3: simultaneous login callbacks & externally revoked newer session cannot resurrect older cookie
+      const [sim1, sim2] = await Promise.all([
+        signInWithCookies(baseUrl, emailA, 'Stage1CPass!123'),
+        signInWithCookies(baseUrl, emailB, 'Stage1CPass!123'),
+      ])
+      const f1Ms = Number.parseInt(sim1.floorCookie.split('=')[1], 10)
+      const f2Ms = Number.parseInt(sim2.floorCookie.split('=')[1], 10)
+      const simTag1 = sim1.sessionCookie.split('=')[0].split('.')[1]
+      const simTag2 = sim2.sessionCookie.split('=')[0].split('.')[1]
+      const sim1Wins = f1Ms > f2Ms || (f1Ms === f2Ms && simTag1 > simTag2)
+      const olderSim = sim1Wins ? sim2 : sim1
+      const newerSim = sim1Wins ? sim1 : sim2
+      const combinedSim = `${olderSim.sessionCookie}; ${olderSim.floorCookie}; ${newerSim.sessionCookie}; ${newerSim.floorCookie}`
+      const newerTag = await getSessionTag(baseUrl, newerSim.sessionCookie)
+      const simSess = await (await fetch(`${baseUrl}/api/auth/session`, { headers: { Cookie: combinedSim } })).json()
+      assert(simSess?.sessionTag === newerTag, 'simultaneous login did not select winning session')
+      // Externally revoke the EXACT newer session in MongoDB (matching newerTag), then check combined jar -> MUST NOT fall back to older!
+      const meB = await db.collection('users').findOne({ email: emailB })
+      const candidateRows = await db
+        .collection('authsessions')
+        .find({
+          ownerKey: { $in: [`credentials:${meA._id.toString()}`, `credentials:${meB._id.toString()}`] },
+          status: 'active',
+        })
+        .toArray()
+      const newerSessionRow = candidateRows.find(
+        (row) =>
+          crypto
+            .createHash('sha256')
+            .update(`wishbloom:ui-tag:v1:${row._id}`)
+            .digest('hex')
+            .slice(0, 16) === newerTag
+      )
+      assert(newerSessionRow, 'missing active newer authsession row matching newerTag')
+      await db.collection('authsessions').updateOne({ _id: newerSessionRow._id }, { $set: { status: 'revoked', revokedAt: new Date() } })
+      const afterExtRevoke = await (await fetch(`${baseUrl}/api/auth/session`, { headers: { Cookie: combinedSim } })).json()
+      assert(!afterExtRevoke?.user, 'externally revoked newer session resurrected older session!')
+      const afterExtRevokeNoNewerCookie = await (
+        await fetch(`${baseUrl}/api/auth/session`, {
+          headers: { Cookie: `${olderSim.sessionCookie}; ${olderSim.floorCookie}; ${newerSim.floorCookie}` },
+        })
+      ).json()
+      assert(!afterExtRevokeNoNewerCookie?.user, 'removing newer cookie resurrected older session despite wb-floor!')
+      // Independent session on another device (without newer floor) stays usable if older sid is still active
+      const dev2Res = await fetch(`${baseUrl}/api/auth/session`, {
+        headers: { Cookie: `${olderSim.sessionCookie}; ${olderSim.floorCookie}` },
+      })
+      assert(Boolean((await dev2Res.json())?.user), 'independent other-device session was wrongly broken')
       const revCountBefore = await db.collection('wishblooms').countDocuments({})
       const revDirect = await fetch(`${baseUrl}/api/wishblooms`, {
         method: 'POST',

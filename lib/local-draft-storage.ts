@@ -116,7 +116,11 @@ export function toOpaqueDraftContributorId(
     return trimmed
   }
 
-  const salt = presentationSalt.trim() || 'default-salt'
+  const salt = presentationSalt.trim()
+  if (!salt) {
+    // Never fall back to a shared static salt (prevents predictable cross-draft correlation)
+    return undefined
+  }
   const canonical = `${salt.length}:${salt}:${trimmed.length}:${trimmed}`
   const h1 = mix32(0x517cc1b7, canonical).toString(16).padStart(8, '0')
   const h2 = mix32(0x27220a95, `${canonical}:c2`).toString(16).padStart(8, '0')

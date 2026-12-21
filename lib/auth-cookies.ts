@@ -18,10 +18,15 @@
 
 export const SCOPED_SESSION_COOKIE_PREFIX = 'wb-session.'
 export const SECURE_SCOPED_SESSION_COOKIE_PREFIX = '__Secure-wb-session.'
+export const SESSION_FLOOR_COOKIE_PREFIX = 'wb-floor.'
+export const SECURE_SESSION_FLOOR_COOKIE_PREFIX = '__Secure-wb-floor.'
 export const LEGACY_SESSION_COOKIE_NAME = 'next-auth.session-token'
 export const SECURE_LEGACY_SESSION_COOKIE_NAME = '__Secure-next-auth.session-token'
+export const SESSION_FLOOR_MAX_AGE_SECONDS = 7 * 24 * 60 * 60
 
 const SCOPED_COOKIE_NAME_REGEX = /^((?:__Secure-)?wb-session\.([a-f0-9]{16}))(?:\.(\d+))?$/i
+const FLOOR_COOKIE_NAME_REGEX = /^((?:__Secure-)?wb-floor\.([a-f0-9]{16}))$/i
+const FLOOR_VALUE_REGEX = /^\d{10,16}$/
 const LEGACY_COOKIE_NAME_REGEX = /^((?:__Secure-)?next-auth\.session-token)(?:\.(\d+))?$/i
 
 export const ANY_SESSION_COOKIE_SET_REGEX =
@@ -33,9 +38,18 @@ export interface ParsedCookiePair {
   order: number
 }
 
+export interface SessionFloorEntry {
+  name: string
+  tag: string
+  issuedAtMs: number
+  isSecurePrefix: boolean
+}
+
 export interface SessionCookieGroup {
   /** Base cookie name without chunk suffix (e.g. `wb-session.0123456789abcdef` or `next-auth.session-token`). */
   baseName: string
+  /** Optional 16-hex UI correlation tag parsed from `wb-session.<tag>`. */
+  tag?: string
   /** True when the cookie uses the `__Secure-` prefix. */
   isSecurePrefix: boolean
   /** True when this group uses per-session `wb-session.<tag>` naming. */
@@ -62,15 +76,25 @@ export type SelectedSessionCookieResult =
       token: DecodedTokenLike
       issuedAtMs: number
       allGroups: SessionCookieGroup[]
+      floorEntries: SessionFloorEntry[]
+      supersededGroups: SessionCookieGroup[]
+    }
+  | {
+      kind: 'superseded'
+      supersededGroups: SessionCookieGroup[]
+      allGroups: SessionCookieGroup[]
+      floorEntries: SessionFloorEntry[]
     }
   | {
       kind: 'unreadable'
       group: SessionCookieGroup
       allGroups: SessionCookieGroup[]
+      floorEntries: SessionFloorEntry[]
     }
   | {
       kind: 'none'
       allGroups: SessionCookieGroup[]
+      floorEntries: SessionFloorEntry[]
     }
 
 export function isSecureCookieContext(params?: {
@@ -87,6 +111,52 @@ export function isSecureCookieContext(params?: {
 export function getScopedSessionCookieName(tag: string, secure: boolean): string {
   const normalized = tag.trim().toLowerCase()
   return `${secure ? SECURE_SCOPED_SESSION_COOKIE_PREFIX : SCOPED_SESSION_COOKIE_PREFIX}${normalized}`
+}
+
+export function getSessionFloorCookieName(tag: string, secure: boolean): string {
+  const normalized = tag.trim().toLowerCase()
+  return `${secure ? SECURE_SESSION_FLOOR_COOKIE_PREFIX : SESSION_FLOOR_COOKIE_PREFIX}${normalized}`
+}
+
+export function buildSetSessionFloorCookieHeader(params: {
+  tag: string
+  issuedAtMs: number
+  secure: boolean
+}): string {
+  const name = getSessionFloorCookieName(params.tag, params.secure)
+  const val = Math.max(0, Math.floor(params.issuedAtMs))
+  const secureAttr = params.secure ? '; Secure' : ''
+  return `${name}=${val}; Path=/; HttpOnly; SameSite=Lax; Max-Age=${SESSION_FLOOR_MAX_AGE_SECONDS}${secureAttr}`
+}
+
+export function buildClearedFloorCookieHeader(params: {
+  entry: SessionFloorEntry
+  secure: boolean
+}): string {
+  const secureAttr =
+    params.entry.isSecurePrefix || params.secure ? '; Secure' : ''
+  return `${params.entry.name}=; Max-Age=0; Path=/; HttpOnly; SameSite=Lax${secureAttr}`
+}
+
+export function extractSessionFloorEntries(
+  rawCookieHeader: string | null | undefined
+): SessionFloorEntry[] {
+  const pairs = parseCookieHeader(rawCookieHeader)
+  const out: SessionFloorEntry[] = []
+  for (const pair of pairs) {
+    const match = FLOOR_COOKIE_NAME_REGEX.exec(pair.name)
+    if (!match) continue
+    if (!FLOOR_VALUE_REGEX.test(pair.value)) continue
+    const issuedAtMs = Number.parseInt(pair.value, 10)
+    if (!Number.isFinite(issuedAtMs) || issuedAtMs <= 0) continue
+    out.push({
+      name: match[1],
+      tag: match[2].toLowerCase(),
+      issuedAtMs,
+      isSecurePrefix: match[1].toLowerCase().startsWith('__secure-'),
+    })
+  }
+  return out
 }
 
 export function getNextAuthSessionCookieName(secure: boolean): string {
@@ -122,6 +192,7 @@ export function extractSessionCookieGroups(
     string,
     {
       baseName: string
+      tag?: string
       isSecurePrefix: boolean
       isScoped: boolean
       chunks: Array<{ index: number; name: string; value: string; order: number }>
@@ -136,6 +207,7 @@ export function extractSessionCookieGroups(
     if (!match) continue
 
     const baseName = match[1]
+    const tag = scopedMatch ? scopedMatch[2].toLowerCase() : undefined
     const chunkIndexStr = scopedMatch ? match[3] : match[2]
     const chunkIndex = chunkIndexStr !== undefined ? Number.parseInt(chunkIndexStr, 10) : -1
     const isSecurePrefix = baseName.toLowerCase().startsWith('__secure-')
@@ -145,6 +217,7 @@ export function extractSessionCookieGroups(
     if (!entry) {
       entry = {
         baseName,
+        tag,
         isSecurePrefix,
         isScoped,
         chunks: [],
@@ -168,6 +241,7 @@ export function extractSessionCookieGroups(
     if (!tokenValue) continue
     results.push({
       baseName: entry.baseName,
+      ...(entry.tag ? { tag: entry.tag } : {}),
       isSecurePrefix: entry.isSecurePrefix,
       isScoped: entry.isScoped,
       cookieNames: sorted.map((c) => c.name),
@@ -194,14 +268,41 @@ function resolveTokenIssuedAtMs(token: DecodedTokenLike): number {
  * `next-auth.session-token`), decrypt each candidate JWE, and select the newest
  * session by `sessionIssuedAt` (falling back to `iat * 1000`, then cookie order).
  */
+export function computeMaxSessionFloor(floorEntries: SessionFloorEntry[]): {
+  maxFloorMs: number
+  maxFloorTag: string | null
+} | null {
+  if (floorEntries.length === 0) return null
+  let maxFloorMs = 0
+  let maxFloorTag: string | null = null
+  for (const entry of floorEntries) {
+    if (
+      entry.issuedAtMs > maxFloorMs ||
+      (entry.issuedAtMs === maxFloorMs && (!maxFloorTag || entry.tag > maxFloorTag))
+    ) {
+      maxFloorMs = entry.issuedAtMs
+      maxFloorTag = entry.tag
+    }
+  }
+  return maxFloorMs > 0 ? { maxFloorMs, maxFloorTag } : null
+}
+
+/**
+ * Inspect all session cookies on a request (`wb-session.<tag>` and legacy
+ * `next-auth.session-token`), decrypt each candidate JWE, enforce monotonic
+ * per-session floor cookies (`wb-floor.<tag>`) so older sessions can never
+ * resurrect after a newer session signs out, expires, or is revoked, and
+ * select the newest surviving session by `(sessionIssuedAt, tag)`.
+ */
 export async function selectActiveSessionCookieFromHeader(params: {
   rawCookieHeader: string | null | undefined
   secret: string | undefined
   decodeToken: (args: { token: string; secret: string }) => Promise<DecodedTokenLike | null>
 }): Promise<SelectedSessionCookieResult> {
   const allGroups = extractSessionCookieGroups(params.rawCookieHeader)
+  const floorEntries = extractSessionFloorEntries(params.rawCookieHeader)
   if (allGroups.length === 0) {
-    return { kind: 'none', allGroups }
+    return { kind: 'none', allGroups, floorEntries }
   }
 
   // When per-session `wb-session.<tag>` cookies are present, evaluate ONLY those
@@ -212,14 +313,15 @@ export async function selectActiveSessionCookieFromHeader(params: {
 
   const secret = (params.secret || '').trim()
   if (!secret) {
-    return { kind: 'unreadable', group: candidateGroups[0], allGroups }
+    return { kind: 'unreadable', group: candidateGroups[0], allGroups, floorEntries }
   }
 
-  let best: {
+  const maxFloor = computeMaxSessionFloor(floorEntries)
+  const decodedCandidates: Array<{
     group: SessionCookieGroup
     token: DecodedTokenLike
     issuedAtMs: number
-  } | null = null
+  }> = []
 
   for (const group of candidateGroups) {
     let decoded: DecodedTokenLike | null = null
@@ -231,23 +333,67 @@ export async function selectActiveSessionCookieFromHeader(params: {
     if (!decoded || typeof decoded !== 'object') {
       continue
     }
+    decodedCandidates.push({
+      group,
+      token: decoded,
+      issuedAtMs: resolveTokenIssuedAtMs(decoded),
+    })
+  }
 
-    const issuedAtMs = resolveTokenIssuedAtMs(decoded)
+  if (decodedCandidates.length === 0) {
+    return { kind: 'unreadable', group: candidateGroups[0], allGroups, floorEntries }
+  }
+
+  // Partition candidates strictly against the highest browser-jar floor watermark.
+  // Any older session (or same-millisecond losing tag) is treated as superseded and
+  // can NEVER resurrect once the newer session is signed out, expired, or revoked.
+  const supersededGroups: SessionCookieGroup[] = []
+  let best: {
+    group: SessionCookieGroup
+    token: DecodedTokenLike
+    issuedAtMs: number
+  } | null = null
+
+  for (const cand of decodedCandidates) {
+    const isBelowFloor =
+      maxFloor !== null &&
+      (cand.issuedAtMs < maxFloor.maxFloorMs ||
+        (cand.issuedAtMs === maxFloor.maxFloorMs &&
+          maxFloor.maxFloorTag !== null &&
+          (!cand.group.tag || cand.group.tag < maxFloor.maxFloorTag)))
+
+    if (isBelowFloor) {
+      supersededGroups.push(cand.group)
+      continue
+    }
+
     const shouldReplace =
       !best ||
-      issuedAtMs > best.issuedAtMs ||
-      (issuedAtMs === best.issuedAtMs && group.isScoped && !best.group.isScoped) ||
-      (issuedAtMs === best.issuedAtMs &&
-        group.isScoped === best.group.isScoped &&
-        group.lastOrder > best.group.lastOrder)
+      cand.issuedAtMs > best.issuedAtMs ||
+      (cand.issuedAtMs === best.issuedAtMs &&
+        cand.group.isScoped &&
+        !best.group.isScoped) ||
+      (cand.issuedAtMs === best.issuedAtMs &&
+        cand.group.isScoped === best.group.isScoped &&
+        Boolean(cand.group.tag && best.group.tag && cand.group.tag > best.group.tag)) ||
+      (cand.issuedAtMs === best.issuedAtMs &&
+        cand.group.isScoped === best.group.isScoped &&
+        !cand.group.tag &&
+        !best.group.tag &&
+        cand.group.lastOrder > best.group.lastOrder)
 
     if (shouldReplace) {
-      best = { group, token: decoded, issuedAtMs }
+      if (best) {
+        supersededGroups.push(best.group)
+      }
+      best = cand
+    } else {
+      supersededGroups.push(cand.group)
     }
   }
 
   if (!best) {
-    return { kind: 'unreadable', group: candidateGroups[0], allGroups }
+    return { kind: 'superseded', supersededGroups, allGroups, floorEntries }
   }
 
   return {
@@ -256,6 +402,8 @@ export async function selectActiveSessionCookieFromHeader(params: {
     token: best.token,
     issuedAtMs: best.issuedAtMs,
     allGroups,
+    floorEntries,
+    supersededGroups,
   }
 }
 

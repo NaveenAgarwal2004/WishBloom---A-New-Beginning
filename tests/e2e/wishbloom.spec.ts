@@ -1766,5 +1766,171 @@ test.describe('Stage 1B — Server-Enforced Session Revocation & Cross-Tab Integ
       await tabA1.unrouteAll({ behavior: 'ignoreErrors' }).catch(() => {})
       await ctxSame.close()
     }
+
+    // ---- Part D: Exact 6-step older-session resurrection regression (A -> delay refresh -> B -> release A -> sign out B -> reload stays signed out) ----
+    const ctxRes = await browser.newContext()
+    const tabResA = await ctxRes.newPage()
+    const tabResB = await ctxRes.newPage()
+    const FLOOR_COOKIE_RE = /^(?:__Secure-)?wb-floor\.[a-f0-9]{16}$/i
+    let markResHeld!: () => void
+    const resHeldPromise = new Promise<void>((resolve) => {
+      markResHeld = resolve
+    })
+    let releaseResRefresh!: () => void
+    const releaseResBarrier = new Promise<void>((resolve) => {
+      releaseResRefresh = resolve
+    })
+    let markResFulfilled!: () => void
+    const resFulfilledPromise = new Promise<void>((resolve) => {
+      markResFulfilled = resolve
+    })
+
+    try {
+      await signIn(tabResA, emailA)
+      const resCookieA = (await ctxRes.cookies()).find((c) => SESSION_COOKIE_RE.test(c.name))
+      expect(resCookieA?.value).toBeTruthy()
+      const resFloorA = (await ctxRes.cookies()).find((c) => FLOOR_COOKIE_RE.test(c.name))
+      expect(resFloorA?.value).toBeTruthy()
+
+      let heldResOnce = false
+      await tabResA.route('**/api/auth/session', async (route) => {
+        if (!heldResOnce && route.request().method() === 'GET') {
+          heldResOnce = true
+          const fetched = await route.fetch()
+          markResHeld()
+          await Promise.race([releaseResBarrier, new Promise((r) => setTimeout(r, 15000))])
+          await route.fulfill({ response: fetched })
+          markResFulfilled()
+          return
+        }
+        await route.continue()
+      })
+
+      await expect
+        .poll(
+          async () => {
+            if (!heldResOnce) {
+              await tabResA.evaluate(() => {
+                Object.defineProperty(document, 'visibilityState', { value: 'visible', configurable: true })
+                document.dispatchEvent(new Event('visibilitychange'))
+              })
+            }
+            return heldResOnce
+          },
+          { timeout: 15000, intervals: [100, 250, 500] }
+        )
+        .toBe(true)
+      await resHeldPromise
+
+      // Step 3: Sign in as B
+      await signIn(tabResB, emailB)
+      const resCookieB = (await ctxRes.cookies()).find(
+        (c) => SESSION_COOKIE_RE.test(c.name) && c.name !== resCookieA!.name
+      )
+      expect(resCookieB?.value).toBeTruthy()
+      const resFloorB = (await ctxRes.cookies()).find(
+        (c) => FLOOR_COOKIE_RE.test(c.name) && c.name !== resFloorA!.name
+      )
+      expect(resFloorB?.value).toBeTruthy()
+
+      // Step 4: Release older refresh response for A (re-inserts wb-session.<tag_A> into jar!)
+      releaseResRefresh()
+      await resFulfilledPromise
+
+      // Step 5: Sign out of B (clears wb-session.<tag_B>, preserves wb-floor.<tag_B>)
+      await Promise.all([
+        tabResB.waitForURL((u) => u.pathname === '/', { timeout: 15000, waitUntil: 'domcontentloaded' }),
+        tabResB.getByTestId('nav-signout-btn').click(),
+      ])
+
+      // Step 6: Reload /dashboard -> MUST remain signed out (redirect to /auth/signin), NEVER resurrect A!
+      await tabResB.goto('/dashboard', { waitUntil: 'domcontentloaded' })
+      expect(new URL(tabResB.url()).pathname).toBe('/auth/signin')
+      const sessionAfterReload = await (await tabResB.request.get(`${origin}/api/auth/session`)).json()
+      expect(sessionAfterReload).toEqual({})
+      expect((await tabResB.request.get(`${origin}/api/drafts`)).status()).toBe(401)
+      // Stale wb-session.<tag_A> is cleared on /api/auth/session while wb-floor.<tag_B> stays
+      const remainingCookies = await ctxRes.cookies()
+      expect(remainingCookies.filter((c) => SESSION_COOKIE_RE.test(c.name))).toEqual([])
+      expect(remainingCookies.some((c) => c.name === resFloorB!.name)).toBe(true)
+
+      // Independent Device 2 holding A WITHOUT B's floor MUST remain authenticated!
+      const device2 = await browser.newContext()
+      try {
+        await device2.addCookies([
+          { name: resCookieA!.name, value: resCookieA!.value, url: origin, httpOnly: true, sameSite: 'Lax' },
+        ])
+        expect((await device2.request.get(`${origin}/api/drafts`)).status()).toBe(200)
+      } finally {
+        await device2.close()
+      }
+    } finally {
+      await tabResA.unrouteAll({ behavior: 'ignoreErrors' }).catch(() => {})
+      await ctxRes.close()
+    }
+
+    // ---- Part E: Same-account A1 -> delay refresh -> A2 -> release A1 -> sign out A2 -> reload stays signed out ----
+    const ctxSameRes = await browser.newContext()
+    const tabSR1 = await ctxSameRes.newPage()
+    const tabSR2 = await ctxSameRes.newPage()
+    let markSrHeld!: () => void
+    const srHeldPromise = new Promise<void>((resolve) => {
+      markSrHeld = resolve
+    })
+    let releaseSrRefresh!: () => void
+    const releaseSrBarrier = new Promise<void>((resolve) => {
+      releaseSrRefresh = resolve
+    })
+    let markSrFulfilled!: () => void
+    const srFulfilledPromise = new Promise<void>((resolve) => {
+      markSrFulfilled = resolve
+    })
+
+    try {
+      await signIn(tabSR1, emailA)
+      let heldSrOnce = false
+      await tabSR1.route('**/api/auth/session', async (route) => {
+        if (!heldSrOnce && route.request().method() === 'GET') {
+          heldSrOnce = true
+          const fetched = await route.fetch()
+          markSrHeld()
+          await Promise.race([releaseSrBarrier, new Promise((r) => setTimeout(r, 15000))])
+          await route.fulfill({ response: fetched })
+          markSrFulfilled()
+          return
+        }
+        await route.continue()
+      })
+      await expect
+        .poll(
+          async () => {
+            if (!heldSrOnce) {
+              await tabSR1.evaluate(() => {
+                Object.defineProperty(document, 'visibilityState', { value: 'visible', configurable: true })
+                document.dispatchEvent(new Event('visibilitychange'))
+              })
+            }
+            return heldSrOnce
+          },
+          { timeout: 15000, intervals: [100, 250, 500] }
+        )
+        .toBe(true)
+      await srHeldPromise
+
+      await signIn(tabSR2, emailA)
+      releaseSrRefresh()
+      await srFulfilledPromise
+
+      await Promise.all([
+        tabSR2.waitForURL((u) => u.pathname === '/', { timeout: 15000, waitUntil: 'domcontentloaded' }),
+        tabSR2.getByTestId('nav-signout-btn').click(),
+      ])
+      await tabSR2.goto('/dashboard', { waitUntil: 'domcontentloaded' })
+      expect(new URL(tabSR2.url()).pathname).toBe('/auth/signin')
+      expect(await (await tabSR2.request.get(`${origin}/api/auth/session`)).json()).toEqual({})
+    } finally {
+      await tabSR1.unrouteAll({ behavior: 'ignoreErrors' }).catch(() => {})
+      await ctxSameRes.close()
+    }
   })
 })

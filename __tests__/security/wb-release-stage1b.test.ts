@@ -6,8 +6,12 @@ import { decode, encode } from 'next-auth/jwt'
 import { beforeEach, describe, expect, it, jest } from '@jest/globals'
 import {
   buildClearedCookieHeadersForGroup,
+  buildClearedFloorCookieHeader,
+  buildSetSessionFloorCookieHeader,
   extractSessionCookieGroups,
+  extractSessionFloorEntries,
   getScopedSessionCookieName,
+  getSessionFloorCookieName,
   renameSessionSetCookie,
   selectActiveSessionCookieFromHeader,
 } from '@/lib/auth-cookies'
@@ -833,11 +837,11 @@ describe('Stage 1B — Server-Enforced Session Revocation & Authentication Integ
 
     const jwtA = await encode({
       secret,
-      token: { id: 'u1', provider: 'credentials', sid: sidA, sessionIssuedAt: 1_000_000 },
+      token: { id: 'u1', provider: 'credentials', sid: sidA, sessionIssuedAt: 1_766_000_001_000 },
     })
     const jwtB = await encode({
       secret,
-      token: { id: 'u2', provider: 'credentials', sid: sidB, sessionIssuedAt: 2_000_000 },
+      token: { id: 'u2', provider: 'credentials', sid: sidB, sessionIssuedAt: 1_766_000_002_000 },
     })
 
     // Rename & clear helpers respect __Secure- and target only the chosen group
@@ -940,5 +944,112 @@ describe('Stage 1B — Server-Enforced Session Revocation & Authentication Integ
     expect(okCookies[0]).toContain(`${nameA}=; Max-Age=0`)
     expect(okCookies[0]).toContain('; Secure')
     expect(okCookies[0]).not.toContain(tagB)
+
+    // Stage 1C-R3: Monotonic floor cookie prevents older-session resurrection after B signs out/expires/revokes
+    const floorB = getSessionFloorCookieName(tagB, true)
+    expect(floorB).toBe(`__Secure-wb-floor.${tagB}`)
+    const setFloorB = buildSetSessionFloorCookieHeader({ tag: tagB, issuedAtMs: 1_766_000_002_000, secure: true })
+    expect(setFloorB).toContain(`${floorB}=1766000002000`)
+    expect(setFloorB).toContain('HttpOnly')
+    expect(setFloorB).toContain('SameSite=Lax')
+    expect(setFloorB).toContain('; Secure')
+    expect(extractSessionFloorEntries(setFloorB)).toHaveLength(1)
+    expect(
+      buildClearedFloorCookieHeader({ entry: extractSessionFloorEntries(setFloorB)[0], secure: true })
+    ).toContain(`${floorB}=; Max-Age=0`)
+
+    // A's cookie coexisting with B's floor (after B removed/expired/revoked) -> superseded, never resurrects A
+    const superseded = await selectActiveSessionCookieFromHeader({
+      rawCookieHeader: `${nameA}=${jwtA}; ${floorB}=1766000002000`,
+      secret,
+      decodeToken: ({ token, secret: key }) => decode({ token, secret: key }),
+    })
+    expect(superseded.kind).toBe('superseded')
+
+    // Device 2 holding A WITHOUT B's floor stays independently authenticated
+    const device2 = await selectActiveSessionCookieFromHeader({
+      rawCookieHeader: `${nameA}=${jwtA}`,
+      secret,
+      decodeToken: ({ token, secret: key }) => decode({ token, secret: key }),
+    })
+    expect(device2.kind).toBe('selected')
+
+    // Exact same-millisecond concurrent login tie-break is deterministic by highest tag
+    const jwtASameMs = await encode({
+      secret,
+      token: { id: 'u1', provider: 'credentials', sid: sidA, sessionIssuedAt: 1_766_000_005_000 },
+    })
+    const jwtBSameMs = await encode({
+      secret,
+      token: { id: 'u2', provider: 'credentials', sid: sidB, sessionIssuedAt: 1_766_000_005_000 },
+    })
+    const floorTagHigh = tagA > tagB ? tagA : tagB
+    const jwtLow = tagA > tagB ? `${nameB}=${jwtBSameMs}` : `${nameA}=${jwtASameMs}`
+    const floorNameHigh = getSessionFloorCookieName(floorTagHigh, true)
+    const sameMsWinner = await selectActiveSessionCookieFromHeader({
+      rawCookieHeader: `${nameA}=${jwtASameMs}; ${nameB}=${jwtBSameMs}; ${floorNameHigh}=1766000005000`,
+      secret,
+      decodeToken: ({ token, secret: key }) => decode({ token, secret: key }),
+    })
+    expect(sameMsWinner.kind).toBe('selected')
+    if (sameMsWinner.kind === 'selected') {
+      expect(sameMsWinner.group.tag).toBe(floorTagHigh)
+    }
+    const sameMsAfterSignOut = await selectActiveSessionCookieFromHeader({
+      rawCookieHeader: `${jwtLow}; ${floorNameHigh}=1766000005000`,
+      secret,
+      decodeToken: ({ token, secret: key }) => decode({ token, secret: key }),
+    })
+    expect(sameMsAfterSignOut.kind).toBe('superseded')
+
+    // Superseded cookie on sign-out returns 409 without revoking Device 2 or clearing cookies
+    let supersededHandlerCalls = 0
+    simulatedNextAuthResponse = async () => {
+      supersededHandlerCalls += 1
+      return new Response('{}', { status: 200 })
+    }
+    const supersededSignOut = await sendSignOut(
+      `${nameA}=${jwtA}; ${floorB}=1766000002000`,
+      `csrfToken=ok&json=true&expectedSessionTag=${tagA}`
+    )
+    expect(supersededSignOut.status).toBe(409)
+    expect((await supersededSignOut.json()).code).toBe('SESSION_CHANGED')
+    expect(supersededSignOut.headers.getSetCookie()).toEqual([])
+    expect(supersededHandlerCalls).toBe(0)
+
+    // GET /api/auth/session clears stale superseded cookie A while leaving floor B intact
+    const supersededSessRes = await authGet(
+      new Request('https://wishblooms.in/api/auth/session', {
+        headers: { cookie: `${nameA}=${jwtA}; ${floorB}=1766000002000` },
+      }),
+      { params: Promise.resolve({ nextauth: ['session'] }) }
+    )
+    expect(supersededSessRes.status).toBe(200)
+    expect(await supersededSessRes.json()).toEqual({})
+    const sessClears = supersededSessRes.headers.getSetCookie()
+    expect(sessClears).toHaveLength(1)
+    expect(sessClears[0]).toContain(`${nameA}=; Max-Age=0`)
+    expect(sessClears[0]).toContain('; Secure')
+    expect(sessClears[0]).not.toContain(floorB)
+
+    // Fresh callback emits __Secure-wb-floor.<tag> alongside __Secure-wb-session.<tag> and clears old floor present in request
+    const floorA = getSessionFloorCookieName(tagA, true)
+    simulatedNextAuthResponse = async () => {
+      const hdrs = new Headers()
+      hdrs.append('Set-Cookie', `__Secure-next-auth.session-token=${jwtB}; Path=/; HttpOnly; SameSite=Lax; Secure`)
+      return new Response(JSON.stringify({ url: 'https://wishblooms.in/dashboard' }), { status: 200, headers: hdrs })
+    }
+    const cbRes = await authPost(
+      new Request('https://wishblooms.in/api/auth/callback/credentials', {
+        method: 'POST',
+        headers: { cookie: `${nameA}=${jwtA}; ${floorA}=1766000001000` },
+      }),
+      { params: Promise.resolve({ nextauth: ['callback', 'credentials'] }) }
+    )
+    const cbCookies = cbRes.headers.getSetCookie()
+    expect(cbCookies.some((c) => c.startsWith(`${nameB}=`) && c.includes('; Secure'))).toBe(true)
+    expect(cbCookies.some((c) => c.startsWith(`${floorB}=1766000002000`) && c.includes('; Secure'))).toBe(true)
+    expect(cbCookies.some((c) => c.startsWith(`${nameA}=; Max-Age=0`))).toBe(true)
+    expect(cbCookies.some((c) => c.startsWith(`${floorA}=; Max-Age=0`))).toBe(true)
   })
 })

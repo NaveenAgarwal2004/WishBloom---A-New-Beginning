@@ -3,13 +3,17 @@ import { decode } from 'next-auth/jwt'
 import { authOptions } from '@/lib/auth'
 import {
   buildClearedCookieHeadersForGroup,
+  buildClearedFloorCookieHeader,
+  buildSetSessionFloorCookieHeader,
   extractSessionCookieGroups,
   getScopedSessionCookieName,
+  getSessionFloorCookieName,
   isLegacySessionSetCookie,
   isSecureCookieContext,
   renameSessionSetCookie,
   selectActiveSessionCookieFromHeader,
   type SessionCookieGroup,
+  type SessionFloorEntry,
 } from '@/lib/auth-cookies'
 import { runWithAuthRouteTrace, type AuthRouteTrace } from '@/lib/auth-route-context'
 import { AUTH_NO_CACHE_HEADERS, NO_CACHE_HEADERS } from '@/lib/http-security'
@@ -98,7 +102,9 @@ async function rewriteOutgoingSessionCookies(params: {
   sourceHeaders: Headers
   secret: string | undefined
   isSecure: boolean
+  emitFloorCookie?: boolean
   clearPreviousGroups?: SessionCookieGroup[]
+  clearPreviousFloorEntries?: SessionFloorEntry[]
 }): Promise<{ ok: true; hasLegacyCookie: boolean; headers: Headers } | { ok: false }> {
   const setCookies = getSetCookieList(params.sourceHeaders)
   const legacySessionCookies = setCookies.filter((line) => isLegacySessionSetCookie(line))
@@ -128,7 +134,7 @@ async function rewriteOutgoingSessionCookies(params: {
     return { ok: false }
   }
 
-  let decoded: { sid?: unknown } | null = null
+  let decoded: { sid?: unknown; sessionIssuedAt?: unknown; iat?: unknown } | null = null
   try {
     decoded = await decode({ token: groups[0].tokenValue, secret })
   } catch {
@@ -151,7 +157,23 @@ async function rewriteOutgoingSessionCookies(params: {
     }
   }
 
-  // Only clear stale session cookies that were ALREADY present in the sign-in request's
+  if (params.emitFloorCookie) {
+    const issuedAtMs =
+      typeof decoded?.sessionIssuedAt === 'number' && Number.isFinite(decoded.sessionIssuedAt)
+        ? decoded.sessionIssuedAt
+        : typeof decoded?.iat === 'number' && Number.isFinite(decoded.iat)
+          ? decoded.iat * 1000
+          : Date.now()
+    rewritten.push(
+      buildSetSessionFloorCookieHeader({
+        tag,
+        issuedAtMs,
+        secure: params.isSecure,
+      })
+    )
+  }
+
+  // Only clear stale session & floor cookies that were ALREADY present in the sign-in request's
   // Cookie header (never touching a concurrent login that completed after this request started).
   const targetBaseName = getScopedSessionCookieName(tag, params.isSecure)
   for (const prevGroup of params.clearPreviousGroups ?? []) {
@@ -161,6 +183,13 @@ async function rewriteOutgoingSessionCookies(params: {
     rewritten.push(
       ...buildClearedCookieHeadersForGroup({ group: prevGroup, secure: params.isSecure })
     )
+  }
+  const targetFloorName = getSessionFloorCookieName(tag, params.isSecure)
+  for (const prevFloor of params.clearPreviousFloorEntries ?? []) {
+    if (prevFloor.name.toLowerCase() === targetFloorName.toLowerCase()) {
+      continue
+    }
+    rewritten.push(buildClearedFloorCookieHeader({ entry: prevFloor, secure: params.isSecure }))
   }
 
   return {
@@ -211,8 +240,8 @@ async function handleNextAuthRequest(request: Request, context: RouteContext): P
     }
 
     // Whenever any session cookie exists on sign-out, strictly require a decryptable
-    // session token with a valid `sid` tag matching `expectedSessionTag`.
-    if (selected.kind === 'unreadable') {
+    // non-superseded session token with a valid `sid` tag matching `expectedSessionTag`.
+    if (selected.kind === 'unreadable' || selected.kind === 'superseded') {
       return buildSessionChangedResponse()
     }
     if (selected.kind === 'selected') {
@@ -246,15 +275,33 @@ async function handleNextAuthRequest(request: Request, context: RouteContext): P
       )
     }
 
+    if (selected.kind === 'superseded') {
+      const clearHeaders = selected.supersededGroups.flatMap((group) =>
+        buildClearedCookieHeadersForGroup({ group, secure: isSecure })
+      )
+      const headers = buildFilteredResponseHeaders(response.headers, {
+        dropSessionCookies: true,
+        extraSetCookies: clearHeaders,
+      })
+      return new Response('{}', { status: 200, headers })
+    }
+
     if (
       selected.kind === 'unreadable' ||
       sessionCheck?.status === 'revoked' ||
       sessionCheck?.status === 'ambiguous'
     ) {
       const clearHeaders =
-        selected.kind !== 'none'
+        selected.kind === 'unreadable'
           ? buildClearedCookieHeadersForGroup({ group: selected.group, secure: isSecure })
-          : buildLegacyFallbackClearHeaders(isSecure)
+          : selected.kind === 'selected'
+            ? [
+                ...buildClearedCookieHeadersForGroup({ group: selected.group, secure: isSecure }),
+                ...selected.supersededGroups.flatMap((group) =>
+                  buildClearedCookieHeadersForGroup({ group, secure: isSecure })
+                ),
+              ]
+            : buildLegacyFallbackClearHeaders(isSecure)
       const headers = buildFilteredResponseHeaders(response.headers, {
         dropSessionCookies: true,
         extraSetCookies: clearHeaders,
@@ -331,7 +378,9 @@ async function handleNextAuthRequest(request: Request, context: RouteContext): P
       sourceHeaders: response.headers,
       secret,
       isSecure,
+      emitFloorCookie: true,
       clearPreviousGroups: selected.allGroups,
+      clearPreviousFloorEntries: selected.floorEntries,
     })
     if (!rewritten.ok) {
       const headers = buildFilteredResponseHeaders(response.headers, {

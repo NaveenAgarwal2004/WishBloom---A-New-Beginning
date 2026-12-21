@@ -71,15 +71,16 @@ export default async function middleware(req: NextRequest) {
     decodeToken: ({ token, secret: key }) => decode({ token, secret: key }),
   })
 
-  // Forward the single newest session token internally to Node API routes and SSR
-  // whenever any session cookie is present (including unreadable cookies so Node
-  // fails closed instead of silently treating an invalid cookie as anonymous).
+  // Forward the single newest surviving session token internally to Node API routes and SSR
+  // whenever any session cookie is present (including unreadable cookies so Node fails closed,
+  // and stripping superseded older cookies so they cannot resurrect after newer sign-out).
   const forwardedCookie =
     selected.kind === 'none'
       ? null
       : buildForwardedCookieHeader({
           rawCookieHeader,
-          selectedGroup: selected.group,
+          selectedGroup:
+            selected.kind === 'superseded' ? null : selected.group,
           secure: isSecure,
         })
 

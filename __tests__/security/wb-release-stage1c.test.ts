@@ -210,6 +210,8 @@ import {
   isClientSessionTagRevoked,
   resetClientDraftsForSignOut,
   resetStorageScopeCoordinatorForTesting,
+  sanitizeDraftForLocalStorage,
+  toOpaqueDraftContributorId,
 } from '@/lib/local-draft-storage'
 import {
   executeVerifiedSignOut,
@@ -1016,6 +1018,37 @@ describe('Stage 1C: Atomic Publication Idempotency & Task 0 Hardening', () => {
         expect(() => storeModule!.default.getState().resetStore()).not.toThrow()
         expect(storeModule!.default.getState().recipientName).toBe('')
         expect(storeModule!.default.getState().cryptoError).toBeTruthy()
+
+        // Stage 1C-R3 Task 2: empty presentationSalt must NEVER fall back to 'default-salt'
+        expect(toOpaqueDraftContributorId('raw-google-user-42', '')).toBeUndefined()
+        expect(toOpaqueDraftContributorId('contrib_0123456789abcdef', '')).toBe(
+          'contrib_0123456789abcdef'
+        )
+        const sanitizedNoSalt = sanitizeDraftForLocalStorage({
+          recipientName: 'Preserved Draft',
+          presentationSalt: '',
+          createdBy: { id: 'raw-google-user-42', name: 'Maya', email: 'maya@example.com', contributionCount: 1 },
+          memories: [
+            {
+              id: 'm1',
+              contributor: { id: 'raw-google-user-99', name: 'Riya', email: 'riya@example.com', contributionCount: 1 },
+            },
+            {
+              id: 'm2',
+              contributor: { id: 'contrib_0123456789abcdef', name: 'Existing Opaque', contributionCount: 2 },
+            },
+          ],
+          messages: [],
+        })
+        expect(sanitizedNoSalt.presentationSalt).toBe('')
+        expect((sanitizedNoSalt.createdBy as { id?: string; name?: string; email?: string }).id).toBeUndefined()
+        expect((sanitizedNoSalt.createdBy as { id?: string; name?: string; email?: string }).email).toBeUndefined()
+        expect((sanitizedNoSalt.createdBy as { name?: string }).name).toBe('Maya')
+        expect((sanitizedNoSalt.memories[0].contributor as { id?: string; name?: string }).id).toBeUndefined()
+        expect((sanitizedNoSalt.memories[0].contributor as { name?: string }).name).toBe('Riya')
+        expect((sanitizedNoSalt.memories[1].contributor as { id?: string }).id).toBe(
+          'contrib_0123456789abcdef'
+        )
       } finally {
         if (origCrypto) {
           Object.defineProperty(globalThis, 'crypto', origCrypto)

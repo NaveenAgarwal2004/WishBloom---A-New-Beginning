@@ -495,8 +495,8 @@ jobs:
         run: npm run build
         env:
           WISHBLOOM_E2E_ISOLATED: 'true'
-          MONGODB_URI: mongodb://127.0.0.1:27017/wishbloom_ci_integration
-          DB_NAME: wishbloom_ci_integration
+          MONGODB_URI: mongodb://127.0.0.1:27017/wishbloom_ci_stage1c_build
+          DB_NAME: wishbloom_ci_stage1c_build
           CLOUDINARY_CLOUD_NAME: ci-stage1c-cloud
           CLOUDINARY_API_KEY: ci-stage1c-key
           CLOUDINARY_API_SECRET: ci-stage1c-secret

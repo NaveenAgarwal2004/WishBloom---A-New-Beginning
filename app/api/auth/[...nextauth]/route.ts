@@ -1,6 +1,16 @@
 import NextAuth from 'next-auth'
-import { getToken } from 'next-auth/jwt'
+import { decode } from 'next-auth/jwt'
 import { authOptions } from '@/lib/auth'
+import {
+  buildClearedCookieHeadersForGroup,
+  extractSessionCookieGroups,
+  getScopedSessionCookieName,
+  isLegacySessionSetCookie,
+  isSecureCookieContext,
+  renameSessionSetCookie,
+  selectActiveSessionCookieFromHeader,
+  type SessionCookieGroup,
+} from '@/lib/auth-cookies'
 import { runWithAuthRouteTrace, type AuthRouteTrace } from '@/lib/auth-route-context'
 import { AUTH_NO_CACHE_HEADERS, NO_CACHE_HEADERS } from '@/lib/http-security'
 import { env } from '@/lib/env'
@@ -15,40 +25,43 @@ const handler = NextAuth(authOptions) as unknown as (
   context: RouteContext
 ) => Promise<Response>
 
-const SESSION_COOKIE_REGEX = /^(?:__Secure-)?next-auth\.session-token(?:\.\d+)?=/i
+const SESSION_UI_TAG_REGEX = /^[a-f0-9]{16}$/i
 
-function buildClearedSessionCookieHeaders(request: Request): string[] {
-  const names = new Set<string>(['next-auth.session-token'])
-  const isSecureEnv =
-    request.url.startsWith('https://') ||
-    (process.env.NEXTAUTH_URL || '').startsWith('https://') ||
-    Boolean(process.env.VERCEL)
-
-  if (isSecureEnv) {
-    names.add('__Secure-next-auth.session-token')
+function getSetCookieList(sourceHeaders: Headers): string[] {
+  if (typeof sourceHeaders.getSetCookie === 'function') {
+    return sourceHeaders.getSetCookie()
   }
+  const single = sourceHeaders.get('set-cookie')
+  return single ? [single] : []
+}
 
-  const rawCookieHeader = request.headers.get('cookie') || ''
-  for (const part of rawCookieHeader.split(';')) {
-    const eqIdx = part.indexOf('=')
-    if (eqIdx <= 0) continue
-    const cookieName = part.slice(0, eqIdx).trim()
-    if (/^(?:__Secure-)?next-auth\.session-token(?:\.\d+)?$/i.test(cookieName)) {
-      names.add(cookieName)
-    }
-  }
+function buildSessionChangedResponse(message?: string): Response {
+  const headers = new Headers(AUTH_NO_CACHE_HEADERS)
+  headers.set('Content-Type', 'application/json')
+  return new Response(
+    JSON.stringify({
+      success: false,
+      code: 'SESSION_CHANGED',
+      error:
+        message ||
+        'Your active session changed in another tab before sign-out completed. No session was signed out and your drafts were kept.',
+    }),
+    { status: 409, headers }
+  )
+}
 
-  const cleared: string[] = []
-  for (const cookieName of names) {
-    const secureAttr = cookieName.startsWith('__Secure-') || isSecureEnv ? '; Secure' : ''
-    cleared.push(`${cookieName}=; Max-Age=0; Path=/; HttpOnly; SameSite=Lax${secureAttr}`)
-  }
-  return cleared
+function buildLegacyFallbackClearHeaders(isSecureEnv: boolean): string[] {
+  const secureAttr = isSecureEnv ? '; Secure' : ''
+  const name = isSecureEnv ? '__Secure-next-auth.session-token' : 'next-auth.session-token'
+  return [`${name}=; Max-Age=0; Path=/; HttpOnly; SameSite=Lax${secureAttr}`]
 }
 
 function buildFilteredResponseHeaders(
   sourceHeaders: Headers,
-  options: { dropSessionCookies: boolean; clearSessionCookies?: Request }
+  options: {
+    dropSessionCookies: boolean
+    extraSetCookies?: string[]
+  }
 ): Headers {
   const headers = new Headers()
 
@@ -57,24 +70,15 @@ function buildFilteredResponseHeaders(
     headers.set(key, value)
   })
 
-  const setCookies =
-    typeof sourceHeaders.getSetCookie === 'function'
-      ? sourceHeaders.getSetCookie()
-      : sourceHeaders.get('set-cookie')
-        ? [sourceHeaders.get('set-cookie') as string]
-        : []
-
-  for (const cookie of setCookies) {
-    if (options.dropSessionCookies && SESSION_COOKIE_REGEX.test(cookie.trim())) {
+  for (const cookie of getSetCookieList(sourceHeaders)) {
+    if (options.dropSessionCookies && isLegacySessionSetCookie(cookie)) {
       continue
     }
     headers.append('Set-Cookie', cookie)
   }
 
-  if (options.clearSessionCookies) {
-    for (const cleared of buildClearedSessionCookieHeaders(options.clearSessionCookies)) {
-      headers.append('Set-Cookie', cleared)
-    }
+  for (const extra of options.extraSetCookies ?? []) {
+    headers.append('Set-Cookie', extra)
   }
 
   for (const [k, v] of Object.entries(AUTH_NO_CACHE_HEADERS)) {
@@ -84,52 +88,146 @@ function buildFilteredResponseHeaders(
   return headers
 }
 
+/**
+ * Reassemble outgoing NextAuth `next-auth.session-token(.N)?` Set-Cookie headers,
+ * derive the authoritative session UI tag from the newly minted/refreshed JWT's `sid`,
+ * and rewrite them to `(?:__Secure-)?wb-session.<tag>(.N)?`.
+ * Returns `null` if a legacy session cookie was emitted but cannot be bound to a valid `sid` tag.
+ */
+async function rewriteOutgoingSessionCookies(params: {
+  sourceHeaders: Headers
+  secret: string | undefined
+  isSecure: boolean
+  clearPreviousGroups?: SessionCookieGroup[]
+}): Promise<{ ok: true; hasLegacyCookie: boolean; headers: Headers } | { ok: false }> {
+  const setCookies = getSetCookieList(params.sourceHeaders)
+  const legacySessionCookies = setCookies.filter((line) => isLegacySessionSetCookie(line))
+
+  if (legacySessionCookies.length === 0) {
+    return {
+      ok: true,
+      hasLegacyCookie: false,
+      headers: buildFilteredResponseHeaders(params.sourceHeaders, { dropSessionCookies: false }),
+    }
+  }
+
+  // Extract token value from outgoing Set-Cookie header(s) (ignore clearing headers with empty values)
+  const rawPairLines = legacySessionCookies.map((line) => line.split(';')[0]).join('; ')
+  const groups = extractSessionCookieGroups(rawPairLines)
+  if (groups.length === 0) {
+    // Clearing-only Set-Cookie header(s) — drop legacy wildcard clears so callers control exact target group
+    return {
+      ok: true,
+      hasLegacyCookie: true,
+      headers: buildFilteredResponseHeaders(params.sourceHeaders, { dropSessionCookies: true }),
+    }
+  }
+
+  const secret = (params.secret || '').trim()
+  if (!secret) {
+    return { ok: false }
+  }
+
+  let decoded: { sid?: unknown } | null = null
+  try {
+    decoded = await decode({ token: groups[0].tokenValue, secret })
+  } catch {
+    decoded = null
+  }
+  const tag = deriveSessionUiTag(decoded?.sid)
+  if (!tag) {
+    return { ok: false }
+  }
+
+  const rewritten: string[] = []
+  for (const line of legacySessionCookies) {
+    const renamed = renameSessionSetCookie({
+      setCookieHeader: line,
+      tag,
+      secure: params.isSecure,
+    })
+    if (renamed) {
+      rewritten.push(renamed)
+    }
+  }
+
+  // Only clear stale session cookies that were ALREADY present in the sign-in request's
+  // Cookie header (never touching a concurrent login that completed after this request started).
+  const targetBaseName = getScopedSessionCookieName(tag, params.isSecure)
+  for (const prevGroup of params.clearPreviousGroups ?? []) {
+    if (prevGroup.baseName.toLowerCase() === targetBaseName.toLowerCase()) {
+      continue
+    }
+    rewritten.push(
+      ...buildClearedCookieHeadersForGroup({ group: prevGroup, secure: params.isSecure })
+    )
+  }
+
+  return {
+    ok: true,
+    hasLegacyCookie: true,
+    headers: buildFilteredResponseHeaders(params.sourceHeaders, {
+      dropSessionCookies: true,
+      extraSetCookies: rewritten,
+    }),
+  }
+}
+
 async function handleNextAuthRequest(request: Request, context: RouteContext): Promise<Response> {
   const resolvedParams = await context.params
   const action = resolvedParams?.nextauth?.[0]
   const trace: AuthRouteTrace = {}
+  const isSecure = isSecureCookieContext({ requestUrl: request.url })
+  const secret = env.NEXTAUTH_SECRET || process.env.NEXTAUTH_SECRET
+  const rawCookieHeader = request.headers.get('cookie')
 
-  // Optimistic cross-tab sign-out precondition: if a delayed sign-out request carries
-  // expectedSessionTag from an older session while the browser cookie now belongs to a
-  // newer session, refuse to revoke or clear the newer session cookie.
+  const selected = await selectActiveSessionCookieFromHeader({
+    rawCookieHeader,
+    secret,
+    decodeToken: ({ token, secret: key }) => decode({ token, secret: key }),
+  })
+
   if (action === 'signout' && request.method === 'POST') {
-    let expectedSessionTag = ''
+    let rawExpectedTag: string | null = null
+    let expectedTagPresent = false
     try {
       const contentType = request.headers.get('content-type') || ''
       if (contentType.includes('application/x-www-form-urlencoded')) {
-        const rawBody = await request.clone().text()
-        expectedSessionTag = (new URLSearchParams(rawBody).get('expectedSessionTag') || '').trim()
+        const text = await request.clone().text()
+        const form = new URLSearchParams(text)
+        if (form.has('expectedSessionTag')) {
+          expectedTagPresent = true
+          rawExpectedTag = (form.get('expectedSessionTag') || '').trim()
+        }
       }
     } catch {
-      expectedSessionTag = ''
+      expectedTagPresent = true
+      rawExpectedTag = ''
     }
 
-    if (/^[a-f0-9]{16}$/i.test(expectedSessionTag)) {
-      try {
-        const token = await getToken({
-          req: request as never,
-          secret: env.NEXTAUTH_SECRET || process.env.NEXTAUTH_SECRET,
-        })
-        const actualTag = deriveSessionUiTag(token?.sid)
-        if (actualTag && actualTag.toLowerCase() !== expectedSessionTag.toLowerCase()) {
-          const headers = new Headers(AUTH_NO_CACHE_HEADERS)
-          headers.set('Content-Type', 'application/json')
-          return new Response(
-            JSON.stringify({
-              success: false,
-              code: 'SESSION_CHANGED',
-              error:
-                'Your active session changed in another tab before sign-out completed. The newer session was preserved.',
-            }),
-            { status: 409, headers }
-          )
-        }
-      } catch {
-        // Proceed to normal NextAuth signout if token inspection fails
+    // Fail closed when expectedSessionTag is malformed (even if no cookie is present)
+    if (expectedTagPresent && (!rawExpectedTag || !SESSION_UI_TAG_REGEX.test(rawExpectedTag))) {
+      return buildSessionChangedResponse()
+    }
+
+    // Whenever any session cookie exists on sign-out, strictly require a decryptable
+    // session token with a valid `sid` tag matching `expectedSessionTag`.
+    if (selected.kind === 'unreadable') {
+      return buildSessionChangedResponse()
+    }
+    if (selected.kind === 'selected') {
+      if (!rawExpectedTag || !SESSION_UI_TAG_REGEX.test(rawExpectedTag)) {
+        return buildSessionChangedResponse()
+      }
+      const actualTag = deriveSessionUiTag(selected.token?.sid)
+      if (!actualTag || actualTag.toLowerCase() !== rawExpectedTag.toLowerCase()) {
+        return buildSessionChangedResponse()
       }
     }
   }
 
+  // Pass the original NextRequest straight into NextAuth (middleware.ts forwards the
+  // winning token under NextAuth's expected cookie name for `next/headers`).
   const response = await runWithAuthRouteTrace(trace, () => handler(request, context))
 
   if (action === 'session') {
@@ -148,10 +246,18 @@ async function handleNextAuthRequest(request: Request, context: RouteContext): P
       )
     }
 
-    if (sessionCheck?.status === 'revoked' || sessionCheck?.status === 'ambiguous') {
+    if (
+      selected.kind === 'unreadable' ||
+      sessionCheck?.status === 'revoked' ||
+      sessionCheck?.status === 'ambiguous'
+    ) {
+      const clearHeaders =
+        selected.kind !== 'none'
+          ? buildClearedCookieHeadersForGroup({ group: selected.group, secure: isSecure })
+          : buildLegacyFallbackClearHeaders(isSecure)
       const headers = buildFilteredResponseHeaders(response.headers, {
         dropSessionCookies: true,
-        clearSessionCookies: request,
+        extraSetCookies: clearHeaders,
       })
       return new Response('{}', { status: 200, headers })
     }
@@ -183,21 +289,66 @@ async function handleNextAuthRequest(request: Request, context: RouteContext): P
       }
 
       if (postCheck.status === 'revoked') {
+        const clearHeaders =
+          selected.kind !== 'none'
+            ? buildClearedCookieHeadersForGroup({ group: selected.group, secure: isSecure })
+            : buildLegacyFallbackClearHeaders(isSecure)
         const headers = buildFilteredResponseHeaders(response.headers, {
           dropSessionCookies: true,
-          clearSessionCookies: request,
+          extraSetCookies: clearHeaders,
         })
         return new Response('{}', { status: 200, headers })
       }
     }
 
-    const headers = buildFilteredResponseHeaders(response.headers, {
-      dropSessionCookies: false,
+    const rewritten = await rewriteOutgoingSessionCookies({
+      sourceHeaders: response.headers,
+      secret,
+      isSecure,
     })
+    if (!rewritten.ok) {
+      const headers = buildFilteredResponseHeaders(response.headers, {
+        dropSessionCookies: true,
+      })
+      return new Response(
+        JSON.stringify({
+          error: 'Session verification unavailable',
+          code: 'SESSION_VERIFICATION_UNAVAILABLE',
+        }),
+        { status: 503, headers }
+      )
+    }
+
     return new Response(response.body, {
       status: response.status,
       statusText: response.statusText,
-      headers,
+      headers: rewritten.headers,
+    })
+  }
+
+  if (action === 'callback') {
+    const rewritten = await rewriteOutgoingSessionCookies({
+      sourceHeaders: response.headers,
+      secret,
+      isSecure,
+      clearPreviousGroups: selected.allGroups,
+    })
+    if (!rewritten.ok) {
+      const headers = buildFilteredResponseHeaders(response.headers, {
+        dropSessionCookies: true,
+      })
+      return new Response(
+        JSON.stringify({
+          error: 'Unable to establish secure session cookie',
+          code: 'SESSION_COOKIE_BIND_FAILED',
+        }),
+        { status: 500, headers }
+      )
+    }
+    return new Response(response.body, {
+      status: response.status,
+      statusText: response.statusText,
+      headers: rewritten.headers,
     })
   }
 
@@ -213,14 +364,24 @@ async function handleNextAuthRequest(request: Request, context: RouteContext): P
         JSON.stringify({
           success: false,
           code: 'SIGNOUT_REVOCATION_UNAVAILABLE',
-          error: 'Unable to complete secure sign-out because session revocation failed. Please try again.',
+          error:
+            'Unable to complete secure sign-out because session revocation failed. Please try again.',
         }),
         { status: 503, headers }
       )
     }
 
+    // Only clear the exact revoked session cookie group after MongoDB revocation succeeded.
+    // Failed CSRF checks or unexpected signout outcomes drop all Set-Cookie clears cleanly.
+    const canClearSelectedGroup =
+      trace.signout?.status === 'revoked' && selected.kind === 'selected'
+    const clearHeaders = canClearSelectedGroup
+      ? buildClearedCookieHeadersForGroup({ group: selected.group, secure: isSecure })
+      : []
+
     const headers = buildFilteredResponseHeaders(response.headers, {
-      dropSessionCookies: false,
+      dropSessionCookies: true,
+      extraSetCookies: clearHeaders,
     })
     return new Response(response.body, {
       status: response.status,

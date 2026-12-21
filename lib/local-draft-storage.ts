@@ -236,10 +236,16 @@ export function sanitizeDraftForLocalStorage<T>(input: T): T {
       typeof raw.draftId === 'string' && raw.draftId.trim() ? raw.draftId.trim() : null
   }
   if ('creationId' in raw) {
-    clone.creationId =
-      typeof raw.creationId === 'string' && DRAFT_CREATION_ID_REGEX.test(raw.creationId.trim())
-        ? raw.creationId.trim()
-        : createDraftCreationId()
+    if (typeof raw.creationId === 'string' && DRAFT_CREATION_ID_REGEX.test(raw.creationId.trim())) {
+      clone.creationId = raw.creationId.trim()
+    } else {
+      try {
+        clone.creationId = createDraftCreationId()
+      } catch {
+        // Never invent an insecure fallback ID or crash local storage persistence
+        clone.creationId = ''
+      }
+    }
   }
   if ('cloudRevision' in raw) {
     clone.cloudRevision =
@@ -247,10 +253,17 @@ export function sanitizeDraftForLocalStorage<T>(input: T): T {
         ? Math.floor(raw.cloudRevision)
         : 0
   }
-  const existingSalt =
+  let existingSalt =
     typeof raw.presentationSalt === 'string' && raw.presentationSalt.trim()
       ? raw.presentationSalt.trim()
-      : createDraftPresentationSalt()
+      : ''
+  if (!existingSalt) {
+    try {
+      existingSalt = createDraftPresentationSalt()
+    } catch {
+      existingSalt = ''
+    }
+  }
   clone.presentationSalt = existingSalt
 
   if ('createdBy' in raw && raw.createdBy && typeof raw.createdBy === 'object') {

@@ -259,30 +259,33 @@ db.wishblooms.createIndex(
 );
 ```
 
-### Atomic Publication Idempotency & Draft Recovery (Stage 1C / 1C-R1)
+### Atomic Publication Idempotency & Draft Recovery (Stage 1C / 1C-R1 / 1C-R2)
 
 1. **Shared mandatory publication identity (`lib/publication-service.ts`):**
    - Both `POST /api/wishblooms` (direct) and `POST /api/drafts/[id]/publish` (draft-based) require idempotent publication via `publishWishBloomIdempotently`; the legacy non-idempotent write fallback has been removed (historical records without `idempotency` remain readable).
-   - `createDraftCreationId()` uses 192-bit CSPRNG entropy (`cr_<48hex>`), `createAnonymousPublishCapability()` uses 256-bit CSPRNG entropy (`ap_<64hex>`), and `createDraftPresentationSalt()` uses 96-bit CSPRNG entropy with **no** `Date.now()` / `Math.random()` fallbacks; missing secure randomness fails closed while preserving user drafts.
+   - `createDraftCreationId()` uses 192-bit CSPRNG entropy (`cr_<48hex>`), `createAnonymousPublishCapability()` uses 256-bit CSPRNG entropy (`ap_<64hex>`), and `createDraftPresentationSalt()` uses 96-bit CSPRNG entropy with **no** `Date.now()` / `Math.random()` fallbacks. If Web Crypto CSPRNG is unavailable, `useWishBloomStore` records a session-only `cryptoError`, preserves draft content, keeps `resetStore()` non-throwing so auth cleanup completes, and surfaces recoverable UI banners/alerts.
    - **Owner scope derivation:** Authenticated scopes use `auth:<verified ownerKey>` (survives `NEXTAUTH_SECRET` rotation). Anonymous scopes require a validated 256-bit CSPRNG `creationCapability` stored only in `anonymous` browser storage and hashed as `anon:<sha256('wishbloom:pub-anon-cap:v1\0' + cap)>` (never IP, email, or client-supplied owner IDs).
 2. **Live strict index guard & maintenance constraints (`autoIndex: false`):**
    - `WishBloomSchema` sets `autoIndex: false` so runtime application instances never execute background index DDL against production `wishblooms`.
    - Every publication write queries MongoDB `indexes()` live (zero stale success cache) and strictly requires BOTH:
      - `wishbloom_idempotency_owner_creation_unique`: `unique: true`, non-sparse, non-hidden, non-TTL, default/`simple` collation, exact ordered keys `{ "idempotency.ownerScope": 1, "idempotency.creationId": 1 }`, and exact 2-key `partialFilterExpression` (`{ $type: "string" }` on both fields; no restrictive predicates such as `isArchived: false`).
      - `uniqueUrl_1`: `unique: true`, non-sparse, non-hidden, non-TTL, default/`simple` collation, no `partialFilterExpression`, exact key `{ "uniqueUrl": 1 }`.
-   - **Maintenance constraints:** Provision both indexes before routing traffic to Stage 1C-R1. Never drop, rename, narrow `partialFilterExpression`, or recreate with non-`simple` collation while live traffic flows — build replacement indexes out-of-band during an approved maintenance window or blue/green cutover.
+   - **Maintenance constraints:** Provision both indexes before routing traffic to Stage 1C-R2. Never drop, rename, narrow `partialFilterExpression`, or recreate with non-`simple` collation while live traffic flows — build replacement indexes out-of-band during an approved maintenance window or blue/green cutover.
 3. **Draft publication state machine & cross-endpoint convergence (`models/Draft.ts`):**
-   - `idle` → `publishing` (atomic lease fenced by `publishAttemptId`, `publishAttemptAt`, and exact `revision`; stale leases reclaim after 60s) → WishBloom insert (`201`, `replayed: false`) or atomic replay (`200`, `replayed: true`) → **durable `persistDraftAssociationOnWishBloom` (`idempotency.sourceDraftId`)** → fenced `findOneAndDelete` strictly where `revision === capturedRevision`.
+   - `idle` → `publishing` (atomic lease fenced by `publishAttemptId`, `publishAttemptAt`, and exact `revision`; stale leases reclaim after 60s) → WishBloom insert (`201`, `replayed: false`) or atomic replay (`200`, `replayed: true`) → **durable `persistDraftAssociationOnWishBloom` (`idempotency.sourceDraftId`)** → fenced `findOneAndDelete` strictly matching `revision` and `publishAttemptId` (or non-active/stale lease on crash recovery).
    - Persisting `sourceDraftId` before deleting the draft guarantees retries after draft removal converge even when direct `POST /api/wishblooms` won a cross-endpoint race.
-   - If a concurrent edit incremented `Draft.revision` during publish, the newer draft revision is preserved and marked `publishState: 'published'` with `publishedWishBloomId` / `publishedRevision`.
+   - If a concurrent edit incremented `Draft.revision` or another active attempt owns the lease, deletion is skipped and metadata updates are fenced on lease ownership and monotonic `publishedRevision` so stale attempts never overwrite newer attempts or regress revision state.
+   - `postRaceByDraft` passes the current draft's `payloadFingerprint`, returning `409 PUBLICATION_IDEMPOTENCY_CONFLICT` with zero slug or token disclosure if the draft changed after a prior publish.
    - Archived matches fail closed with `409 PUBLICATION_ARCHIVED` (no resurrection, no slug or token disclosure). Conflicting content reuse fails closed with `409 PUBLICATION_IDEMPOTENCY_CONFLICT`.
    - Internal `idempotency` fields are excluded from `serializePublicWishBloom`, `serializeDashboardWishBloom`, logs, and analytics.
 4. **Permanent deletion & WB-002 privacy gate:**
    - Soft-archiving (`isArchived: true`) preserves the document and its `idempotency` tuple so retries fail closed without resurrecting archived gifts.
    - Permanent hard-deletion removes the document (and its `idempotency` tuple). Do **not** retain indefinite tombstone records containing personal data; keep WB-002 self-serve account deletion gated (`503`) until a privacy-compatible minimal TTL tombstone/retention policy is approved.
-5. **Cross-tab sign-out preconditions & RFC 6265 cookie-jar limit:**
-   - `POST /api/auth/signout` accepts an optimistic `expectedSessionTag` precondition (`deriveSessionUiTag(sid)`); delayed sign-out *requests* arriving after another tab signed into a newer session return `409 SESSION_CHANGED` without revoking or clearing the newer cookie.
-   - Delayed sign-out *responses* that already cleared the session on the server before a second tab signed in still carry `Set-Cookie: next-auth.session-token=; Max-Age=0` and will clear the shared browser cookie per RFC 6265 arrival ordering; server-side `sid` for the newer session remains `active` and newer-session local drafts remain preserved (`preserveOtherScopes` / `preserveTargetScope`).
+5. **Per-session cookie isolation & cross-tab sign-out preconditions (`lib/auth-cookies.ts`):**
+   - Authenticated sessions use per-session HttpOnly cookies (`wb-session.<tag>` or `__Secure-wb-session.<tag>` in secure environments, supporting `.N` chunks). `middleware.ts` selects the newest decryptable cookie by `sessionIssuedAt` (falling back to legacy `next-auth.session-token` only when no scoped cookie exists) while keeping all `wb-session.*` cookies intact for `/api/auth/[...nextauth]` to bind/clear strictly the targeted group.
+   - Delayed sign-out or session-refresh responses for `sid_A` can only clear or refresh `wb-session.<tag_A>` and never clear or overwrite a newer session `wb-session.<tag_B>` in the browser jar (for both different-account and same-account overlaps).
+   - `POST /api/auth/signout` strictly requires `expectedSessionTag` whenever a session cookie is present (missing, malformed, mismatched, or unreadable tokens fail closed with `409 SESSION_CHANGED`, zero DB revocation, and zero `Set-Cookie`). Failed CSRF checks drop all session-clearing cookies.
+   - On `SESSION_CHANGED`, `Navigation.tsx` does not mark sessions revoked, broadcast sign-out, or delete drafts, and swaps **Retry Sign Out** for **Refresh Page**. Retries for transient `503`/network failures reuse the originally captured `expectedSessionTag` so retries cannot accidentally sign out a newly logged-in account.
 
 ### Email Identifier Privacy & Key Rotation (`lib/email-privacy.ts`)
 

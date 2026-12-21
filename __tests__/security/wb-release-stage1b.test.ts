@@ -2,7 +2,15 @@ import fs from 'node:fs'
 import path from 'node:path'
 import mongoose from 'mongoose'
 import type { Session } from 'next-auth'
+import { decode, encode } from 'next-auth/jwt'
 import { beforeEach, describe, expect, it, jest } from '@jest/globals'
+import {
+  buildClearedCookieHeadersForGroup,
+  extractSessionCookieGroups,
+  getScopedSessionCookieName,
+  renameSessionSetCookie,
+  selectActiveSessionCookieFromHeader,
+} from '@/lib/auth-cookies'
 
 type DocRecord = Record<string, unknown>
 
@@ -814,5 +822,123 @@ describe('Stage 1B — Server-Enforced Session Revocation & Authentication Integ
     unsub()
     resetStorageScopeCoordinatorForTesting('loading')
     expect(isClientSessionTagRevoked('ui_tag_123456')).toBe(false)
+  })
+
+  it('isolates per-session wb-session cookies (including __Secure- & chunks) and fails closed on sign-out edge cases', async () => {
+    const secret = 'stage1b-test-nextauth-secret-min-32-chars'
+    const sidA = 'sid_sessionA_1234567890abcdef1234'
+    const sidB = 'sid_sessionB_1234567890abcdef5678'
+    const tagA = deriveSessionUiTag(sidA)!
+    const tagB = deriveSessionUiTag(sidB)!
+
+    const jwtA = await encode({
+      secret,
+      token: { id: 'u1', provider: 'credentials', sid: sidA, sessionIssuedAt: 1_000_000 },
+    })
+    const jwtB = await encode({
+      secret,
+      token: { id: 'u2', provider: 'credentials', sid: sidB, sessionIssuedAt: 2_000_000 },
+    })
+
+    // Rename & clear helpers respect __Secure- and target only the chosen group
+    const nameA = getScopedSessionCookieName(tagA, true)
+    const nameB = getScopedSessionCookieName(tagB, true)
+    expect(nameA).toBe(`__Secure-wb-session.${tagA}`)
+    expect(
+      renameSessionSetCookie({
+        setCookieHeader: `__Secure-next-auth.session-token=${jwtA}; Path=/; HttpOnly; SameSite=Lax`,
+        tag: tagA,
+        secure: true,
+      })
+    ).toBe(`${nameA}=${jwtA}; Path=/; HttpOnly; SameSite=Lax; Secure`)
+
+    // Newer sessionIssuedAt wins regardless of cookie order in Cookie header
+    const combined = `${nameB}=${jwtB}; ${nameA}=${jwtA}`
+    const selected = await selectActiveSessionCookieFromHeader({
+      rawCookieHeader: combined,
+      secret,
+      decodeToken: ({ token, secret: key }) => decode({ token, secret: key }),
+    })
+    expect(selected.kind).toBe('selected')
+    if (selected.kind === 'selected') {
+      expect(selected.group.baseName).toBe(nameB)
+    }
+
+    // Chunked cookie reassembly
+    const mid = Math.floor(jwtA.length / 2)
+    const groups = extractSessionCookieGroups(
+      `${nameA}.0=${jwtA.slice(0, mid)}; ${nameA}.1=${jwtA.slice(mid)}`
+    )
+    expect(groups).toHaveLength(1)
+    expect(groups[0].tokenValue).toBe(jwtA)
+    const clearedGroup = buildClearedCookieHeadersForGroup({ group: groups[0], secure: true })
+    expect(clearedGroup.every((h) => h.startsWith(`${nameA}.`) && h.includes('; Secure'))).toBe(true)
+    expect(clearedGroup.some((h) => h.includes(tagB))).toBe(false)
+
+    // Sign-out fails closed (409, zero Set-Cookie, zero DB revocation) on missing, malformed, mismatched, and unreadable tokens
+    let handlerInvoked = 0
+    simulatedNextAuthResponse = async () => {
+      handlerInvoked += 1
+      return new Response(JSON.stringify({ url: 'https://wishblooms.in/' }), { status: 200 })
+    }
+
+    const sendSignOut = (cookie: string, body: string) =>
+      authPost(
+        new Request('https://wishblooms.in/api/auth/signout', {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/x-www-form-urlencoded',
+            Origin: 'https://wishblooms.in',
+            ...(cookie ? { cookie } : {}),
+          },
+          body,
+        }),
+        { params: Promise.resolve({ nextauth: ['signout'] }) }
+      )
+
+    for (const [label, cookie, body] of [
+      ['missing tag', `${nameA}=${jwtA}`, 'csrfToken=x&json=true'],
+      ['malformed tag', `${nameA}=${jwtA}`, 'csrfToken=x&json=true&expectedSessionTag=bad'],
+      ['mismatched tag', combined, `csrfToken=x&json=true&expectedSessionTag=${tagA}`],
+      ['unreadable token', `${nameA}=corrupt.jwe.token`, `csrfToken=x&json=true&expectedSessionTag=${tagA}`],
+    ] as const) {
+      const res = await sendSignOut(cookie, body)
+      expect(res.status).toBe(409)
+      expect((await res.json()).code).toBe('SESSION_CHANGED')
+      expect({ label, cookies: res.headers.getSetCookie() }).toEqual({ label, cookies: [] })
+    }
+    expect(handlerInvoked).toBe(0)
+
+    // CSRF failure (trace.signout undefined) drops any session-clearing Set-Cookie header
+    simulatedNextAuthResponse = async () => {
+      const hdrs = new Headers()
+      hdrs.append('Set-Cookie', '__Secure-next-auth.session-token=; Max-Age=0; Path=/; HttpOnly; Secure')
+      return new Response(JSON.stringify({ url: 'https://wishblooms.in/api/auth/signout?csrf=true' }), {
+        status: 200,
+        headers: hdrs,
+      })
+    }
+    const csrfFailRes = await sendSignOut(
+      `${nameA}=${jwtA}`,
+      `csrfToken=bad&json=true&expectedSessionTag=${tagA}`
+    )
+    expect(csrfFailRes.headers.getSetCookie()).toEqual([])
+
+    // Revoked sign-out clears ONLY tagA cookie group, never tagB
+    simulatedNextAuthResponse = async () => {
+      const trace = getAuthRouteTrace()
+      if (trace) trace.signout = { status: 'revoked', sid: sidA }
+      return new Response(JSON.stringify({ url: 'https://wishblooms.in/' }), { status: 200 })
+    }
+    const okRes = await sendSignOut(
+      `${nameA}=${jwtA}`,
+      `csrfToken=ok&json=true&expectedSessionTag=${tagA}`
+    )
+    expect(okRes.status).toBe(200)
+    const okCookies = okRes.headers.getSetCookie()
+    expect(okCookies).toHaveLength(1)
+    expect(okCookies[0]).toContain(`${nameA}=; Max-Age=0`)
+    expect(okCookies[0]).toContain('; Secure')
+    expect(okCookies[0]).not.toContain(tagB)
   })
 })

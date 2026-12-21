@@ -28,6 +28,8 @@ playwright-report/
 .lighthouseci/
 lhci_reports/
 audit.json
+audit-prod.json
+audit-full.json
 testsprite_tests/
 
 # Next.js and build outputs

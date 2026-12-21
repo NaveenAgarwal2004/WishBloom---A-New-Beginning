@@ -717,7 +717,7 @@ describe('Stage 1C: Atomic Publication Idempotency & Task 0 Hardening', () => {
         revision: 2,
         publishState: 'publishing',
         publishAttemptId: 'stale-crashed-attempt',
-        publishAttemptAt: new Date(),
+        publishAttemptAt: new Date(Date.now() - 120_000),
         payload,
       })
 
@@ -898,6 +898,131 @@ describe('Stage 1C: Atomic Publication Idempotency & Task 0 Hardening', () => {
       expect(res.status).toBe(503)
       expect(draftDocs).toHaveLength(1)
       expect(wishbloomDocs).toHaveLength(0)
+    })
+
+    it('rejects postRaceByDraft when draft content changed after prior publish and fences attemptId/publishedRevision', async () => {
+      const draftId = '444444444444444444444444'
+      const origPayload = makeSamplePayload('Rev1 Published')
+      const editedPayload = makeSamplePayload('Rev2 Edited')
+      mockSession = {
+        user: { id: 'user-a', provider: 'google', name: 'Maya', email: 'maya@example.com' },
+      }
+      wishbloomDocs.push({
+        _id: 'wb-rev1-race',
+        uniqueUrl: 'rev1slug99',
+        createdDate: new Date('2026-01-01T00:00:00.000Z'),
+        ownership: {
+          type: 'authenticated',
+          ownerKey: OWNER_A.ownerKey,
+          provider: 'google',
+          accountId: 'user-a',
+        },
+        isArchived: false,
+        idempotency: {
+          ownerScope: `auth:${OWNER_A.ownerKey}`,
+          creationId: createDraftCreationId(),
+          payloadFingerprint: computePublicationPayloadFingerprint(origPayload),
+          sourceDraftId: draftId,
+          emailCapabilityJti: 'jti_rev1_fixed',
+          finalizedAt: new Date('2026-01-01T00:00:00.000Z'),
+        },
+      })
+      draftDocs.push({
+        _id: draftId,
+        userId: 'maya@example.com',
+        ownership: {
+          type: 'authenticated',
+          ownerKey: OWNER_A.ownerKey,
+          provider: 'google',
+          accountId: 'user-a',
+          verifiedAt: new Date(),
+        },
+        creationId: createDraftCreationId(),
+        revision: 2,
+        publishState: 'publishing',
+        publishAttemptId: 'newer-active-attempt',
+        publishAttemptAt: new Date(),
+        publishedRevision: 2,
+        payload: editedPayload,
+      })
+
+      const req = new Request(`http://localhost:3000/api/drafts/${draftId}/publish`, {
+        method: 'POST',
+        headers: { Origin: 'http://localhost:3000' },
+      })
+      const res = await publishDraftRoute(req, { params: Promise.resolve({ id: draftId }) })
+      const bodyText = await res.text()
+      expect(res.status).toBe(409)
+      expect(bodyText).toContain('PUBLICATION_IDEMPOTENCY_CONFLICT')
+      expect(bodyText).not.toContain('rev1slug99')
+      expect(draftDocs).toHaveLength(1)
+      expect(draftDocs[0].publishAttemptId).toBe('newer-active-attempt')
+      expect(draftDocs[0].publishedRevision).toBe(2)
+
+      // Also verify crash-recovery fast path does NOT delete or overwrite an active lease
+      draftDocs[0].creationId = wishbloomDocs[0].idempotency
+        ? (wishbloomDocs[0].idempotency as { creationId: string }).creationId
+        : ''
+      draftDocs[0].payload = origPayload
+      const activeLeaseReq = new Request(`http://localhost:3000/api/drafts/${draftId}/publish`, {
+        method: 'POST',
+        headers: { Origin: 'http://localhost:3000' },
+      })
+      const activeLeaseRes = await publishDraftRoute(activeLeaseReq, {
+        params: Promise.resolve({ id: draftId }),
+      })
+      expect(activeLeaseRes.status).toBe(200)
+      expect(draftDocs).toHaveLength(1)
+      expect(draftDocs[0].publishAttemptId).toBe('newer-active-attempt')
+      expect(draftDocs[0].publishedRevision).toBe(2)
+    })
+
+    it('keeps useWishBloomStore usable and resetStore non-throwing when Web Crypto is unavailable', () => {
+      const origCrypto = Object.getOwnPropertyDescriptor(globalThis, 'crypto')
+      Object.defineProperty(globalThis, 'crypto', {
+        configurable: true,
+        writable: true,
+        value: undefined,
+      })
+
+      try {
+        let storeModule: typeof import('@/store/useWishBloomStore') | null = null
+        jest.isolateModules(() => {
+          // eslint-disable-next-line @typescript-eslint/no-require-imports
+          storeModule = require('@/store/useWishBloomStore')
+        })
+        const store = storeModule!.default.getState()
+        expect(store.creationId).toBe('')
+        expect(store.anonymousPublishCapability).toBe('')
+        expect(store.presentationSalt).toBe('')
+        expect(store.cryptoError).toBeTruthy()
+
+        // loadDraftSnapshot preserves draft content without throwing
+        store.loadDraftSnapshot({
+          recipientName: 'Preserved Recipient',
+          introMessage: 'Kept safe without crypto',
+          markDirty: true,
+        })
+        expect(storeModule!.default.getState().recipientName).toBe('Preserved Recipient')
+        expect(storeModule!.default.getState().cryptoError).toBeTruthy()
+
+        // detachCloudDraftIdentity refuses to wipe existing draft identity on crypto failure
+        storeModule!.default.setState({ draftId: 'draft-keep', creationId: 'cr_keep_123456', cloudRevision: 3 })
+        storeModule!.default.getState().detachCloudDraftIdentity()
+        expect(storeModule!.default.getState().draftId).toBe('draft-keep')
+        expect(storeModule!.default.getState().creationId).toBe('cr_keep_123456')
+
+        // resetStore MUST NOT throw so sign-out cleanup always finishes
+        expect(() => storeModule!.default.getState().resetStore()).not.toThrow()
+        expect(storeModule!.default.getState().recipientName).toBe('')
+        expect(storeModule!.default.getState().cryptoError).toBeTruthy()
+      } finally {
+        if (origCrypto) {
+          Object.defineProperty(globalThis, 'crypto', origCrypto)
+        } else {
+          delete (globalThis as { crypto?: unknown }).crypto
+        }
+      }
     })
   })
 })

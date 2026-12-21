@@ -110,6 +110,9 @@ interface WishBloomStore {
 
   // Session-only counter bumped when store resets/restores so form inputs resync cleanly
   draftGeneration: number
+  // Session-only recoverable Web Crypto error (never persisted to localStorage)
+  cryptoError: string | null
+  clearCryptoError: () => void
   bumpDraftGeneration: () => void
   setPresentationSalt: (salt: string) => void
   markCloudSynced: (meta?: CloudSyncConfirmationMeta) => void
@@ -136,13 +139,52 @@ const defaultPhrases = [
   'Cheers! 🥂',
 ]
 
+const CRYPTO_UNAVAILABLE_FALLBACK_MESSAGE =
+  'Secure random number generation is unavailable in this browser environment. Your draft content is preserved, but creating new draft identifiers or publishing requires an updated browser with Web Crypto support.'
+
+function tryGenerateSecurityToken(generator: () => string): {
+  value: string
+  error: string | null
+} {
+  try {
+    return { value: generator(), error: null }
+  } catch (error) {
+    return {
+      value: '',
+      error:
+        error instanceof Error && error.message
+          ? error.message
+          : CRYPTO_UNAVAILABLE_FALLBACK_MESSAGE,
+    }
+  }
+}
+
+function createInitialSecurityIdentity(): {
+  creationId: string
+  anonymousPublishCapability: string
+  presentationSalt: string
+  cryptoError: string | null
+} {
+  const creation = tryGenerateSecurityToken(createDraftCreationId)
+  const capability = tryGenerateSecurityToken(createAnonymousPublishCapability)
+  const salt = tryGenerateSecurityToken(createDraftPresentationSalt)
+  return {
+    creationId: creation.value,
+    anonymousPublishCapability: capability.value,
+    presentationSalt: salt.value,
+    cryptoError: creation.error || capability.error || salt.error,
+  }
+}
+
+const initialSecurityIdentity = createInitialSecurityIdentity()
+
 const useWishBloomStore = create<WishBloomStore>()(
   persist(
     (set, get) => ({
       // Initial state
       draftId: null,
-      creationId: createDraftCreationId(),
-      anonymousPublishCapability: createAnonymousPublishCapability(),
+      creationId: initialSecurityIdentity.creationId,
+      anonymousPublishCapability: initialSecurityIdentity.anonymousPublishCapability,
       cloudRevision: 0,
       currentStep: 1,
       recipientName: '',
@@ -153,10 +195,11 @@ const useWishBloomStore = create<WishBloomStore>()(
       memories: [],
       messages: [],
       celebrationWishPhrases: [...defaultPhrases],
-      presentationSalt: createDraftPresentationSalt(),
+      presentationSalt: initialSecurityIdentity.presentationSalt,
       localChangesPendingSync: false,
       isDirtyForCloudSync: false,
       syncEditSeq: 0,
+      cryptoError: initialSecurityIdentity.cryptoError,
       
       validationState: {
         step1Valid: false,
@@ -359,10 +402,20 @@ const useWishBloomStore = create<WishBloomStore>()(
         })),
 
       setSessionPublishInitiated: (value) => set({ sessionPublishInitiated: value }),
+      clearCryptoError: () => set({ cryptoError: null }),
       bumpDraftGeneration: () =>
         set((state) => ({ draftGeneration: state.draftGeneration + 1 })),
-      setPresentationSalt: (salt) =>
-        set({ presentationSalt: salt || createDraftPresentationSalt() }),
+      setPresentationSalt: (salt) => {
+        if (salt) {
+          set({ presentationSalt: salt })
+          return
+        }
+        const generated = tryGenerateSecurityToken(createDraftPresentationSalt)
+        set((state) => ({
+          presentationSalt: generated.value || state.presentationSalt,
+          cryptoError: generated.error,
+        }))
+      },
       markCloudSynced: (meta) =>
         set((state) => {
           if (meta?.creationId && state.creationId !== meta.creationId) {
@@ -395,11 +448,12 @@ const useWishBloomStore = create<WishBloomStore>()(
             typeof stepCandidate === 'number' && stepCandidate >= 1 && stepCandidate <= 6
               ? stepCandidate
               : 1
-          const nextCreationId =
+          const creationResult =
             typeof snapshot.creationId === 'string' &&
             DRAFT_CREATION_ID_REGEX.test(snapshot.creationId.trim())
-              ? snapshot.creationId.trim()
-              : createDraftCreationId()
+              ? { value: snapshot.creationId.trim(), error: null }
+              : tryGenerateSecurityToken(createDraftCreationId)
+          const nextCreationId = creationResult.value
           const nextDraftId =
             typeof snapshot.draftId === 'string' && snapshot.draftId.trim()
               ? snapshot.draftId.trim()
@@ -412,27 +466,33 @@ const useWishBloomStore = create<WishBloomStore>()(
                 : 0
           const markDirty = Boolean(snapshot.markDirty)
 
-          const nextAnonymousCapability = nextDraftId
-            ? ''
+          const capResult = nextDraftId
+            ? { value: '', error: null }
             : typeof snapshot.anonymousPublishCapability === 'string' &&
                 ANONYMOUS_PUBLISH_CAPABILITY_REGEX.test(snapshot.anonymousPublishCapability.trim())
-              ? snapshot.anonymousPublishCapability.trim()
-              : state.creationId === nextCreationId &&
+              ? { value: snapshot.anonymousPublishCapability.trim(), error: null }
+              : nextCreationId &&
+                  state.creationId === nextCreationId &&
                   ANONYMOUS_PUBLISH_CAPABILITY_REGEX.test(state.anonymousPublishCapability)
-                ? state.anonymousPublishCapability
-                : createAnonymousPublishCapability()
+                ? { value: state.anonymousPublishCapability, error: null }
+                : tryGenerateSecurityToken(createAnonymousPublishCapability)
+
+          const saltResult = snapshot.presentationSalt
+            ? { value: snapshot.presentationSalt, error: null }
+            : tryGenerateSecurityToken(createDraftPresentationSalt)
 
           return {
             draftId: nextDraftId,
             creationId: nextCreationId,
-            anonymousPublishCapability: nextAnonymousCapability,
+            anonymousPublishCapability: capResult.value,
             cloudRevision: nextRevision,
             currentStep,
             recipientName,
             age: snapshot.age !== undefined ? snapshot.age : null,
             creativeAgeDescription: snapshot.creativeAgeDescription || '',
             introMessage,
-            presentationSalt: snapshot.presentationSalt || createDraftPresentationSalt(),
+            presentationSalt: saltResult.value,
+            cryptoError: creationResult.error || capResult.error || saltResult.error,
             createdBy: {
               id: snapshot.createdBy?.id || '',
               name: snapshot.createdBy?.name || '',
@@ -459,56 +519,81 @@ const useWishBloomStore = create<WishBloomStore>()(
         }),
 
       detachCloudDraftIdentity: () =>
-        set((state) => ({
-          draftId: null,
-          creationId: createDraftCreationId(),
-          anonymousPublishCapability: createAnonymousPublishCapability(),
-          cloudRevision: 0,
-          localChangesPendingSync: true,
-          isDirtyForCloudSync: true,
-          syncEditSeq: state.syncEditSeq + 1,
-          draftGeneration: state.draftGeneration + 1,
-        })),
+        set((state) => {
+          const nextCreation = tryGenerateSecurityToken(createDraftCreationId)
+          const nextCap = tryGenerateSecurityToken(createAnonymousPublishCapability)
+          if (nextCreation.error || nextCap.error) {
+            // Preserve existing draft identity and content cleanly if Web Crypto is unavailable
+            return {
+              cryptoError: nextCreation.error || nextCap.error,
+            }
+          }
+          return {
+            draftId: null,
+            creationId: nextCreation.value,
+            anonymousPublishCapability: nextCap.value,
+            cloudRevision: 0,
+            localChangesPendingSync: true,
+            isDirtyForCloudSync: true,
+            syncEditSeq: state.syncEditSeq + 1,
+            draftGeneration: state.draftGeneration + 1,
+            cryptoError: null,
+          }
+        }),
 
       ensureAnonymousPublishCapability: () => {
         const current = get().anonymousPublishCapability
         if (typeof current === 'string' && ANONYMOUS_PUBLISH_CAPABILITY_REGEX.test(current.trim())) {
           return current.trim()
         }
-        const fresh = createAnonymousPublishCapability()
-        set({ anonymousPublishCapability: fresh })
-        return fresh
+        try {
+          const fresh = createAnonymousPublishCapability()
+          set({ anonymousPublishCapability: fresh, cryptoError: null })
+          return fresh
+        } catch (error) {
+          const message =
+            error instanceof Error && error.message
+              ? error.message
+              : CRYPTO_UNAVAILABLE_FALLBACK_MESSAGE
+          set({ cryptoError: message })
+          throw error
+        }
       },
 
-      // Reset — clears everything including the session flag
+      // Reset — clears everything including the session flag; NEVER throws if Web Crypto is unavailable
+      // so sign-out and scope-switch cleanup always complete.
       resetStore: () =>
-        set((state) => ({
-          draftId: null,
-          creationId: createDraftCreationId(),
-          anonymousPublishCapability: createAnonymousPublishCapability(),
-          cloudRevision: 0,
-          currentStep: 1,
-          recipientName: '',
-          age: null,
-          creativeAgeDescription: '',
-          introMessage: '',
-          createdBy: { id: '', name: '', email: '', contributionCount: 1 },
-          memories: [],
-          messages: [],
-          celebrationWishPhrases: [...defaultPhrases],
-          presentationSalt: createDraftPresentationSalt(),
-          localChangesPendingSync: false,
-          isDirtyForCloudSync: false,
-          syncEditSeq: 0,
-          validationState: {
-            step1Valid: false,
-            step2Valid: false,
-            step3Valid: false,
-            step4Valid: true,
-          },
-          sessionPublishInitiated: false,
-          draftGeneration: state.draftGeneration + 1,
-        })),
+        set((state) => {
+          const identity = createInitialSecurityIdentity()
+          return {
+            draftId: null,
+            creationId: identity.creationId,
+            anonymousPublishCapability: identity.anonymousPublishCapability,
+            cloudRevision: 0,
+            currentStep: 1,
+            recipientName: '',
+            age: null,
+            creativeAgeDescription: '',
+            introMessage: '',
+            createdBy: { id: '', name: '', email: '', contributionCount: 1 },
+            memories: [],
+            messages: [],
+            celebrationWishPhrases: [...defaultPhrases],
+            presentationSalt: identity.presentationSalt,
+            localChangesPendingSync: false,
+            isDirtyForCloudSync: false,
+            syncEditSeq: 0,
+            cryptoError: identity.cryptoError,
+            validationState: {
+              step1Valid: false,
+              step2Valid: false,
+              step3Valid: false,
+              step4Valid: true,
+            },
+            sessionPublishInitiated: false,
+            draftGeneration: state.draftGeneration + 1,
+          }
+        }),
     }),
     {
       name: LEGACY_STORAGE_KEY,

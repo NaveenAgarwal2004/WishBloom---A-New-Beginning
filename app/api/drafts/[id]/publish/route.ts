@@ -60,6 +60,7 @@ async function finalizeDraftAfterPublication(params: {
   capturedRevision: number
   hasNumericRevision: boolean
   attemptId?: string
+  staleLeaseCutoff?: Date
   wishbloomId: string
 }): Promise<void> {
   // Always persist the owner-scoped draft association on the authoritative WishBloom
@@ -74,8 +75,9 @@ async function finalizeDraftAfterPublication(params: {
     throw new Error(linked.error)
   }
 
-  // Fence deletion strictly on the exact draft revision that was published so a
-  // concurrent edit incrementing revision is NEVER silently deleted.
+  // Fence deletion strictly on BOTH the exact published revision AND lease ownership
+  // (when claimed via attemptId) or non-active/stale lease (crash recovery fast-path)
+  // so a newer edit or newer publish attempt can NEVER be silently deleted.
   const revisionFilter = params.hasNumericRevision
     ? { revision: params.capturedRevision }
     : {
@@ -86,37 +88,57 @@ async function finalizeDraftAfterPublication(params: {
         ],
       }
 
+  const leaseCutoff = params.staleLeaseCutoff ?? new Date(Date.now() - PUBLISH_LEASE_TIMEOUT_MS)
+  const leaseFilter = params.attemptId
+    ? { publishAttemptId: params.attemptId }
+    : {
+        $or: [
+          { publishState: { $exists: false } },
+          { publishState: null },
+          { publishState: { $ne: 'publishing' } },
+          { publishState: 'publishing', publishAttemptAt: { $lt: leaseCutoff } },
+        ],
+      }
+
   const deleted = await Draft.findOneAndDelete({
     _id: params.draftId,
     ...params.ownerFilter,
-    ...revisionFilter,
+    $and: [revisionFilter, leaseFilter],
   })
 
   if (deleted) {
     return
   }
 
-  // A newer draft revision exists (or draft already removed): preserve the newer
-  // draft content and record publication metadata cleanly without deleting it.
-  const markFilter: Record<string, unknown> = {
-    _id: params.draftId,
-    ...params.ownerFilter,
-  }
-  if (params.attemptId) {
-    markFilter.publishAttemptId = params.attemptId
+  // A newer draft revision exists (or draft already removed / reclaimed by a newer attempt):
+  // preserve newer draft content and never regress publishedRevision or clear another
+  // active attempt's lease.
+  const monotonicPublishedRevisionFilter = {
+    $or: [
+      { publishedRevision: { $exists: false } },
+      { publishedRevision: null },
+      { publishedRevision: { $lte: params.capturedRevision } },
+    ],
   }
 
-  await Draft.updateOne(markFilter, {
-    $set: {
-      publishState: 'published',
-      publishedWishBloomId: params.wishbloomId,
-      publishedRevision: params.capturedRevision,
+  await Draft.updateOne(
+    {
+      _id: params.draftId,
+      ...params.ownerFilter,
+      $and: [leaseFilter, monotonicPublishedRevisionFilter],
     },
-    $unset: {
-      publishAttemptId: 1,
-      publishAttemptAt: 1,
-    },
-  })
+    {
+      $set: {
+        publishState: 'published',
+        publishedWishBloomId: params.wishbloomId,
+        publishedRevision: params.capturedRevision,
+      },
+      $unset: {
+        publishAttemptId: 1,
+        publishAttemptAt: 1,
+      },
+    }
+  )
 }
 
 export async function POST(
@@ -340,6 +362,7 @@ export async function POST(
             ownerFilter,
             capturedRevision,
             hasNumericRevision,
+            staleLeaseCutoff: new Date(Date.now() - PUBLISH_LEASE_TIMEOUT_MS),
             wishbloomId: existingPublication.wishbloom.id,
           })
           return jsonNoStore(
@@ -390,7 +413,11 @@ export async function POST(
         if (!claimed) {
           // Either a peer request holds an active publish lease, revision changed concurrently,
           // or the draft was already finalized right before our update.
-          const postRaceByDraft = await findPublishedWishBloomByDraftId({ owner, draftId })
+          const postRaceByDraft = await findPublishedWishBloomByDraftId({
+            owner,
+            draftId,
+            payloadFingerprint,
+          })
           if (postRaceByDraft) {
             if (!postRaceByDraft.ok) {
               return jsonNoStore(

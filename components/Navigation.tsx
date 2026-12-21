@@ -44,7 +44,9 @@ export default function Navigation() {
   const pathname = usePathname()
   const [isSigningOut, setIsSigningOut] = useState(false)
   const [signOutError, setSignOutError] = useState<string | null>(null)
+  const [signOutSessionChanged, setSignOutSessionChanged] = useState(false)
   const signOutInFlightRef = useRef(false)
+  const signOutTargetTagRef = useRef<string | undefined>(undefined)
   const latestSessionTagRef = useRef<string | undefined>(undefined)
 
   const currentSessionTag = (session as { sessionTag?: string } | null | undefined)?.sessionTag
@@ -52,7 +54,7 @@ export default function Navigation() {
     latestSessionTagRef.current = currentSessionTag
   }, [currentSessionTag])
 
-  const performCleanSignOut = async () => {
+  const performCleanSignOut = async (isRetry = false) => {
     if (signOutInFlightRef.current) {
       return
     }
@@ -60,11 +62,21 @@ export default function Navigation() {
     setIsSigningOut(true)
     setSignOutError(null)
 
-    const signOutStartedTag = currentSessionTag
+    const signOutStartedTag =
+      isRetry && signOutTargetTagRef.current ? signOutTargetTagRef.current : currentSessionTag
+    signOutTargetTagRef.current = signOutStartedTag
     const signOutStartedScope = getActiveStorageScope()
     const signOutStartedEpoch = getNewSessionEpoch()
 
     try {
+      if (!signOutStartedTag || !/^[a-f0-9]{16}$/i.test(signOutStartedTag)) {
+        setSignOutSessionChanged(true)
+        setSignOutError(
+          'Your active session changed or needs verification before signing out. No session was signed out and your drafts were kept. Refresh the page to continue.'
+        )
+        return
+      }
+
       const result = await executeVerifiedSignOut({
         callbackUrl: '/',
         expectedSessionTag: signOutStartedTag,
@@ -73,28 +85,20 @@ export default function Navigation() {
 
       if (!result.ok) {
         if (result.code === 'SESSION_CHANGED') {
-          // A newer session replaced this tab's cookie before the delayed sign-out request arrived.
-          // Mark only the departing session tag revoked without clearing newer drafts or navigating away.
-          const overlap = getOverlappingSessionState(
-            signOutStartedEpoch,
-            signOutStartedTag,
-            signOutStartedScope
-          )
-          resetClientDraftsForSignOut(
-            () => useWishBloomStore.getState().resetStore(),
-            signOutStartedTag,
-            {
-              preserveOtherScopes: true,
-              preserveTargetScope: overlap.sameScopeActive,
-              targetScope: signOutStartedScope,
-            }
-          )
+          // Do NOT mark the departing session revoked, broadcast sign-out, or delete any drafts
+          // merely because the server returned SESSION_CHANGED.
+          abortRegisteredDraftRequests()
+          setSignOutSessionChanged(true)
           setSignOutError(result.error)
           return
         }
+        setSignOutSessionChanged(false)
         setSignOutError(result.error)
         return
       }
+
+      signOutTargetTagRef.current = undefined
+      setSignOutSessionChanged(false)
 
       const overlap = getOverlappingSessionState(
         signOutStartedEpoch,
@@ -364,6 +368,8 @@ export default function Navigation() {
         open={Boolean(signOutError)}
         onOpenChange={(open) => {
           if (!open && !isSigningOut) {
+            signOutTargetTagRef.current = undefined
+            setSignOutSessionChanged(false)
             setSignOutError(null)
           }
         }}
@@ -375,7 +381,7 @@ export default function Navigation() {
         >
           <DialogHeader>
             <DialogTitle className="font-heading text-h5">
-              Sign-out did not complete
+              {signOutSessionChanged ? 'Active session changed' : 'Sign-out did not complete'}
             </DialogTitle>
             <DialogDescription className="font-body text-warmCream-700" role="alert">
               {signOutError}
@@ -385,23 +391,42 @@ export default function Navigation() {
             <Button
               type="button"
               variant="outline"
-              onClick={() => setSignOutError(null)}
+              onClick={() => {
+                signOutTargetTagRef.current = undefined
+                setSignOutSessionChanged(false)
+                setSignOutError(null)
+              }}
               disabled={isSigningOut}
               data-testid="signout-error-cancel-btn"
             >
-              Stay Signed In
+              {signOutSessionChanged ? 'Close' : 'Stay Signed In'}
             </Button>
-            <Button
-              type="button"
-              onClick={() => {
-                void performCleanSignOut()
-              }}
-              disabled={isSigningOut}
-              className="bg-burntSienna text-warmCream-50 hover:bg-burntSienna/90"
-              data-testid="signout-retry-btn"
-            >
-              {isSigningOut ? 'Retrying...' : 'Retry Sign Out'}
-            </Button>
+            {signOutSessionChanged ? (
+              <Button
+                type="button"
+                onClick={() => {
+                  if (typeof window !== 'undefined' && typeof window.location?.reload === 'function') {
+                    window.location.reload()
+                  }
+                }}
+                className="bg-burntSienna text-warmCream-50 hover:bg-burntSienna/90"
+                data-testid="signout-refresh-btn"
+              >
+                Refresh Page
+              </Button>
+            ) : (
+              <Button
+                type="button"
+                onClick={() => {
+                  void performCleanSignOut(true)
+                }}
+                disabled={isSigningOut}
+                className="bg-burntSienna text-warmCream-50 hover:bg-burntSienna/90"
+                data-testid="signout-retry-btn"
+              >
+                {isSigningOut ? 'Retrying...' : 'Retry Sign Out'}
+              </Button>
+            )}
           </DialogFooter>
         </DialogContent>
       </Dialog>

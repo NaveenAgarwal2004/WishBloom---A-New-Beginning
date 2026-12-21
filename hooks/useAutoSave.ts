@@ -20,7 +20,6 @@ import {
   LOCAL_DRAFT_RECOVERY_NOTICE,
   StorageScope,
   type SessionScopeInput,
-  createDraftCreationId,
   getActiveStorageScope,
   getScopedDraftKey,
   hasLegacyUnscopedDraft,
@@ -167,7 +166,7 @@ export function useAutoSave(): UseAutoSaveReturn {
           typeof draft.data.creationId === 'string' &&
           DRAFT_CREATION_ID_REGEX.test(draft.data.creationId)
             ? draft.data.creationId
-            : createDraftCreationId(),
+            : undefined,
         cloudRevision:
           typeof draft.data.cloudRevision === 'number'
             ? draft.data.cloudRevision
@@ -373,6 +372,15 @@ export function useAutoSave(): UseAutoSaveReturn {
         window.localStorage.setItem(draftKey, JSON.stringify(draft))
 
         if (scheduledScope.startsWith('acct_') && session?.user) {
+          if (!scheduledCreationId || !DRAFT_CREATION_ID_REGEX.test(scheduledCreationId)) {
+            setSyncState({
+              scope: scheduledScope,
+              status: 'error',
+              error:
+                'Secure random generation is unavailable in this browser, so cloud saving is paused. Your local draft remains intact.',
+            })
+            return
+          }
           setSyncState({ scope: scheduledScope, status: 'syncing', error: null })
 
           abortController = new AbortController()

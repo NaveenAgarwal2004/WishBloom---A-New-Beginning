@@ -69,6 +69,7 @@ let mockSessionState: {
       provider?: 'google' | 'credentials' | string
       role?: string
     }
+    sessionTag?: string
   } | null
   status: 'loading' | 'authenticated' | 'unauthenticated'
 } = {
@@ -580,6 +581,7 @@ describe('WB-001-R2: Browser-Local Draft Privacy & CI Safeguards', () => {
         status: 'authenticated',
         data: {
           user: { id: 'user-a', email: 'a@example.com', name: 'Alice', provider: 'google' },
+          sessionTag: '0123456789abcdef',
         },
       }
 

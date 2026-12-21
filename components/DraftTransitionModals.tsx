@@ -82,6 +82,7 @@ export default function DraftTransitionModals() {
   const [saveError, setSaveError] = useState<string | null>(null)
 
   const [anonReq, setAnonReq] = useState<AnonSignInPromptRequest | null>(null)
+  const [anonTransferError, setAnonTransferError] = useState<string | null>(null)
 
   useEffect(() => {
     signOutDialogListener = (req) => {
@@ -90,6 +91,7 @@ export default function DraftTransitionModals() {
       setSignOutReq(req)
     }
     anonSignInDialogListener = (req) => {
+      setAnonTransferError(null)
       setAnonReq(req)
     }
     return () => {
@@ -214,9 +216,15 @@ export default function DraftTransitionModals() {
     let freshCreationId: string
     try {
       freshCreationId = createDraftCreationId()
-    } catch {
+    } catch (error) {
+      setAnonTransferError(
+        error instanceof Error && error.message
+          ? error.message
+          : 'Secure random generation is unavailable in this browser. Your draft was kept; please reload or use an updated browser.'
+      )
       return
     }
+    setAnonTransferError(null)
     stageAnonymousDraftTransfer({
       draftId: null,
       creationId: freshCreationId,
@@ -308,6 +316,12 @@ export default function DraftTransitionModals() {
               sign in cleanly.
             </DialogDescription>
           </DialogHeader>
+
+          {anonTransferError && (
+            <p className="text-body-sm text-fadedRose font-medium" role="alert">
+              {anonTransferError}
+            </p>
+          )}
 
           <DialogFooter className="flex flex-col sm:flex-row gap-2 sm:justify-end">
             <Button type="button" variant="outline" onClick={() => setAnonReq(null)}>

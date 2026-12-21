@@ -89,6 +89,8 @@ function computeDraftProgress(input: {
 export default function CreatePage() {
   const currentStep = useWishBloomStore((state) => state.currentStep)
   const draftGeneration = useWishBloomStore((state) => state.draftGeneration)
+  const cryptoError = useWishBloomStore((state) => state.cryptoError)
+  const clearCryptoError = useWishBloomStore((state) => state.clearCryptoError)
   const scopeRevision = useSyncExternalStore(
     subscribeActiveStorageScope,
     getStorageScopeRevision,
@@ -384,6 +386,31 @@ export default function CreatePage() {
 
   const renderStatusBanners = (containerClassName: string) => (
     <>
+      {cryptoError && (
+        <div
+          role="alert"
+          data-testid="crypto-unavailable-banner"
+          className={`${containerClassName} rounded-xl border border-amber-300 bg-amber-50 px-4 py-3 text-body-sm text-amber-900 flex flex-wrap items-center justify-between gap-2`}
+        >
+          <span>{cryptoError}</span>
+          <div className="flex gap-2">
+            <Button size="sm" variant="outline" onClick={clearCryptoError}>
+              Dismiss
+            </Button>
+            <Button
+              size="sm"
+              variant="outline"
+              onClick={() => {
+                if (typeof window !== 'undefined' && typeof window.location?.reload === 'function') {
+                  window.location.reload()
+                }
+              }}
+            >
+              Reload Page
+            </Button>
+          </div>
+        </div>
+      )}
       {storageScope === 'ambiguous' && (
         <div
           data-testid="ambiguous-session-draft-banner"

@@ -16,7 +16,6 @@ import {
   type SessionScopeInput,
   type StorageScope,
   abortRegisteredDraftRequests,
-  createDraftCreationId,
   getActiveStorageScope,
   getScopedDraftKey,
   isHydratedScopeReady,
@@ -232,7 +231,7 @@ export default function DraftsSection() {
       const resolvedCreationId =
         typeof draft.creationId === 'string' && DRAFT_CREATION_ID_REGEX.test(draft.creationId)
           ? draft.creationId
-          : createDraftCreationId()
+          : undefined
 
       storeActions.loadDraftSnapshot({
         draftId: draft.id,
@@ -264,10 +263,18 @@ export default function DraftsSection() {
         return
       }
 
-      toast({
-        title: '✨ Draft Loaded',
-        description: 'Your draft has been restored. Continue creating!',
-      })
+      const loadCryptoError = useWishBloomStore.getState().cryptoError
+      if (loadCryptoError) {
+        toast({
+          title: 'Browser Security Notice',
+          description: loadCryptoError,
+        })
+      } else {
+        toast({
+          title: '✨ Draft Loaded',
+          description: 'Your draft has been restored. Continue creating!',
+        })
+      }
 
       router.push('/create')
     } catch (error) {

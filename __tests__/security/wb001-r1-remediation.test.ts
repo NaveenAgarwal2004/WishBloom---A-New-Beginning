@@ -401,7 +401,10 @@ jest.mock('next-auth/react', () => ({
   signOut: (opts?: unknown) => mockSignOut(opts),
   getCsrfToken: () => mockGetCsrfToken(),
   useSession: () => ({
-    data: { user: { name: 'Tester', email: 'tester@example.com' } },
+    data: {
+      user: { name: 'Tester', email: 'tester@example.com' },
+      sessionTag: '0123456789abcdef',
+    },
     status: 'authenticated',
   }),
 }))

@@ -992,8 +992,11 @@ test.describe('Stage 1B — Server-Enforced Session Revocation & Cross-Tab Integ
         tab1.locator('form[data-testid="signin-form"] button[type="submit"]').click(),
       ])
 
-      const preLogoutCookie = (await context.cookies()).find((c) => c.name === 'next-auth.session-token')
+      const preLogoutCookie = (await context.cookies()).find((c) =>
+        /^(?:__Secure-)?wb-session\.[a-f0-9]{16}$/i.test(c.name)
+      )
       expect(preLogoutCookie?.value).toBeTruthy()
+      const preLogoutCookieName = preLogoutCookie!.name
 
       await tab2.goto('/create', { waitUntil: 'domcontentloaded' })
       await expect(tab2.getByTestId('nav-signout-btn')).toBeVisible({ timeout: 15000 })
@@ -1023,7 +1026,10 @@ test.describe('Stage 1B — Server-Enforced Session Revocation & Cross-Tab Integ
           const fetched = await route.fetch()
           const rawHeaders = await fetched.headersArray()
           for (const h of rawHeaders) {
-            if (h.name.toLowerCase() === 'set-cookie' && h.value.startsWith('next-auth.session-token=')) {
+            if (
+              h.name.toLowerCase() === 'set-cookie' &&
+              /^(?:__Secure-)?wb-session\.[a-f0-9]{16}=/i.test(h.value)
+            ) {
               const eqIdx = h.value.indexOf('=')
               const semiIdx = h.value.indexOf(';')
               capturedRefreshedCookieVal =
@@ -1046,7 +1052,7 @@ test.describe('Stage 1B — Server-Enforced Session Revocation & Cross-Tab Integ
           rawHeaders.some(
             (h) =>
               h.name.toLowerCase() === 'set-cookie' &&
-              /^next-auth\.session-token=;\s*Max-Age=0/i.test(h.value)
+              /^(?:__Secure-)?wb-session\.[a-f0-9]{16}=;\s*Max-Age=0/i.test(h.value)
           )
         ) {
           cookieClearedByConcurrentRefresh = true
@@ -1091,7 +1097,7 @@ test.describe('Stage 1B — Server-Enforced Session Revocation & Cross-Tab Integ
         try {
           await replayCtx.addCookies([
             {
-              name: 'next-auth.session-token',
+              name: preLogoutCookieName,
               value: cookieVal,
               url: origin,
               httpOnly: true,
@@ -1124,7 +1130,7 @@ test.describe('Stage 1B — Server-Enforced Session Revocation & Cross-Tab Integ
       // (if background session traffic cleared the cookie, `cookieClearedByConcurrentRefresh` is recorded honestly)
       await context.addCookies([
         {
-          name: 'next-auth.session-token',
+          name: preLogoutCookieName,
           value: capturedRefreshedCookieVal!,
           url: origin,
           httpOnly: true,
@@ -1189,10 +1195,11 @@ test.describe('Stage 1B — Server-Enforced Session Revocation & Cross-Tab Integ
         page.locator('form[data-testid="signin-form"] button[type="submit"]').click(),
       ])
 
-      const preSignOutCookie = (await context.cookies()).find(
-        (c) => c.name === 'next-auth.session-token'
+      const preSignOutCookie = (await context.cookies()).find((c) =>
+        /^(?:__Secure-)?wb-session\.[a-f0-9]{16}$/i.test(c.name)
       )
       expect(preSignOutCookie?.value).toBeTruthy()
+      const preSignOutCookieName = preSignOutCookie!.name
 
       await page.goto('/create', { waitUntil: 'domcontentloaded' })
       await expect(page.getByTestId('nav-signout-btn')).toBeVisible({ timeout: 15000 })
@@ -1259,13 +1266,18 @@ test.describe('Stage 1B — Server-Enforced Session Revocation & Cross-Tab Integ
         return keys
       })
       expect(remainingDraftKeys).toEqual([])
+      expect(
+        (await context.cookies()).filter((c) =>
+          /^(?:__Secure-)?(?:wb-session\.[a-f0-9]{16}|next-auth\.session-token)$/i.test(c.name)
+        )
+      ).toEqual([])
       expect((await page.request.get(`${origin}/api/drafts`)).status()).toBe(401)
 
       // Replaying pre-logout cookie is rejected with SESSION_REVOKED
       const replayCtx = await browser.newContext()
       await replayCtx.addCookies([
         {
-          name: 'next-auth.session-token',
+          name: preSignOutCookieName,
           value: preSignOutCookie!.value,
           url: origin,
           httpOnly: true,
@@ -1414,10 +1426,11 @@ test.describe('Stage 1B — Server-Enforced Session Revocation & Cross-Tab Integ
     }
   })
 
-  test('Stage 1C Task 0: overlapping stale sign-out in Tab A preserves newer User B session on delayed request and preserves User B drafts on delayed real Set-Cookie response', async ({
+  test('Stage 1C Task 0: overlapping stale sign-out in Tab A preserves newer User B and A2 sessions, cookies, and drafts without cookie injection', async ({
     browser,
     baseURL,
   }) => {
+    const SESSION_COOKIE_RE = /^(?:__Secure-)?wb-session\.[a-f0-9]{16}$/i
     const origin = baseURL || 'http://127.0.0.1:3000'
     const ts = `${Date.now()}-${Math.floor(Math.random() * 10000)}`
     const emailA = `e2e-stage1c-overlap-a-${ts}@example.com`
@@ -1443,8 +1456,8 @@ test.describe('Stage 1B — Server-Enforced Session Revocation & Cross-Tab Integ
     }
 
     // ---- Part A: Delayed sign-out REQUEST (held before reaching server) ----
-    // Server compares expectedSessionTag against the cookie's actual sid and returns 409 SESSION_CHANGED
-    // without revoking User B or emitting Set-Cookie: Max-Age=0.
+    // Server compares expectedSessionTag against the newest cookie's actual sid and returns
+    // 409 SESSION_CHANGED without revoking EITHER session, clearing cookies, or deleting drafts.
     const ctxReq = await browser.newContext()
     const tabAReq = await ctxReq.newPage()
     const tabBReq = await ctxReq.newPage()
@@ -1457,12 +1470,15 @@ test.describe('Stage 1B — Server-Enforced Session Revocation & Cross-Tab Integ
       releaseReq = resolve
     })
     let delayedReqStatus = 0
+    let delayedReqHadSetCookie = false
 
     try {
       expect((await tabAReq.request.post(`${origin}/api/auth/signup`, { data: { name: 'Req A', email: emailA, password } })).status()).toBe(201)
       expect((await tabBReq.request.post(`${origin}/api/auth/signup`, { data: { name: 'Req B', email: emailB, password } })).status()).toBe(201)
 
       await signIn(tabAReq, emailA)
+      const cookieReqA = (await ctxReq.cookies()).find((c) => SESSION_COOKIE_RE.test(c.name))
+      expect(cookieReqA?.value).toBeTruthy()
       const sessionA = await (await tabAReq.request.get(`${origin}/api/auth/session`)).json()
       const tagA = String(sessionA?.sessionTag || '')
       expect(tagA).toMatch(/^[a-f0-9]{16}$/i)
@@ -1475,8 +1491,6 @@ test.describe('Stage 1B — Server-Enforced Session Revocation & Cross-Tab Integ
           sentExpectedTag = new URLSearchParams(route.request().postData() || '').get('expectedSessionTag') || ''
           markReqHeld()
           await Promise.race([releaseReqBarrier, new Promise((r) => setTimeout(r, 15000))])
-          // Forward the delayed request using the CURRENT browser cookie jar (User B's cookie),
-          // simulating a request queued before Tab B signed in and transmitted after.
           const currentCookies = (await ctxReq.cookies()).map((c) => `${c.name}=${c.value}`).join('; ')
           const resp = await route.fetch({
             headers: {
@@ -1485,7 +1499,9 @@ test.describe('Stage 1B — Server-Enforced Session Revocation & Cross-Tab Integ
             },
           })
           delayedReqStatus = resp.status()
-          // Preserve genuine server headers verbatim (including any Set-Cookie!)
+          delayedReqHadSetCookie = (await resp.headersArray()).some(
+            (h) => h.name.toLowerCase() === 'set-cookie'
+          )
           await route.fulfill({ response: resp })
           return
         }
@@ -1504,19 +1520,33 @@ test.describe('Stage 1B — Server-Enforced Session Revocation & Cross-Tab Integ
 
       releaseReq()
       await expect.poll(() => delayedReqStatus, { timeout: 10000 }).toBe(409)
+      expect(delayedReqHadSetCookie).toBe(false)
       await expect(tabAReq.getByTestId('signout-error-dialog')).toBeVisible({ timeout: 10000 })
+      // Must NOT offer Retry Sign Out (which could target User B); must offer Refresh Page.
+      await expect(tabAReq.getByTestId('signout-retry-btn')).toBeHidden()
+      await expect(tabAReq.getByTestId('signout-refresh-btn')).toBeVisible()
 
       // User B's session cookie, server session, and UI remain 100% intact!
       expect((await tabBReq.request.get(`${origin}/api/drafts`)).status()).toBe(200)
       const sessionBAfterReq = await (await tabBReq.request.get(`${origin}/api/auth/session`)).json()
       expect(sessionBAfterReq?.sessionTag).toBe(tagB)
+
+      // User A's session must NOT have been marked server-revoked merely because SESSION_CHANGED returned
+      const isoReqA = await browser.newContext()
+      try {
+        await isoReqA.addCookies([{ name: cookieReqA!.name, value: cookieReqA!.value, url: origin, httpOnly: true, sameSite: 'Lax' }])
+        expect((await isoReqA.request.get(`${origin}/api/drafts`)).status()).toBe(200)
+      } finally {
+        await isoReqA.close()
+      }
     } finally {
       await tabAReq.unrouteAll({ behavior: 'ignoreErrors' }).catch(() => {})
       await ctxReq.close()
     }
 
     // ---- Part B: Delayed sign-out RESPONSE WITH REAL Set-Cookie HEADERS PRESERVED ----
-    // Tests genuine browser RFC 6265 cookie behavior without stripping headers or injecting cookies.
+    // Per-session cookie names (`wb-session.<tag>`) ensure A's delayed clear header ONLY clears
+    // A's cookie; User B's real browser cookie stays intact and usable with ZERO cookie injection.
     const ctxResp = await browser.newContext()
     const tabAResp = await ctxResp.newPage()
     const tabBResp = await ctxResp.newPage()
@@ -1536,7 +1566,7 @@ test.describe('Stage 1B — Server-Enforced Session Revocation & Cross-Tab Integ
 
     try {
       await signIn(tabAResp, emailA)
-      const cookieA = (await ctxResp.cookies()).find((c) => c.name === 'next-auth.session-token')
+      const cookieA = (await ctxResp.cookies()).find((c) => SESSION_COOKIE_RE.test(c.name))
       expect(cookieA?.value).toBeTruthy()
       const sessionA = await (await tabAResp.request.get(`${origin}/api/auth/session`)).json()
       const tagA = String(sessionA?.sessionTag || '')
@@ -1550,11 +1580,10 @@ test.describe('Stage 1B — Server-Enforced Session Revocation & Cross-Tab Integ
           sawRealSetCookieMaxAge0 = rawHeaders.some(
             (h) =>
               h.name.toLowerCase() === 'set-cookie' &&
-              /^next-auth\.session-token=;\s*Max-Age=0/i.test(h.value)
+              new RegExp(`^${cookieA!.name.replace('.', '\\.')}=;\\s*Max-Age=0`, 'i').test(h.value)
           )
           markRespHeld()
           await Promise.race([releaseRespBarrier, new Promise((r) => setTimeout(r, 15000))])
-          // Preserve genuine server response + ALL Set-Cookie headers verbatim!
           await route.fulfill({ response: fetched })
           markRespFulfilled()
           return
@@ -1568,7 +1597,9 @@ test.describe('Stage 1B — Server-Enforced Session Revocation & Cross-Tab Integ
 
       // Tab B signs in as User B while Tab A's real 200+Set-Cookie response is in flight
       await signIn(tabBResp, emailB)
-      const cookieB = (await ctxResp.cookies()).find((c) => c.name === 'next-auth.session-token')
+      const cookieB = (await ctxResp.cookies()).find(
+        (c) => SESSION_COOKIE_RE.test(c.name) && c.name !== cookieA!.name
+      )
       expect(cookieB?.value).toBeTruthy()
       expect(cookieB?.value).not.toBe(cookieA?.value)
       const sessionB = await (await tabBResp.request.get(`${origin}/api/auth/session`)).json()
@@ -1607,13 +1638,23 @@ test.describe('Stage 1B — Server-Enforced Session Revocation & Cross-Tab Integ
       })
       expect(userBDraftStillThere).toBe(true)
 
-      // 2) Isolated HTTP checks verify server-side revocation integrity:
-      //    User A's session IS revoked (401 SESSION_REVOKED), while User B's session REMAINS active (200)!
+      // 2) User B's REAL browser cookie MUST STILL EXIST and remain usable (zero cookie injection!)
+      // NextAuth re-encrypts the A256GCM JWE (fresh IV) on GET /api/auth/session, so assert the
+      // exact `wb-session.<tag_B>` cookie remains present and bound to tagB on the server.
+      const cookieBAfter = (await ctxResp.cookies()).find((c) => c.name === cookieB!.name)
+      expect(cookieBAfter?.value).toBeTruthy()
+      expect((await ctxResp.cookies()).find((c) => c.name === cookieA!.name)).toBeUndefined()
+      expect((await tabBResp.request.get(`${origin}/api/drafts`)).status()).toBe(200)
+      expect((await (await tabBResp.request.get(`${origin}/api/auth/session`)).json()).sessionTag).toBe(tagB)
+      await tabBResp.reload({ waitUntil: 'domcontentloaded' })
+      await expect(tabBResp.getByTestId('nav-signout-btn')).toBeVisible({ timeout: 15000 })
+
+      // 3) Isolated HTTP checks confirm A is revoked (401 SESSION_REVOKED) and B is active (200)
       const isoA = await browser.newContext()
       const isoB = await browser.newContext()
       try {
-        await isoA.addCookies([{ name: 'next-auth.session-token', value: cookieA!.value, url: origin, httpOnly: true, sameSite: 'Lax' }])
-        await isoB.addCookies([{ name: 'next-auth.session-token', value: cookieB!.value, url: origin, httpOnly: true, sameSite: 'Lax' }])
+        await isoA.addCookies([{ name: cookieA!.name, value: cookieA!.value, url: origin, httpOnly: true, sameSite: 'Lax' }])
+        await isoB.addCookies([{ name: cookieB!.name, value: cookieB!.value, url: origin, httpOnly: true, sameSite: 'Lax' }])
         const resA = await isoA.request.get(`${origin}/api/drafts`)
         expect(resA.status()).toBe(401)
         expect((await resA.json()).code).toBe('SESSION_REVOKED')
@@ -1622,11 +1663,6 @@ test.describe('Stage 1B — Server-Enforced Session Revocation & Cross-Tab Integ
         await isoA.close()
         await isoB.close()
       }
-
-      // 3) Truthful RFC 6265 observation: because Set-Cookie: Max-Age=0 arrived last in the shared
-      //    cookie jar, the browser itself cleared the cookie even though User B's server session & draft remain intact.
-      const sharedCookieAfter = (await ctxResp.cookies()).find((c) => c.name === 'next-auth.session-token')
-      expect(sharedCookieAfter).toBeUndefined()
     } finally {
       await tabAResp.unrouteAll({ behavior: 'ignoreErrors' }).catch(() => {})
       await ctxResp.close()
@@ -1651,7 +1687,8 @@ test.describe('Stage 1B — Server-Enforced Session Revocation & Cross-Tab Integ
 
     try {
       await signIn(tabA1, emailA)
-      const cookieA1 = (await ctxSame.cookies()).find((c) => c.name === 'next-auth.session-token')
+      const cookieA1 = (await ctxSame.cookies()).find((c) => SESSION_COOKIE_RE.test(c.name))
+      expect(cookieA1?.value).toBeTruthy()
       let heldSameOnce = false
       await tabA1.route('**/api/auth/signout', async (route) => {
         if (!heldSameOnce && route.request().method() === 'POST') {
@@ -1669,10 +1706,13 @@ test.describe('Stage 1B — Server-Enforced Session Revocation & Cross-Tab Integ
       await tabA1.getByTestId('nav-signout-btn').click()
       await sameHeldPromise
 
-      // Fresh login for the SAME account A (new sid/sessionTag, SAME acct_A scope)
+      // Fresh login for the SAME account A (new sid/sessionTag/cookie name, SAME acct_A scope)
       await signIn(tabA2, emailA)
-      const cookieA2 = (await ctxSame.cookies()).find((c) => c.name === 'next-auth.session-token')
-      expect(cookieA2?.value).not.toBe(cookieA1?.value)
+      const cookieA2 = (await ctxSame.cookies()).find(
+        (c) => SESSION_COOKIE_RE.test(c.name) && c.name !== cookieA1!.name
+      )
+      expect(cookieA2?.value).toBeTruthy()
+      const tagA2 = String((await (await tabA2.request.get(`${origin}/api/auth/session`)).json()).sessionTag || '')
       await tabA2.goto('/create', { waitUntil: 'domcontentloaded' })
       await expect(tabA2.getByTestId('recipient-name-input')).toBeVisible({ timeout: 15000 })
       await tabA2.getByTestId('recipient-name-input').fill('Same Account Fresh Draft')
@@ -1693,7 +1733,7 @@ test.describe('Stage 1B — Server-Enforced Session Revocation & Cross-Tab Integ
       releaseSame()
       await sameFulfilledPromise
 
-      // Same-account fresh draft MUST survive (preserveTargetScope: true)
+      // Same-account fresh draft AND A2 browser session cookie MUST survive!
       const sameAccountDraftKept = await tabA2.evaluate(() => {
         for (let i = 0; i < window.localStorage.length; i += 1) {
           const k = window.localStorage.key(i)
@@ -1704,12 +1744,18 @@ test.describe('Stage 1B — Server-Enforced Session Revocation & Cross-Tab Integ
         return false
       })
       expect(sameAccountDraftKept).toBe(true)
+      expect((await ctxSame.cookies()).find((c) => c.name === cookieA2!.name)?.value).toBeTruthy()
+      expect((await ctxSame.cookies()).find((c) => c.name === cookieA1!.name)).toBeUndefined()
+      expect((await tabA2.request.get(`${origin}/api/drafts`)).status()).toBe(200)
+      expect((await (await tabA2.request.get(`${origin}/api/auth/session`)).json()).sessionTag).toBe(tagA2)
+      await tabA2.reload({ waitUntil: 'domcontentloaded' })
+      await expect(tabA2.getByTestId('nav-signout-btn')).toBeVisible({ timeout: 15000 })
 
       const isoA1 = await browser.newContext()
       const isoA2 = await browser.newContext()
       try {
-        await isoA1.addCookies([{ name: 'next-auth.session-token', value: cookieA1!.value, url: origin, httpOnly: true, sameSite: 'Lax' }])
-        await isoA2.addCookies([{ name: 'next-auth.session-token', value: cookieA2!.value, url: origin, httpOnly: true, sameSite: 'Lax' }])
+        await isoA1.addCookies([{ name: cookieA1!.name, value: cookieA1!.value, url: origin, httpOnly: true, sameSite: 'Lax' }])
+        await isoA2.addCookies([{ name: cookieA2!.name, value: cookieA2!.value, url: origin, httpOnly: true, sameSite: 'Lax' }])
         expect((await isoA1.request.get(`${origin}/api/drafts`)).status()).toBe(401)
         expect((await isoA2.request.get(`${origin}/api/drafts`)).status()).toBe(200)
       } finally {

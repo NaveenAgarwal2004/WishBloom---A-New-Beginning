@@ -501,6 +501,7 @@ export async function persistDraftAssociationOnWishBloom(params: {
 export async function findPublishedWishBloomByDraftId(params: {
   owner: VerifiedOwner
   draftId: string
+  payloadFingerprint?: string
 }): Promise<PublishWishBloomResult | null> {
   const existing = (await WishBloom.findOne({
     ...buildVerifiedOwnerFilter(params.owner),
@@ -514,6 +515,14 @@ export async function findPublishedWishBloomByDraftId(params: {
 
   if (!existing) {
     return null
+  }
+
+  if (params.payloadFingerprint !== undefined) {
+    return resolveExistingPublicationConflictOrReplay({
+      existing,
+      payloadFingerprint: params.payloadFingerprint,
+      capabilityScope: params.owner.ownerKey,
+    })
   }
 
   if (existing.isArchived) {

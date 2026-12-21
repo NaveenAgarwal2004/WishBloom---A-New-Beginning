@@ -24,13 +24,98 @@ const REPO = path.resolve(__dirname, '..')
 const require = createRequire(path.join(REPO, 'package.json'))
 const { MongoClient, ObjectId } = require('mongodb')
 
-const ISOLATED_DB_PATTERN = /^(wishbloom_(ci_[a-z0-9_]+|test[a-z0-9_]*|e2e[a-z0-9_]*)|test)$/i
+const ISOLATED_DB_PATTERN = /^wishbloom_(ci|test|e2e)_[a-z0-9_]+$/i
 const ISOLATED_MONGO_PATTERN =
-  /^mongodb:\/\/(127\.0\.0\.1|localhost|mongodb)(:\d+)?\/(wishbloom_(ci_[a-z0-9_]+|test[a-z0-9_]*|e2e[a-z0-9_]*)|test)(\?.*)?$/i
+  /^mongodb:\/\/(127\.0\.0\.1|localhost|mongodb)(:\d+)?\/(wishbloom_(ci|test|e2e)_[a-z0-9_]+)(\?.*)?$/i
 const REMOTE_HOST_PATTERN =
   /(mongodb\+srv:\/\/|\.mongodb\.net|wishblooms\.in|\.vercel\.app|\.netlify\.app|\.upstash\.io)/i
 const SYNTHETIC_PREFIX = /^(ci-|test-|local-|dummy-|mock-|isolated-)/i
+const SYNTHETIC_EMAIL_PATTERN = /^[^@\s]+@(example\.com|[a-z0-9-]+\.invalid)$/i
+const LOOPBACK_URL_PATTERN = /^http:\/\/(127\.0\.0\.1|localhost)(:\d+)?(\/.*)?$/i
 const SENTINELS = new Set(['isolated-disabled', 'ci-disabled', 'test-disabled'])
+const KNOWN_DISPOSABLE_COLLECTIONS = new Set([
+  'wishblooms',
+  'drafts',
+  'users',
+  'authsessions',
+  'emailquotas',
+  'accounts',
+  'sessions',
+  'verificationtokens',
+  'blogposts',
+  'auditlogs',
+])
+const ALLOWED_INHERITED_OS_VARS = [
+  'PATH',
+  'Path',
+  'PATHEXT',
+  'SYSTEMROOT',
+  'SystemRoot',
+  'SYSTEMDRIVE',
+  'SystemDrive',
+  'WINDIR',
+  'windir',
+  'COMSPEC',
+  'ComSpec',
+  'TEMP',
+  'TMP',
+  'TMPDIR',
+  'HOME',
+  'USERPROFILE',
+  'APPDATA',
+  'LOCALAPPDATA',
+  'LANG',
+  'LC_ALL',
+  'TZ',
+  'NODE_PATH',
+]
+const SESSION_COOKIE_PAIR_REGEX = /^(?:__Secure-)?(?:wb-session\.[a-f0-9]{16}|next-auth\.session-token)=/i
+
+function buildSanitizedBaseEnv(sourceEnv) {
+  const out = {}
+  for (const key of ALLOWED_INHERITED_OS_VARS) {
+    if (typeof sourceEnv[key] === 'string' && sourceEnv[key].length > 0) {
+      out[key] = sourceEnv[key]
+    }
+  }
+  return out
+}
+
+function assertDisposableDatabaseBeforeReset(db, dbName, env) {
+  return (async () => {
+    const collections = await db.listCollections({}, { nameOnly: true }).toArray()
+    if (collections.length === 0) {
+      return
+    }
+
+    const unexpected = collections
+      .map((c) => c.name)
+      .filter((name) => !KNOWN_DISPOSABLE_COLLECTIONS.has(name))
+    if (unexpected.length > 0) {
+      throw new Error(
+        `Refusing to reset database "${dbName}": contains unexpected non-test collection(s): ${unexpected.join(', ')}.`
+      )
+    }
+
+    if (env.STAGE1C_ALLOW_DISPOSABLE_RESET !== 'true') {
+      throw new Error(
+        `Refusing to drop non-empty database "${dbName}" (${collections.length} collection(s)). Provide a fresh empty wishbloom_ci_*/wishbloom_test_*/wishbloom_e2e_* database or explicitly set STAGE1C_ALLOW_DISPOSABLE_RESET=true.`
+      )
+    }
+
+    if (collections.some((c) => c.name === 'users')) {
+      const users = await db.collection('users').find({}, { projection: { email: 1 } }).toArray()
+      const nonSynthetic = users.filter(
+        (u) => typeof u.email !== 'string' || !SYNTHETIC_EMAIL_PATTERN.test(u.email)
+      )
+      if (nonSynthetic.length > 0) {
+        throw new Error(
+          `Refusing to reset database "${dbName}": found ${nonSynthetic.length} user record(s) with non-synthetic email addresses.`
+        )
+      }
+    }
+  })()
+}
 
 function assert(cond, msg) {
   if (!cond) throw new Error(`ASSERTION FAILED: ${msg}`)
@@ -51,7 +136,7 @@ function validateStrictIsolation(env) {
   const dbName = (env.DB_NAME || '').trim()
   if (!uri || REMOTE_HOST_PATTERN.test(uri) || !ISOLATED_MONGO_PATTERN.test(uri)) {
     throw new Error(
-      'Blocked: MONGODB_URI must point to an isolated local/CI MongoDB database (wishbloom_test, wishbloom_e2e*, or wishbloom_ci_*).'
+      'Blocked: MONGODB_URI must point to an isolated local/CI MongoDB database (wishbloom_ci_*, wishbloom_test_*, or wishbloom_e2e_*).'
     )
   }
   if (!dbName || !ISOLATED_DB_PATTERN.test(dbName)) {
@@ -74,6 +159,7 @@ function validateStrictIsolation(env) {
     'GOOGLE_CLIENT_ID',
     'GOOGLE_CLIENT_SECRET',
     'ADMIN_OWNER_KEYS',
+    'NEXTAUTH_SECRET',
   ]
   for (const key of guarded) {
     const val = (env[key] || '').trim()
@@ -82,6 +168,33 @@ function validateStrictIsolation(env) {
       throw new Error(
         `Blocked: ${key} must be empty or a synthetic isolated value (never a live credential).`
       )
+    }
+  }
+
+  const senderEmail = (env.BREVO_SENDER_EMAIL || '').trim()
+  if (senderEmail && !SYNTHETIC_EMAIL_PATTERN.test(senderEmail)) {
+    throw new Error(
+      'Blocked: BREVO_SENDER_EMAIL must be empty or a synthetic @example.com / *.invalid address.'
+    )
+  }
+
+  for (const urlKey of ['NEXTAUTH_URL', 'NEXT_PUBLIC_BASE_URL', 'UPSTASH_REDIS_REST_URL']) {
+    const val = (env[urlKey] || '').trim()
+    if (!val) continue
+    if (urlKey === 'UPSTASH_REDIS_REST_URL') {
+      throw new Error('Blocked: UPSTASH_REDIS_REST_URL must be empty during isolated integration tests.')
+    }
+    if (!LOOPBACK_URL_PATTERN.test(val)) {
+      throw new Error(`Blocked: ${urlKey} must be empty or a loopback http://127.0.0.1|localhost URL.`)
+    }
+  }
+
+  const allowedOrigins = (env.ALLOWED_ORIGINS || '').trim()
+  if (allowedOrigins) {
+    for (const origin of allowedOrigins.split(',').map((s) => s.trim()).filter(Boolean)) {
+      if (!LOOPBACK_URL_PATTERN.test(origin)) {
+        throw new Error('Blocked: ALLOWED_ORIGINS may contain only loopback HTTP origins.')
+      }
     }
   }
 
@@ -344,9 +457,18 @@ async function signUpAndSignIn(baseUrl, email, password, name) {
   const loginCookies = loginRes.headers.getSetCookie?.() ?? []
   const sessionCookie = loginCookies
     .map((c) => c.split(';')[0])
-    .find((c) => c.startsWith('next-auth.session-token='))
+    .find((c) => SESSION_COOKIE_PAIR_REGEX.test(c) && !c.endsWith('='))
   assert(sessionCookie, `no session cookie returned for ${email} (${loginRes.status})`)
   return sessionCookie
+}
+
+async function getSessionTag(baseUrl, sessionCookie) {
+  const res = await fetch(`${baseUrl}/api/auth/session`, {
+    headers: { Cookie: sessionCookie },
+  })
+  assert(res.status === 200, `session check failed (${res.status})`)
+  const data = await res.json()
+  return String(data?.sessionTag || '')
 }
 
 async function signOutCookie(baseUrl, sessionCookie, expectedSessionTag) {
@@ -355,7 +477,19 @@ async function signOutCookie(baseUrl, sessionCookie, expectedSessionTag) {
   })
   const csrfCookies = csrfRes.headers.getSetCookie?.() ?? []
   const { csrfToken } = await csrfRes.json()
+  const resolvedTag =
+    expectedSessionTag !== undefined
+      ? expectedSessionTag
+      : await getSessionTag(baseUrl, sessionCookie)
   const combinedCookie = [sessionCookie, ...csrfCookies.map((c) => c.split(';')[0])].join('; ')
+  const form = new URLSearchParams({
+    csrfToken,
+    callbackUrl: '/',
+    json: 'true',
+  })
+  if (resolvedTag) {
+    form.set('expectedSessionTag', resolvedTag)
+  }
   return fetch(`${baseUrl}/api/auth/signout`, {
     method: 'POST',
     headers: {
@@ -363,12 +497,7 @@ async function signOutCookie(baseUrl, sessionCookie, expectedSessionTag) {
       Origin: baseUrl,
       Cookie: combinedCookie,
     },
-    body: new URLSearchParams({
-      csrfToken,
-      callbackUrl: '/',
-      json: 'true',
-      ...(expectedSessionTag ? { expectedSessionTag } : {}),
-    }).toString(),
+    body: form.toString(),
   })
 }
 
@@ -391,24 +520,24 @@ async function main() {
   const proxiedMongoUri = `mongodb://127.0.0.1:${proxyPort}/${dbName}`
 
   const serverEnv = {
-    ...process.env,
+    ...buildSanitizedBaseEnv(process.env),
     NODE_ENV: 'production',
     WISHBLOOM_E2E_ISOLATED: 'true',
     MONGODB_URI: proxiedMongoUri,
     DB_NAME: dbName,
-    CLOUDINARY_CLOUD_NAME: process.env.CLOUDINARY_CLOUD_NAME || 'ci-stage1c-cloud',
-    CLOUDINARY_API_KEY: process.env.CLOUDINARY_API_KEY || 'ci-stage1c-key',
-    CLOUDINARY_API_SECRET: process.env.CLOUDINARY_API_SECRET || 'ci-stage1c-secret',
-    BREVO_API_KEY: process.env.BREVO_API_KEY || 'ci-stage1c-brevo-key',
-    BREVO_SENDER_EMAIL: process.env.BREVO_SENDER_EMAIL || 'noreply@ci-stage1c.invalid',
-    BREVO_SENDER_NAME: process.env.BREVO_SENDER_NAME || 'WishBloom CI',
+    CLOUDINARY_CLOUD_NAME: 'ci-stage1c-cloud',
+    CLOUDINARY_API_KEY: 'ci-stage1c-key',
+    CLOUDINARY_API_SECRET: 'ci-stage1c-secret',
+    BREVO_API_KEY: 'ci-stage1c-brevo-key',
+    BREVO_SENDER_EMAIL: 'noreply@ci-stage1c.invalid',
+    BREVO_SENDER_NAME: 'WishBloom CI',
     GEMINI_API_KEY: '',
     UPSTASH_REDIS_REST_URL: '',
     UPSTASH_REDIS_REST_TOKEN: '',
     GOOGLE_CLIENT_ID: '',
     GOOGLE_CLIENT_SECRET: '',
     ADMIN_OWNER_KEYS: '',
-    NEXTAUTH_SECRET: process.env.NEXTAUTH_SECRET || 'ci-only-stage1c-integration-secret-32chars',
+    NEXTAUTH_SECRET: 'ci-only-stage1c-integration-secret-32chars',
     NEXTAUTH_URL: baseUrl,
     NEXT_PUBLIC_BASE_URL: baseUrl,
     ALLOWED_ORIGINS: baseUrl,
@@ -422,6 +551,7 @@ async function main() {
   try {
     mongoClient = await MongoClient.connect(directMongoUri)
     const db = mongoClient.db(dbName)
+    await assertDisposableDatabaseBeforeReset(db, dbName, process.env)
     await db.dropDatabase()
     await db.createCollection('wishblooms')
 
@@ -757,6 +887,59 @@ async function main() {
       nextServer = startNextServer(appPort, serverEnv)
       await waitForHttp(`${baseUrl}/api/health`)
 
+      // Scenario 6c: postRaceByDraft rejects changed draft content (409, zero slug leak)
+      const raceConflictCid = randCreationId()
+      const raceConflictDraftId = new ObjectId()
+      const raceConflictSlug = `rcfl${iter}${crypto.randomBytes(2).toString('hex')}`
+      await db.collection('drafts').insertOne({
+        _id: raceConflictDraftId,
+        userId: emailA,
+        ownership: { type: 'authenticated', ownerKey: ownerKeyA, provider: 'credentials', accountId: meA._id.toString(), verifiedAt: new Date() },
+        creationId: randCreationId(),
+        revision: 2,
+        publishState: 'publishing',
+        publishAttemptId: 'active-peer-lease',
+        publishAttemptAt: new Date(),
+        payload: makePayload(`Edited After Rev1 ${iter}`),
+        lastUpdated: new Date(),
+        expiresAt: new Date(Date.now() + 86400_000),
+      })
+      await db.collection('wishblooms').insertOne({
+        recipientName: `Rev1 Published ${iter}`,
+        introMessage: 'Published earlier from revision 1.',
+        uniqueUrl: raceConflictSlug,
+        ownership: { type: 'authenticated', ownerKey: ownerKeyA, provider: 'credentials', accountId: meA._id.toString(), createdVia: 'draft', verifiedAt: new Date() },
+        createdBy: { id: 'p1', name: 'Maya', contributionCount: 1 },
+        contributors: [{ id: 'p1', name: 'Maya', contributionCount: 1 }],
+        memories: makePayload(`Rev1 Published ${iter}`).memories,
+        messages: makePayload(`Rev1 Published ${iter}`).messages,
+        celebrationWishPhrases: ['Joy!'],
+        guestbook: [],
+        createdDate: new Date(),
+        viewCount: 0,
+        isArchived: false,
+        idempotency: {
+          ownerScope: `auth:${ownerKeyA}`,
+          creationId: raceConflictCid,
+          payloadFingerprint: sha256Fingerprint(makePayload(`Rev1 Published ${iter}`)),
+          sourceDraftId: raceConflictDraftId.toString(),
+          emailCapabilityJti: `rcfljti_${iter}`,
+          finalizedAt: new Date(),
+        },
+      })
+      const raceConflictRes = await fetch(`${baseUrl}/api/drafts/${raceConflictDraftId.toString()}/publish`, {
+        method: 'POST',
+        headers: { Origin: baseUrl, Cookie: cookieA },
+      })
+      const raceConflictBody = await raceConflictRes.text()
+      assert(
+        raceConflictRes.status === 409 &&
+          raceConflictBody.includes('PUBLICATION_IDEMPOTENCY_CONFLICT') &&
+          !raceConflictBody.includes(raceConflictSlug),
+        `postRaceByDraft conflict expected 409 zero-leak, got ${raceConflictRes.status}: ${raceConflictBody}`
+      )
+      assert((await db.collection('drafts').findOne({ _id: raceConflictDraftId })) !== null, 'edited draft deleted during conflict')
+
       // Scenario 8 & 10: Independent creator isolation + cross-owner draft 404
       const bOwnRes = await fetch(`${baseUrl}/api/wishblooms`, {
         method: 'POST',
@@ -772,11 +955,50 @@ async function main() {
       })
       assert(bTryA.status === 404, `User B expected 404 on User A draft, got ${bTryA.status}`)
 
-      // Scenario 9: Revoked session rejected on BOTH direct and draft publish with ZERO mutations
+      // Scenario 9: Revoked session rejected on BOTH direct and draft publish + fail-closed signout tag checks
       const revokedEmail = `rev-${suffix}@example.com`
       const revokedCookie = await signUpAndSignIn(baseUrl, revokedEmail, 'Stage1CPass!123', 'Revoked')
+      const missingTagRes = await signOutCookie(baseUrl, revokedCookie, '')
+      assert(
+        missingTagRes.status === 409 &&
+          (missingTagRes.headers.getSetCookie?.() ?? []).length === 0,
+        `missing expectedSessionTag must 409 without Set-Cookie, got ${missingTagRes.status}`
+      )
+      const malformedTagRes = await signOutCookie(baseUrl, revokedCookie, 'not-a-hex-tag')
+      assert(
+        malformedTagRes.status === 409 &&
+          (malformedTagRes.headers.getSetCookie?.() ?? []).length === 0,
+        `malformed expectedSessionTag must 409 without Set-Cookie, got ${malformedTagRes.status}`
+      )
+      const mismatchTagRes = await signOutCookie(baseUrl, revokedCookie, '0000000000000000')
+      assert(
+        mismatchTagRes.status === 409 &&
+          (mismatchTagRes.headers.getSetCookie?.() ?? []).length === 0,
+        `mismatched expectedSessionTag must 409 without Set-Cookie, got ${mismatchTagRes.status}`
+      )
+      const stillActive = await fetch(`${baseUrl}/api/drafts`, { headers: { Cookie: revokedCookie } })
+      assert(stillActive.status === 200, 'rejected signout must not revoke session')
+      // Per-session cookie coexistence: newer revokedCookie wins over older cookieB when both are sent
+      const combinedAB = `${cookieB}; ${revokedCookie}`
+      const abSignOut = await signOutCookie(
+        baseUrl,
+        combinedAB,
+        await getSessionTag(baseUrl, cookieB)
+      )
+      assert(abSignOut.status === 409, `older tag signout with newer cookie present must 409, got ${abSignOut.status}`)
+      assert((await fetch(`${baseUrl}/api/drafts`, { headers: { Cookie: revokedCookie } })).status === 200, 'newer session revoked wrongly')
+      assert((await fetch(`${baseUrl}/api/drafts`, { headers: { Cookie: cookieB } })).status === 200, 'cookieB revoked wrongly')
       const revSignOut = await signOutCookie(baseUrl, revokedCookie)
       assert(revSignOut.status === 200, 'revoked setup sign-out failed')
+      const revSetCookieNames = (revSignOut.headers.getSetCookie?.() ?? []).map((c) => c.split('=')[0])
+      const expectedRevName = revokedCookie.split('=')[0]
+      assert(
+        revSetCookieNames.includes(expectedRevName) &&
+          revSetCookieNames
+            .filter((n) => /session/i.test(n))
+            .every((n) => n === expectedRevName),
+        `sign-out must only clear the exact revoked wb-session cookie, got: ${revSetCookieNames.join(', ')}`
+      )
       const revCountBefore = await db.collection('wishblooms').countDocuments({})
       const revDirect = await fetch(`${baseUrl}/api/wishblooms`, {
         method: 'POST',
@@ -848,6 +1070,7 @@ async function main() {
 
     const outEmail = `outage-${Date.now()}@example.com`
     const outCookie = await signUpAndSignIn(baseUrl, outEmail, 'OutagePass!123', 'Outage User')
+    const outTag = await getSessionTag(baseUrl, outCookie)
     const countBeforeOutage = await db.collection('wishblooms').countDocuments({})
 
     proxy.dropAll()
@@ -858,13 +1081,13 @@ async function main() {
     })
     assert(outPub.status === 503, `outage publish expected 503, got ${outPub.status}`)
 
-    const outSignOut = await signOutCookie(baseUrl, outCookie)
+    const outSignOut = await signOutCookie(baseUrl, outCookie, outTag)
     assert(outSignOut.status === 503, `outage sign-out expected 503, got ${outSignOut.status}`)
 
     proxy.restore()
     assert((await db.collection('wishblooms').countDocuments({})) === countBeforeOutage, 'outage wrote doc')
 
-    const retrySignOut = await signOutCookie(baseUrl, outCookie)
+    const retrySignOut = await signOutCookie(baseUrl, outCookie, outTag)
     assert(retrySignOut.status === 200, `recovery sign-out expected 200, got ${retrySignOut.status}`)
     const afterRevoke = await fetch(`${baseUrl}/api/drafts`, { headers: { Cookie: outCookie } })
     assert(afterRevoke.status === 401 && (await afterRevoke.json()).code === 'SESSION_REVOKED', 'post-recovery replay must 401 SESSION_REVOKED')

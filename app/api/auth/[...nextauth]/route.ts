@@ -164,13 +164,16 @@ async function rewriteOutgoingSessionCookies(params: {
         : typeof decoded?.iat === 'number' && Number.isFinite(decoded.iat)
           ? decoded.iat * 1000
           : Date.now()
-    rewritten.push(
-      buildSetSessionFloorCookieHeader({
-        tag,
-        issuedAtMs,
-        secure: params.isSecure,
-      })
-    )
+    const floorHeader = await buildSetSessionFloorCookieHeader({
+      tag,
+      issuedAtMs,
+      secret,
+      secure: params.isSecure,
+    })
+    if (!floorHeader) {
+      return { ok: false }
+    }
+    rewritten.push(floorHeader)
   }
 
   // Only clear stale session & floor cookies that were ALREADY present in the sign-in request's
@@ -275,10 +278,17 @@ async function handleNextAuthRequest(request: Request, context: RouteContext): P
       )
     }
 
+    const legacyFloorClears = selected.legacyFloorEntries.map((entry) =>
+      buildClearedFloorCookieHeader({ entry, secure: isSecure })
+    )
+
     if (selected.kind === 'superseded') {
-      const clearHeaders = selected.supersededGroups.flatMap((group) =>
-        buildClearedCookieHeadersForGroup({ group, secure: isSecure })
-      )
+      const clearHeaders = [
+        ...selected.supersededGroups.flatMap((group) =>
+          buildClearedCookieHeadersForGroup({ group, secure: isSecure })
+        ),
+        ...legacyFloorClears,
+      ]
       const headers = buildFilteredResponseHeaders(response.headers, {
         dropSessionCookies: true,
         extraSetCookies: clearHeaders,
@@ -293,15 +303,19 @@ async function handleNextAuthRequest(request: Request, context: RouteContext): P
     ) {
       const clearHeaders =
         selected.kind === 'unreadable'
-          ? buildClearedCookieHeadersForGroup({ group: selected.group, secure: isSecure })
+          ? [
+              ...buildClearedCookieHeadersForGroup({ group: selected.group, secure: isSecure }),
+              ...legacyFloorClears,
+            ]
           : selected.kind === 'selected'
             ? [
                 ...buildClearedCookieHeadersForGroup({ group: selected.group, secure: isSecure }),
                 ...selected.supersededGroups.flatMap((group) =>
                   buildClearedCookieHeadersForGroup({ group, secure: isSecure })
                 ),
+                ...legacyFloorClears,
               ]
-            : buildLegacyFallbackClearHeaders(isSecure)
+            : [...buildLegacyFallbackClearHeaders(isSecure), ...legacyFloorClears]
       const headers = buildFilteredResponseHeaders(response.headers, {
         dropSessionCookies: true,
         extraSetCookies: clearHeaders,
@@ -366,6 +380,10 @@ async function handleNextAuthRequest(request: Request, context: RouteContext): P
       )
     }
 
+    for (const extra of legacyFloorClears) {
+      rewritten.headers.append('Set-Cookie', extra)
+    }
+
     return new Response(response.body, {
       status: response.status,
       statusText: response.statusText,
@@ -380,7 +398,7 @@ async function handleNextAuthRequest(request: Request, context: RouteContext): P
       isSecure,
       emitFloorCookie: true,
       clearPreviousGroups: selected.allGroups,
-      clearPreviousFloorEntries: selected.floorEntries,
+      clearPreviousFloorEntries: [...selected.floorEntries, ...selected.legacyFloorEntries],
     })
     if (!rewritten.ok) {
       const headers = buildFilteredResponseHeaders(response.headers, {

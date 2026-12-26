@@ -1831,7 +1831,7 @@ test.describe('Stage 1B — Server-Enforced Session Revocation & Cross-Tab Integ
       const resFloorB = (await ctxRes.cookies()).find(
         (c) => FLOOR_COOKIE_RE.test(c.name) && c.name !== resFloorA!.name
       )
-      expect(resFloorB?.value).toBeTruthy()
+      expect(resFloorB?.value).toMatch(/^v1\.\d{12,15}\.[A-Za-z0-9_-]{43}$/)
 
       // Step 4: Release older refresh response for A (re-inserts wb-session.<tag_A> into jar!)
       releaseResRefresh()
@@ -1855,10 +1855,13 @@ test.describe('Stage 1B — Server-Enforced Session Revocation & Cross-Tab Integ
       expect(remainingCookies.some((c) => c.name === resFloorB!.name)).toBe(true)
 
       // Independent Device 2 holding A WITHOUT B's floor MUST remain authenticated!
+      // Forged/unsigned floor watermarks must NEVER override or block a legitimate active session.
       const device2 = await browser.newContext()
       try {
         await device2.addCookies([
           { name: resCookieA!.name, value: resCookieA!.value, url: origin, httpOnly: true, sameSite: 'Lax' },
+          { name: 'wb-floor.ffffffffffffffff', value: '9999999999999', url: origin, httpOnly: true, sameSite: 'Lax' },
+          { name: 'wb-floor.eeeeeeeeeeeeeeee', value: `v1.${Date.now()}.${'A'.repeat(43)}`, url: origin, httpOnly: true, sameSite: 'Lax' },
         ])
         expect((await device2.request.get(`${origin}/api/drafts`)).status()).toBe(200)
       } finally {

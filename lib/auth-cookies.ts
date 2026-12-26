@@ -23,11 +23,18 @@ export const SECURE_SESSION_FLOOR_COOKIE_PREFIX = '__Secure-wb-floor.'
 export const LEGACY_SESSION_COOKIE_NAME = 'next-auth.session-token'
 export const SECURE_LEGACY_SESSION_COOKIE_NAME = '__Secure-next-auth.session-token'
 export const SESSION_FLOOR_MAX_AGE_SECONDS = 7 * 24 * 60 * 60
+export const SESSION_FLOOR_MAX_AGE_MS = SESSION_FLOOR_MAX_AGE_SECONDS * 1000
+export const SESSION_FLOOR_CLOCK_SKEW_MS = 5 * 60 * 1000
 
 const SCOPED_COOKIE_NAME_REGEX = /^((?:__Secure-)?wb-session\.([a-f0-9]{16}))(?:\.(\d+))?$/i
 const FLOOR_COOKIE_NAME_REGEX = /^((?:__Secure-)?wb-floor\.([a-f0-9]{16}))$/i
-const FLOOR_VALUE_REGEX = /^\d{10,16}$/
+const FLOOR_SIGNED_VALUE_REGEX = /^v1\.(\d{12,15})\.([A-Za-z0-9_-]{43})$/
+const FLOOR_LEGACY_UNSIGNED_VALUE_REGEX = /^\d{10,16}$/
 const LEGACY_COOKIE_NAME_REGEX = /^((?:__Secure-)?next-auth\.session-token)(?:\.(\d+))?$/i
+const SESSION_TAG_REGEX = /^[a-f0-9]{16}$/i
+
+const FLOOR_HKDF_SALT = 'wishbloom:session-floor:hkdf-salt:v1'
+const FLOOR_HKDF_INFO = 'wishbloom:session-floor:hmac-key:v1'
 
 export const ANY_SESSION_COOKIE_SET_REGEX =
   /^(?:__Secure-)?(?:wb-session\.[a-f0-9]{16}|next-auth\.session-token)(?:\.\d+)?=/i
@@ -77,6 +84,7 @@ export type SelectedSessionCookieResult =
       issuedAtMs: number
       allGroups: SessionCookieGroup[]
       floorEntries: SessionFloorEntry[]
+      legacyFloorEntries: SessionFloorEntry[]
       supersededGroups: SessionCookieGroup[]
     }
   | {
@@ -84,17 +92,20 @@ export type SelectedSessionCookieResult =
       supersededGroups: SessionCookieGroup[]
       allGroups: SessionCookieGroup[]
       floorEntries: SessionFloorEntry[]
+      legacyFloorEntries: SessionFloorEntry[]
     }
   | {
       kind: 'unreadable'
       group: SessionCookieGroup
       allGroups: SessionCookieGroup[]
       floorEntries: SessionFloorEntry[]
+      legacyFloorEntries: SessionFloorEntry[]
     }
   | {
       kind: 'none'
       allGroups: SessionCookieGroup[]
       floorEntries: SessionFloorEntry[]
+      legacyFloorEntries: SessionFloorEntry[]
     }
 
 export function isSecureCookieContext(params?: {
@@ -118,15 +129,142 @@ export function getSessionFloorCookieName(tag: string, secure: boolean): string 
   return `${secure ? SECURE_SESSION_FLOOR_COOKIE_PREFIX : SESSION_FLOOR_COOKIE_PREFIX}${normalized}`
 }
 
-export function buildSetSessionFloorCookieHeader(params: {
+const textEncoder = new TextEncoder()
+
+function toBase64Url(bytes: Uint8Array): string {
+  let binary = ''
+  for (let i = 0; i < bytes.length; i += 1) {
+    binary += String.fromCharCode(bytes[i])
+  }
+  return btoa(binary).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/g, '')
+}
+
+function fromBase64Url(value: string): Uint8Array | null {
+  try {
+    const padded = value.replace(/-/g, '+').replace(/_/g, '/') + '==='.slice((value.length + 3) % 4)
+    const binary = atob(padded)
+    const out = new Uint8Array(binary.length)
+    for (let i = 0; i < binary.length; i += 1) {
+      out[i] = binary.charCodeAt(i)
+    }
+    return out
+  } catch {
+    return null
+  }
+}
+
+function getSubtleCrypto(): SubtleCrypto | null {
+  const cryptoObj = typeof globalThis !== 'undefined' ? globalThis.crypto : undefined
+  if (!cryptoObj || !cryptoObj.subtle) {
+    return null
+  }
+  return cryptoObj.subtle
+}
+
+async function deriveFloorHmacKey(secret: string): Promise<CryptoKey> {
+  const subtle = getSubtleCrypto()
+  if (!subtle) {
+    throw new Error('Web Crypto SubtleCrypto is unavailable for session-floor integrity verification')
+  }
+  const normalizedSecret = secret.trim()
+  if (!normalizedSecret) {
+    throw new Error('Authentication secret is required for session-floor integrity verification')
+  }
+  const ikm = await subtle.importKey(
+    'raw',
+    textEncoder.encode(normalizedSecret),
+    { name: 'HKDF' },
+    false,
+    ['deriveKey']
+  )
+  return subtle.deriveKey(
+    {
+      name: 'HKDF',
+      hash: 'SHA-256',
+      salt: textEncoder.encode(FLOOR_HKDF_SALT),
+      info: textEncoder.encode(FLOOR_HKDF_INFO),
+    },
+    ikm,
+    { name: 'HMAC', hash: 'SHA-256', length: 256 },
+    false,
+    ['sign', 'verify']
+  )
+}
+
+function buildFloorSigningPayload(tag: string, issuedAtMs: number): Uint8Array {
+  return textEncoder.encode(`wishbloom:session-floor:v1\0${tag.toLowerCase()}\0${issuedAtMs}`)
+}
+
+export function isFloorTimestampWithinBounds(
+  issuedAtMs: number,
+  nowMs: number = Date.now()
+): boolean {
+  if (!Number.isSafeInteger(issuedAtMs) || issuedAtMs <= 0) {
+    return false
+  }
+  if (issuedAtMs > nowMs + SESSION_FLOOR_CLOCK_SKEW_MS) {
+    return false
+  }
+  if (issuedAtMs < nowMs - (SESSION_FLOOR_MAX_AGE_MS + SESSION_FLOOR_CLOCK_SKEW_MS)) {
+    return false
+  }
+  return true
+}
+
+/**
+ * Create a server-authenticated, purpose-separated HMAC-SHA256 value (`v1.<ms>.<sig>`)
+ * binding the session UI tag and issuance timestamp together. Fails closed (`null`)
+ * when the secret, tag, timestamp bounds, or SubtleCrypto are invalid/unavailable.
+ */
+export async function signSessionFloorValue(params: {
   tag: string
   issuedAtMs: number
+  secret: string | undefined
+  nowMs?: number
+}): Promise<string | null> {
+  const normalizedTag = params.tag.trim().toLowerCase()
+  const issuedAtMs = Math.floor(params.issuedAtMs)
+  const secret = (params.secret || '').trim()
+  if (
+    !SESSION_TAG_REGEX.test(normalizedTag) ||
+    !secret ||
+    !isFloorTimestampWithinBounds(issuedAtMs, params.nowMs)
+  ) {
+    return null
+  }
+  try {
+    const key = await deriveFloorHmacKey(secret)
+    const sigBuffer = await getSubtleCrypto()!.sign(
+      'HMAC',
+      key,
+      Uint8Array.from(buildFloorSigningPayload(normalizedTag, issuedAtMs))
+    )
+    const sig = toBase64Url(new Uint8Array(sigBuffer))
+    return `v1.${issuedAtMs}.${sig}`
+  } catch {
+    return null
+  }
+}
+
+export async function buildSetSessionFloorCookieHeader(params: {
+  tag: string
+  issuedAtMs: number
+  secret: string | undefined
   secure: boolean
-}): string {
+  nowMs?: number
+}): Promise<string | null> {
+  const signedValue = await signSessionFloorValue({
+    tag: params.tag,
+    issuedAtMs: params.issuedAtMs,
+    secret: params.secret,
+    nowMs: params.nowMs,
+  })
+  if (!signedValue) {
+    return null
+  }
   const name = getSessionFloorCookieName(params.tag, params.secure)
-  const val = Math.max(0, Math.floor(params.issuedAtMs))
   const secureAttr = params.secure ? '; Secure' : ''
-  return `${name}=${val}; Path=/; HttpOnly; SameSite=Lax; Max-Age=${SESSION_FLOOR_MAX_AGE_SECONDS}${secureAttr}`
+  return `${name}=${signedValue}; Path=/; HttpOnly; SameSite=Lax; Max-Age=${SESSION_FLOOR_MAX_AGE_SECONDS}${secureAttr}`
 }
 
 export function buildClearedFloorCookieHeader(params: {
@@ -138,7 +276,7 @@ export function buildClearedFloorCookieHeader(params: {
   return `${params.entry.name}=; Max-Age=0; Path=/; HttpOnly; SameSite=Lax${secureAttr}`
 }
 
-export function extractSessionFloorEntries(
+export function extractLegacyUnsignedFloorEntries(
   rawCookieHeader: string | null | undefined
 ): SessionFloorEntry[] {
   const pairs = parseCookieHeader(rawCookieHeader)
@@ -146,17 +284,105 @@ export function extractSessionFloorEntries(
   for (const pair of pairs) {
     const match = FLOOR_COOKIE_NAME_REGEX.exec(pair.name)
     if (!match) continue
-    if (!FLOOR_VALUE_REGEX.test(pair.value)) continue
-    const issuedAtMs = Number.parseInt(pair.value, 10)
-    if (!Number.isFinite(issuedAtMs) || issuedAtMs <= 0) continue
+    if (!FLOOR_LEGACY_UNSIGNED_VALUE_REGEX.test(pair.value)) continue
     out.push({
       name: match[1],
       tag: match[2].toLowerCase(),
-      issuedAtMs,
+      issuedAtMs: 0,
       isSecurePrefix: match[1].toLowerCase().startsWith('__secure-'),
     })
   }
   return out
+}
+
+export async function extractVerifiedSessionFloorEntries(params: {
+  rawCookieHeader: string | null | undefined
+  secret: string | undefined
+  nowMs?: number
+}): Promise<{
+  verified: SessionFloorEntry[]
+  legacyUnsigned: SessionFloorEntry[]
+  cryptoUnavailable: boolean
+}> {
+  const pairs = parseCookieHeader(params.rawCookieHeader)
+  const verified: SessionFloorEntry[] = []
+  const legacyUnsigned: SessionFloorEntry[] = []
+  const signedCandidates: Array<{
+    name: string
+    tag: string
+    issuedAtMs: number
+    sigBytes: Uint8Array
+    isSecurePrefix: boolean
+  }> = []
+
+  const nowMs = params.nowMs ?? Date.now()
+  for (const pair of pairs) {
+    const nameMatch = FLOOR_COOKIE_NAME_REGEX.exec(pair.name)
+    if (!nameMatch) continue
+
+    const name = nameMatch[1]
+    const tag = nameMatch[2].toLowerCase()
+    const isSecurePrefix = name.toLowerCase().startsWith('__secure-')
+
+    if (FLOOR_LEGACY_UNSIGNED_VALUE_REGEX.test(pair.value)) {
+      legacyUnsigned.push({ name, tag, issuedAtMs: 0, isSecurePrefix })
+      continue
+    }
+
+    const valMatch = FLOOR_SIGNED_VALUE_REGEX.exec(pair.value)
+    if (!valMatch) {
+      continue
+    }
+    const issuedAtMs = Number.parseInt(valMatch[1], 10)
+    if (!isFloorTimestampWithinBounds(issuedAtMs, nowMs)) {
+      continue
+    }
+    const sigBytes = fromBase64Url(valMatch[2])
+    if (!sigBytes || sigBytes.length !== 32) {
+      continue
+    }
+    signedCandidates.push({ name, tag, issuedAtMs, sigBytes, isSecurePrefix })
+  }
+
+  if (signedCandidates.length === 0) {
+    return { verified, legacyUnsigned, cryptoUnavailable: false }
+  }
+
+  const secret = (params.secret || '').trim()
+  if (!secret || !getSubtleCrypto()) {
+    return { verified: [], legacyUnsigned, cryptoUnavailable: true }
+  }
+
+  let key: CryptoKey
+  try {
+    key = await deriveFloorHmacKey(secret)
+  } catch {
+    return { verified: [], legacyUnsigned, cryptoUnavailable: true }
+  }
+
+  const subtle = getSubtleCrypto()!
+  for (const cand of signedCandidates) {
+    try {
+      const ok = await subtle.verify(
+        'HMAC',
+        key,
+        Uint8Array.from(cand.sigBytes),
+        Uint8Array.from(buildFloorSigningPayload(cand.tag, cand.issuedAtMs))
+      )
+      if (ok) {
+        verified.push({
+          name: cand.name,
+          tag: cand.tag,
+          issuedAtMs: cand.issuedAtMs,
+          isSecurePrefix: cand.isSecurePrefix,
+        })
+      }
+    } catch {
+      return { verified: [], legacyUnsigned, cryptoUnavailable: true }
+    }
+  }
+
+  return { verified, legacyUnsigned, cryptoUnavailable: false }
 }
 
 export function getNextAuthSessionCookieName(secure: boolean): string {
@@ -298,11 +524,21 @@ export async function selectActiveSessionCookieFromHeader(params: {
   rawCookieHeader: string | null | undefined
   secret: string | undefined
   decodeToken: (args: { token: string; secret: string }) => Promise<DecodedTokenLike | null>
+  nowMs?: number
 }): Promise<SelectedSessionCookieResult> {
   const allGroups = extractSessionCookieGroups(params.rawCookieHeader)
-  const floorEntries = extractSessionFloorEntries(params.rawCookieHeader)
+  const {
+    verified: floorEntries,
+    legacyUnsigned: legacyFloorEntries,
+    cryptoUnavailable,
+  } = await extractVerifiedSessionFloorEntries({
+    rawCookieHeader: params.rawCookieHeader,
+    secret: params.secret,
+    nowMs: params.nowMs,
+  })
+
   if (allGroups.length === 0) {
-    return { kind: 'none', allGroups, floorEntries }
+    return { kind: 'none', allGroups, floorEntries, legacyFloorEntries }
   }
 
   // When per-session `wb-session.<tag>` cookies are present, evaluate ONLY those
@@ -312,8 +548,14 @@ export async function selectActiveSessionCookieFromHeader(params: {
   const candidateGroups = scopedGroups.length > 0 ? scopedGroups : allGroups
 
   const secret = (params.secret || '').trim()
-  if (!secret) {
-    return { kind: 'unreadable', group: candidateGroups[0], allGroups, floorEntries }
+  if (!secret || cryptoUnavailable) {
+    return {
+      kind: 'unreadable',
+      group: candidateGroups[0],
+      allGroups,
+      floorEntries,
+      legacyFloorEntries,
+    }
   }
 
   const maxFloor = computeMaxSessionFloor(floorEntries)
@@ -341,10 +583,16 @@ export async function selectActiveSessionCookieFromHeader(params: {
   }
 
   if (decodedCandidates.length === 0) {
-    return { kind: 'unreadable', group: candidateGroups[0], allGroups, floorEntries }
+    return {
+      kind: 'unreadable',
+      group: candidateGroups[0],
+      allGroups,
+      floorEntries,
+      legacyFloorEntries,
+    }
   }
 
-  // Partition candidates strictly against the highest browser-jar floor watermark.
+  // Partition candidates strictly against the highest server-authenticated floor watermark.
   // Any older session (or same-millisecond losing tag) is treated as superseded and
   // can NEVER resurrect once the newer session is signed out, expired, or revoked.
   const supersededGroups: SessionCookieGroup[] = []
@@ -393,7 +641,13 @@ export async function selectActiveSessionCookieFromHeader(params: {
   }
 
   if (!best) {
-    return { kind: 'superseded', supersededGroups, allGroups, floorEntries }
+    return {
+      kind: 'superseded',
+      supersededGroups,
+      allGroups,
+      floorEntries,
+      legacyFloorEntries,
+    }
   }
 
   return {
@@ -403,6 +657,7 @@ export async function selectActiveSessionCookieFromHeader(params: {
     issuedAtMs: best.issuedAtMs,
     allGroups,
     floorEntries,
+    legacyFloorEntries,
     supersededGroups,
   }
 }

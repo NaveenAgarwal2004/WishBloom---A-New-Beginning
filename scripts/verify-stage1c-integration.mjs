@@ -1040,8 +1040,15 @@ async function main() {
         signInWithCookies(baseUrl, emailA, 'Stage1CPass!123'),
         signInWithCookies(baseUrl, emailB, 'Stage1CPass!123'),
       ])
-      const f1Ms = Number.parseInt(sim1.floorCookie.split('=')[1], 10)
-      const f2Ms = Number.parseInt(sim2.floorCookie.split('=')[1], 10)
+      const f1Val = sim1.floorCookie.split('=')[1]
+      const f2Val = sim2.floorCookie.split('=')[1]
+      assert(
+        /^v1\.\d{12,15}\.[A-Za-z0-9_-]{43}$/.test(f1Val) &&
+          /^v1\.\d{12,15}\.[A-Za-z0-9_-]{43}$/.test(f2Val),
+        'floor cookies must carry signed v1.<ms>.<sig> format'
+      )
+      const f1Ms = Number.parseInt(f1Val.split('.')[1], 10)
+      const f2Ms = Number.parseInt(f2Val.split('.')[1], 10)
       const simTag1 = sim1.sessionCookie.split('=')[0].split('.')[1]
       const simTag2 = sim2.sessionCookie.split('=')[0].split('.')[1]
       const sim1Wins = f1Ms > f2Ms || (f1Ms === f2Ms && simTag1 > simTag2)
@@ -1079,10 +1086,13 @@ async function main() {
       ).json()
       assert(!afterExtRevokeNoNewerCookie?.user, 'removing newer cookie resurrected older session despite wb-floor!')
       // Independent session on another device (without newer floor) stays usable if older sid is still active
+      // Even with a forged unsigned or tampered floor watermark injected, legitimate active session must NOT be blocked
       const dev2Res = await fetch(`${baseUrl}/api/auth/session`, {
-        headers: { Cookie: `${olderSim.sessionCookie}; ${olderSim.floorCookie}` },
+        headers: {
+          Cookie: `${olderSim.sessionCookie}; ${olderSim.floorCookie}; wb-floor.ffffffffffffffff=9999999999999; wb-floor.eeeeeeeeeeeeeeee=v1.${Date.now()}.${'A'.repeat(43)}`,
+        },
       })
-      assert(Boolean((await dev2Res.json())?.user), 'independent other-device session was wrongly broken')
+      assert(Boolean((await dev2Res.json())?.user), 'independent other-device session was wrongly broken or blocked by forged floor')
       const revCountBefore = await db.collection('wishblooms').countDocuments({})
       const revDirect = await fetch(`${baseUrl}/api/wishblooms`, {
         method: 'POST',

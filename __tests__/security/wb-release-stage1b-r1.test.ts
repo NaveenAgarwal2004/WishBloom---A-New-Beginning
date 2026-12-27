@@ -118,11 +118,16 @@ import { POST as sendEmail } from '@/app/api/email/route'
 import { executeVerifiedSignOut } from '@/lib/client-signout'
 import { classifyCrossTabInvalidation } from '@/components/Providers'
 import {
+  AUTH_VERIFICATION_STATE_KEY,
+  clearAuthVerificationMarker,
+  clearLocalDraftsOnSignOut,
+  getAuthVerificationMarker,
   getScopedDraftKey,
   getScopedStorageKey,
   hashAccountScope,
   isClientSessionTagRevoked,
   resetStorageScopeCoordinatorForTesting,
+  setAuthVerificationMarker,
   subscribeCrossTabScopeInvalidation,
 } from '@/lib/local-draft-storage'
 
@@ -653,6 +658,64 @@ describe('Stage 1B-R1: Email Identifier Privacy, Sign-Out Verification & Cross-T
           writable: true,
           value: origWindow,
         })
+      }
+    })
+
+    it('persists non-PII session verification marker across outages and clears it on sign-out', () => {
+      const storeMap = new Map<string, string>()
+      const mockSessionStorage = {
+        get length() {
+          return storeMap.size
+        },
+        key: (i: number) => Array.from(storeMap.keys())[i] ?? null,
+        getItem: (k: string) => storeMap.get(k) ?? null,
+        setItem: (k: string, v: string) => {
+          storeMap.set(k, v)
+        },
+        removeItem: (k: string) => {
+          storeMap.delete(k)
+        },
+        clear: () => {
+          storeMap.clear()
+        },
+      }
+      const origWindow = Object.getOwnPropertyDescriptor(globalThis, 'window')
+      Object.defineProperty(globalThis, 'window', {
+        configurable: true,
+        writable: true,
+        value: { sessionStorage: mockSessionStorage, localStorage: mockSessionStorage },
+      })
+
+      try {
+        expect(getAuthVerificationMarker()).toBeNull()
+        setAuthVerificationMarker('active')
+        expect(getAuthVerificationMarker()).toBe('active')
+        expect(mockSessionStorage.getItem(AUTH_VERIFICATION_STATE_KEY)).toBe('active')
+
+        // Consecutive outage updates marker to 'unverified' without storing any PII
+        setAuthVerificationMarker('unverified')
+        expect(getAuthVerificationMarker()).toBe('unverified')
+        expect(mockSessionStorage.getItem(AUTH_VERIFICATION_STATE_KEY)).toBe('unverified')
+
+        // Malformed/tampered marker values are ignored cleanly
+        mockSessionStorage.setItem(AUTH_VERIFICATION_STATE_KEY, 'user@example.com')
+        expect(getAuthVerificationMarker()).toBeNull()
+
+        // Confirmed sign-out clears the verification marker alongside draft partitions
+        setAuthVerificationMarker('unverified')
+        clearLocalDraftsOnSignOut(mockSessionStorage)
+        expect(getAuthVerificationMarker()).toBeNull()
+
+        // Explicit clear helper works standalone (e.g., confirmed 200 {} unauthenticated)
+        setAuthVerificationMarker('active')
+        clearAuthVerificationMarker()
+        expect(getAuthVerificationMarker()).toBeNull()
+      } finally {
+        if (origWindow) {
+          Object.defineProperty(globalThis, 'window', origWindow)
+        } else {
+          delete (globalThis as { window?: unknown }).window
+        }
       }
     })
   })

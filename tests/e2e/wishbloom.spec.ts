@@ -1937,4 +1937,256 @@ test.describe('Stage 1B — Server-Enforced Session Revocation & Cross-Tab Integ
       await ctxSameRes.close()
     }
   })
+
+  test('Stage 1C-R7: consecutive session 503s, network errors, and reloads preserve ambiguous scope until verified recovery', async ({
+    browser,
+    baseURL,
+  }) => {
+    const origin = baseURL || 'http://127.0.0.1:3000'
+    const ts = `${Date.now()}-${Math.floor(Math.random() * 10000)}`
+    const emailA = `e2e-stage1c-r7-a-${ts}@example.com`
+    const emailB = `e2e-stage1c-r7-b-${ts}@example.com`
+    const password = `TestPass!${ts}`
+
+    const signIn = async (page: import('@playwright/test').Page, email: string) => {
+      await page.goto('/auth/signin?callbackUrl=/dashboard', { waitUntil: 'domcontentloaded' })
+      const essentialBtn = page.getByTestId('cookie-essential-btn')
+      if (await essentialBtn.isVisible({ timeout: 1000 }).catch(() => false)) {
+        await essentialBtn.click()
+      }
+      await expect(page.locator('form[data-ready="true"]')).toBeVisible({ timeout: 20000 })
+      await page.locator('input#email').fill(email)
+      await page.locator('input#password').fill(password)
+      await Promise.all([
+        page.waitForURL((u) => u.pathname.startsWith('/dashboard'), {
+          timeout: 20000,
+          waitUntil: 'domcontentloaded',
+        }),
+        page.locator('form[data-testid="signin-form"] button[type="submit"]').click(),
+      ])
+    }
+
+    const readDraftKeys = async (page: import('@playwright/test').Page) =>
+      page.evaluate(() => {
+        const out: Record<string, string | null> = {}
+        for (let i = 0; i < window.localStorage.length; i += 1) {
+          const k = window.localStorage.key(i)
+          if (k && (k.startsWith('wishbloom-draft::') || k.startsWith('wishbloom-storage::'))) {
+            out[k] = window.localStorage.getItem(k)
+          }
+        }
+        return {
+          keys: out,
+          authMarker: window.sessionStorage.getItem('wishbloom-auth-verification-state'),
+        }
+      })
+
+    const ctx = await browser.newContext({
+      viewport: { width: 1280, height: 720 },
+      serviceWorkers: 'block',
+    })
+    const page = await ctx.newPage()
+    const anonCtx = await browser.newContext({
+      viewport: { width: 1280, height: 720 },
+      serviceWorkers: 'block',
+    })
+    const anonPage = await anonCtx.newPage()
+
+    try {
+      expect(
+        (await page.request.post(`${origin}/api/auth/signup`, { data: { name: 'R7 User A', email: emailA, password } })).status()
+      ).toBe(201)
+      expect(
+        (await page.request.post(`${origin}/api/auth/signup`, { data: { name: 'R7 User B', email: emailB, password } })).status()
+      ).toBe(201)
+
+      await signIn(page, emailA)
+      await page.goto('/create', { waitUntil: 'domcontentloaded' })
+      await expect(page.getByTestId('recipient-name-input')).toBeVisible({ timeout: 15000 })
+      await page.getByTestId('recipient-name-input').fill('Persistent R7 Account Draft')
+
+      // Wait until Account A's draft is persisted under wishbloom-draft::acct_*
+      let acctDraftKey = ''
+      await expect
+        .poll(async () => {
+          const snap = await readDraftKeys(page)
+          const match = Object.entries(snap.keys).find(
+            ([k, v]) => k.startsWith('wishbloom-draft::acct_') && (v || '').includes('Persistent R7 Account Draft')
+          )
+          if (match) acctDraftKey = match[0]
+          return Boolean(match)
+        }, { timeout: 15000 })
+        .toBe(true)
+
+      let sessionMode: 'ok' | '503' | 'network-error' | 'hold-stale-503' = '503'
+      let session503Count = 0
+      let blockedDraftWrites = 0
+      let blockedPublishes = 0
+      let markStaleHeld!: () => void
+      const staleHeldPromise = new Promise<void>((resolve) => { markStaleHeld = resolve })
+      let releaseStale!: () => void
+      const releaseStaleBarrier = new Promise<void>((resolve) => { releaseStale = resolve })
+      let markStaleFulfilled!: () => void
+      const staleFulfilledPromise = new Promise<void>((resolve) => { markStaleFulfilled = resolve })
+      let heldStaleOnce = false
+
+      await page.route('**/api/drafts', async (route) => {
+        if (sessionMode !== 'ok' && route.request().method() === 'POST') {
+          blockedDraftWrites += 1
+        }
+        await route.continue()
+      })
+      await page.route('**/api/wishblooms', async (route) => {
+        if (sessionMode !== 'ok' && route.request().method() === 'POST') {
+          blockedPublishes += 1
+        }
+        await route.continue()
+      })
+      await page.route('**/api/auth/session', async (route) => {
+        if (route.request().method() !== 'GET') {
+          await route.continue()
+          return
+        }
+        if (sessionMode === '503') {
+          session503Count += 1
+          await route.fulfill({
+            status: 503,
+            contentType: 'application/json',
+            body: JSON.stringify({
+              error: 'Session verification unavailable',
+              code: 'SESSION_VERIFICATION_UNAVAILABLE',
+            }),
+          })
+          return
+        }
+        if (sessionMode === 'network-error') {
+          await route.abort('failed')
+          return
+        }
+        if (sessionMode === 'hold-stale-503' && !heldStaleOnce) {
+          heldStaleOnce = true
+          markStaleHeld()
+          await Promise.race([releaseStaleBarrier, new Promise((r) => setTimeout(r, 10000))])
+          await route.fulfill({
+            status: 503,
+            contentType: 'application/json',
+            body: JSON.stringify({
+              error: 'Stale delayed verification failure',
+              code: 'SESSION_VERIFICATION_UNAVAILABLE',
+            }),
+          })
+          markStaleFulfilled()
+          return
+        }
+        await route.continue()
+      })
+
+      // 1. Three consecutive HTTP 503 verification failures MUST keep ambiguous scope
+      //    (never activating wishbloom-draft::anon or wishbloom-storage::anon)
+      for (let i = 1; i <= 3; i += 1) {
+        const beforeCount = session503Count
+        await page.evaluate(() => fetch('/api/auth/session').catch(() => null))
+        await expect.poll(() => session503Count, { timeout: 10000 }).toBeGreaterThan(beforeCount)
+
+        // Try typing into editor during outage; must NOT create anonymous draft storage or POST /api/drafts
+        await page.getByTestId('recipient-name-input').fill(`Outage Attempt ${i}`)
+        await page.waitForTimeout(250)
+
+        const snap = await readDraftKeys(page)
+        expect(snap.keys[acctDraftKey]).toContain('Persistent R7 Account Draft')
+        expect(snap.keys['wishbloom-draft::anon']).toBeUndefined()
+        expect(snap.keys['wishbloom-storage::anon']).toBeUndefined()
+        expect(snap.authMarker).toBe('unverified')
+      }
+
+      // 2. Network error during the outage MUST NOT activate anonymous storage
+      sessionMode = 'network-error'
+      await page.evaluate(() => fetch('/api/auth/session').catch(() => null))
+      await page.getByTestId('recipient-name-input').fill('Network Outage Attempt')
+      await page.waitForTimeout(250)
+      const netSnap = await readDraftKeys(page)
+      expect(netSnap.keys[acctDraftKey]).toContain('Persistent R7 Account Draft')
+      expect(netSnap.keys['wishbloom-draft::anon']).toBeUndefined()
+      expect(netSnap.keys['wishbloom-storage::anon']).toBeUndefined()
+      expect(netSnap.authMarker).toBe('unverified')
+
+      // 3. Reloading during a 503 outage MUST NOT enable anonymous draft writes
+      sessionMode = '503'
+      await page.reload({ waitUntil: 'domcontentloaded' })
+      await expect(page.getByTestId('recipient-name-input')).toBeVisible({ timeout: 15000 })
+      await page.getByTestId('recipient-name-input').fill('Reload Outage Attempt')
+      await page.waitForTimeout(2300)
+      const reloadSnap = await readDraftKeys(page)
+      expect(reloadSnap.keys[acctDraftKey]).toContain('Persistent R7 Account Draft')
+      expect(reloadSnap.keys['wishbloom-draft::anon']).toBeUndefined()
+      expect(reloadSnap.keys['wishbloom-storage::anon']).toBeUndefined()
+      expect(reloadSnap.authMarker).toBe('unverified')
+      expect(blockedDraftWrites).toBe(0)
+      expect(blockedPublishes).toBe(0)
+
+      // 4. Verified session recovery restores Account A's exact draft with zero anonymous draft
+      sessionMode = 'ok'
+      const recStatus = await page.evaluate(() => fetch('/api/auth/session').then((r) => r.status))
+      expect(recStatus).toBe(200)
+      await expect(page.getByTestId('recipient-name-input')).toHaveValue('Persistent R7 Account Draft', { timeout: 15000 })
+      const recoveredSnap = await readDraftKeys(page)
+      expect(recoveredSnap.keys[acctDraftKey]).toContain('Persistent R7 Account Draft')
+      expect(recoveredSnap.keys['wishbloom-draft::anon']).toBeUndefined()
+      expect(recoveredSnap.keys['wishbloom-storage::anon']).toBeUndefined()
+      expect(recoveredSnap.authMarker).toBe('active')
+
+      // 5. Late/stale 503 response arriving behind a newer verified 200 must NOT override newer state
+      sessionMode = 'hold-stale-503'
+      const stalePromise = page.evaluate(() => fetch('/api/auth/session').then((r) => r.status))
+      await staleHeldPromise
+      // Newer request completes FIRST with verified 200
+      const newerStatus = await page.evaluate(() => fetch('/api/auth/session').then((r) => r.status))
+      expect(newerStatus).toBe(200)
+      releaseStale()
+      await staleFulfilledPromise
+      await stalePromise
+      const afterStaleSnap = await readDraftKeys(page)
+      expect(afterStaleSnap.authMarker).toBe('active')
+      expect(afterStaleSnap.keys[acctDraftKey]).toContain('Persistent R7 Account Draft')
+      expect(afterStaleSnap.keys['wishbloom-draft::anon']).toBeUndefined()
+      await expect(page.getByTestId('recipient-name-input')).toHaveValue('Persistent R7 Account Draft')
+
+      // 6. Confirmed sign-out clears marker & drafts; fresh login to User B works cleanly
+      await Promise.all([
+        page.waitForURL((u) => u.pathname === '/', { timeout: 15000, waitUntil: 'domcontentloaded' }),
+        page.getByTestId('nav-signout-btn').click(),
+      ])
+      const postSignOutSnap = await readDraftKeys(page)
+      expect(postSignOutSnap.authMarker).toBeNull()
+      expect(Object.keys(postSignOutSnap.keys)).toHaveLength(0)
+
+      await signIn(page, emailB)
+      await page.goto('/create', { waitUntil: 'domcontentloaded' })
+      await expect(page.getByTestId('recipient-name-input')).toBeVisible({ timeout: 15000 })
+      await page.getByTestId('recipient-name-input').fill('User B Fresh Draft')
+      await expect
+        .poll(async () => {
+          const snap = await readDraftKeys(page)
+          return Object.entries(snap.keys).some(
+            ([k, v]) => k.startsWith('wishbloom-draft::acct_') && k !== acctDraftKey && (v || '').includes('User B Fresh Draft')
+          )
+        }, { timeout: 15000 })
+        .toBe(true)
+
+      // 7. Genuine anonymous visitor continues to write to wishbloom-draft::anon normally
+      await anonPage.goto('/create', { waitUntil: 'domcontentloaded' })
+      await expect(anonPage.getByTestId('recipient-name-input')).toBeVisible({ timeout: 15000 })
+      await anonPage.getByTestId('recipient-name-input').fill('Genuine Guest Draft')
+      await expect
+        .poll(async () => {
+          const snap = await readDraftKeys(anonPage)
+          return (snap.keys['wishbloom-draft::anon'] || '').includes('Genuine Guest Draft')
+        }, { timeout: 15000 })
+        .toBe(true)
+    } finally {
+      await page.unrouteAll({ behavior: 'ignoreErrors' }).catch(() => {})
+      await ctx.close()
+      await anonCtx.close()
+    }
+  })
 })

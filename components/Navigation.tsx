@@ -196,7 +196,7 @@ export default function Navigation() {
             <div className="hidden sm:flex items-center gap-3">
               {!isLoading && (
                 <>
-                  {session ? (
+                  {session?.user ? (
                     <>
                       {/* Dashboard Link */}
                       <Link href="/dashboard">
@@ -336,7 +336,7 @@ export default function Navigation() {
           {/* Dashboard or Sign In */}
           {!isLoading && (
             <>
-              {session ? (
+              {session?.user ? (
                 <Link href="/dashboard">
                   <button
                     className={`flex flex-col items-center justify-center gap-1 py-3 px-4 rounded-xl transition-all ${pathname === '/dashboard'

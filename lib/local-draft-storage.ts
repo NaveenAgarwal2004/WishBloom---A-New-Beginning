@@ -6,7 +6,10 @@ export const LEGACY_DRAFT_KEY = 'wishbloom-draft'
 export const SCOPED_STORAGE_PREFIX = 'wishbloom-storage'
 export const SCOPED_DRAFT_PREFIX = 'wishbloom-draft'
 export const ANONYMOUS_HANDOFF_SESSION_KEY = 'wishbloom-pending-auth-transfer'
+export const AUTH_VERIFICATION_STATE_KEY = 'wishbloom-auth-verification-state'
 export const ACCOUNT_SCOPE_HEADER = 'x-wishbloom-account-scope'
+
+export type AuthVerificationMarker = 'active' | 'unverified'
 
 const OPAQUE_CONTRIBUTOR_ID_REGEX = /^contrib_[a-f0-9]{16}$/
 export const DRAFT_CREATION_ID_REGEX = /^[a-zA-Z0-9_-]{6,64}$/
@@ -440,10 +443,39 @@ export function hasLegacyUnscopedDraft(storage?: Pick<Storage, 'getItem'>): bool
  * Purge all browser-local draft & persisted wizard storage entries on explicit sign-out
  * (including anonymous, account-scoped, and legacy unscoped keys, plus sessionStorage handoff).
  */
+export function getAuthVerificationMarker(): AuthVerificationMarker | null {
+  if (typeof window === 'undefined') return null
+  try {
+    const val = window.sessionStorage.getItem(AUTH_VERIFICATION_STATE_KEY)
+    return val === 'active' || val === 'unverified' ? val : null
+  } catch {
+    return null
+  }
+}
+
+export function setAuthVerificationMarker(marker: AuthVerificationMarker): void {
+  if (typeof window === 'undefined') return
+  try {
+    window.sessionStorage.setItem(AUTH_VERIFICATION_STATE_KEY, marker)
+  } catch {
+    // Restricted storage contexts must not break session handling
+  }
+}
+
+export function clearAuthVerificationMarker(): void {
+  if (typeof window === 'undefined') return
+  try {
+    window.sessionStorage.removeItem(AUTH_VERIFICATION_STATE_KEY)
+  } catch {
+    // Restricted storage contexts must not break sign-out
+  }
+}
+
 export function clearLocalDraftsOnSignOut(
   storage?: Pick<Storage, 'length' | 'key' | 'removeItem'>
 ): string[] {
   clearAnonymousDraftTransfer()
+  clearAuthVerificationMarker()
 
   const target =
     storage ?? (typeof window !== 'undefined' ? window.localStorage : undefined)

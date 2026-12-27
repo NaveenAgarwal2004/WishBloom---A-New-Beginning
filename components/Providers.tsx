@@ -8,13 +8,16 @@ import {
   type StorageScope,
   abortRegisteredDraftRequests,
   broadcastScopeInvalidation,
+  clearAuthVerificationMarker,
   clearLocalDraftsOnSignOut,
+  getAuthVerificationMarker,
   getScopedDraftKey,
   getScopedStorageKey,
   isClientSessionTagRevoked,
   markClientSessionTagRevoked,
   recordObservedSessionTransition,
   resolveSessionStorageScope,
+  setAuthVerificationMarker,
   subscribeCrossTabScopeInvalidation,
   subscribeLocalSignOut,
   syncClientDraftScope,
@@ -96,6 +99,57 @@ export function classifyCrossTabInvalidation(params: {
   return { kind: 'ignore' }
 }
 
+type SessionGuardState =
+  | { kind: 'normal' }
+  | { kind: 'unavailable' }
+  | {
+      kind: 'recovered'
+      session: RawSessionShape
+      expectedTag?: string
+      expectedUserId?: string
+    }
+
+interface LastVerifiedSessionSnapshot {
+  scope: StorageScope
+  tag?: string
+}
+
+interface LastVerifiedPayload {
+  bodyText: string
+  sessionTag?: string
+}
+
+function isSessionGetRequest(input: RequestInfo | URL, init?: RequestInit): boolean {
+  if (typeof window === 'undefined') return false
+  const method = (init?.method ?? (input instanceof Request ? input.method : 'GET')).toUpperCase()
+  if (method !== 'GET') return false
+  const rawUrl =
+    typeof input === 'string'
+      ? input
+      : input instanceof Request
+        ? input.url
+        : input.toString()
+  try {
+    const parsed = new URL(rawUrl, window.location.origin)
+    return parsed.origin === window.location.origin && parsed.pathname === '/api/auth/session'
+  } catch {
+    return false
+  }
+}
+
+function buildSyntheticSessionResponse(payload: LastVerifiedPayload | null): Response {
+  if (payload && (!payload.sessionTag || !isClientSessionTagRevoked(payload.sessionTag))) {
+    return new Response(payload.bodyText, {
+      status: 200,
+      headers: { 'Content-Type': 'application/json' },
+    })
+  }
+  return new Response('{}', {
+    status: 200,
+    headers: { 'Content-Type': 'application/json' },
+  })
+}
+
 function AuthSessionGuard({ children }: { children: ReactNode }) {
   const rawSession = useSession()
   const [suppressionState, setSuppressionState] = useState<{
@@ -105,48 +159,157 @@ function AuthSessionGuard({ children }: { children: ReactNode }) {
     tick: 0,
     revokedFallbackObject: undefined,
   })
-  const [sessionRefreshUnavailable, setSessionRefreshUnavailable] = useState(false)
+  const [guardState, setGuardState] = useState<SessionGuardState>({ kind: 'normal' })
   const latestDataRef = useRef<RawSessionShape | null | undefined>(undefined)
   const latestTagRef = useRef<string | undefined>(undefined)
   const latestScopeRef = useRef<StorageScope>('loading')
   const latestSessionObservedAtRef = useRef<number>(0)
+  // Persistent last-verified account identity for isolation during outages; never cleared
+  // by failed refreshes and never treated as proof of current authentication.
+  const lastVerifiedAuthRef = useRef<LastVerifiedSessionSnapshot | null>(null)
+  const lastVerifiedPayloadRef = useRef<LastVerifiedPayload | null>(null)
+  const sessionFetchSeqRef = useRef<number>(0)
+  const latestCompletedFetchSeqRef = useRef<number>(0)
 
   useEffect(() => {
     if (typeof window === 'undefined' || typeof window.fetch !== 'function') {
       return
     }
+
+    const hasUnrevokedPriorAuthOrOutage = (): boolean => {
+      const prior = lastVerifiedAuthRef.current
+      if (prior && prior.scope.startsWith('acct_')) {
+        if (!prior.tag || !isClientSessionTagRevoked(prior.tag)) {
+          return true
+        }
+      }
+      return getAuthVerificationMarker() !== null
+    }
+
     const origFetch = window.fetch.bind(window)
     const wrappedFetch: typeof window.fetch = async (input, init) => {
-      const url =
-        typeof input === 'string'
-          ? input
-          : input instanceof Request
-            ? input.url
-            : String(input)
-      const isSessionGet =
-        url.includes('/api/auth/session') &&
-        (!init?.method || init.method.toUpperCase() === 'GET')
-
-      if (!isSessionGet) {
+      if (!isSessionGetRequest(input, init)) {
         return origFetch(input, init)
       }
 
+      const reqSeq = ++sessionFetchSeqRef.current
       try {
         const res = await origFetch(input, init)
-        if (!res.ok) {
-          const hadActiveAuth =
-            latestScopeRef.current.startsWith('acct_') &&
-            (!latestTagRef.current || !isClientSessionTagRevoked(latestTagRef.current))
-          setSessionRefreshUnavailable(hadActiveAuth)
-        } else {
-          setSessionRefreshUnavailable(false)
+
+        // Ignore late/stale session responses that completed behind a newer verified response or sign-out
+        if (reqSeq < latestCompletedFetchSeqRef.current) {
+          return buildSyntheticSessionResponse(lastVerifiedPayloadRef.current)
         }
+
+        if (!res.ok) {
+          latestCompletedFetchSeqRef.current = reqSeq
+          // Keep lastVerifiedAuthRef intact across consecutive failures; clear cached payload so
+          // stale 200 responses cannot mask this outage.
+          lastVerifiedPayloadRef.current = null
+          if (res.status >= 500 || hasUnrevokedPriorAuthOrOutage()) {
+            setAuthVerificationMarker('unverified')
+            setGuardState({ kind: 'unavailable' })
+          }
+          return res
+        }
+
+        const rawText = await res.clone().text().catch(() => '')
+        // Re-check staleness after async body read in case a newer response or sign-out settled meanwhile
+        if (reqSeq < latestCompletedFetchSeqRef.current) {
+          return buildSyntheticSessionResponse(lastVerifiedPayloadRef.current)
+        }
+
+        let parsed: RawSessionShape | null = null
+        let validJsonObject = false
+        try {
+          const json: unknown = rawText ? JSON.parse(rawText) : null
+          if (json && typeof json === 'object' && !Array.isArray(json)) {
+            parsed = json as RawSessionShape
+            validJsonObject = true
+          }
+        } catch {
+          validJsonObject = false
+        }
+
+        latestCompletedFetchSeqRef.current = reqSeq
+
+        // Treat malformed/non-JSON 200 payloads (e.g. proxy HTML error page) as verification failure
+        if (!validJsonObject || !parsed) {
+          lastVerifiedPayloadRef.current = null
+          setAuthVerificationMarker('unverified')
+          setGuardState({ kind: 'unavailable' })
+          return res
+        }
+
+        if (parsed.user) {
+          const parsedTag =
+            typeof parsed.sessionTag === 'string' && parsed.sessionTag.trim()
+              ? parsed.sessionTag.trim()
+              : undefined
+
+          // Never resurrect a session tag that was already revoked locally in this browser
+          if (parsedTag && isClientSessionTagRevoked(parsedTag)) {
+            lastVerifiedPayloadRef.current = null
+            lastVerifiedAuthRef.current = null
+            clearAuthVerificationMarker()
+            setGuardState({ kind: 'normal' })
+            return new Response('{}', {
+              status: 200,
+              headers: { 'Content-Type': 'application/json' },
+            })
+          }
+
+          const verifiedScope = resolveSessionStorageScope(parsed, 'authenticated')
+          if (verifiedScope.startsWith('acct_')) {
+            lastVerifiedAuthRef.current = { scope: verifiedScope, tag: parsedTag }
+            lastVerifiedPayloadRef.current = {
+              bodyText: rawText || JSON.stringify(parsed),
+              sessionTag: parsedTag,
+            }
+            setAuthVerificationMarker('active')
+          } else {
+            lastVerifiedPayloadRef.current = null
+            setAuthVerificationMarker('unverified')
+            setGuardState({ kind: 'unavailable' })
+            return res
+          }
+
+          const expectedUserId =
+            typeof parsed.user.id === 'string' && parsed.user.id.trim()
+              ? parsed.user.id.trim()
+              : undefined
+          setGuardState({
+            kind: 'recovered',
+            session: parsed,
+            expectedTag: parsedTag,
+            expectedUserId,
+          })
+          return res
+        }
+
+        if (parsed.authError) {
+          lastVerifiedPayloadRef.current = null
+          setAuthVerificationMarker('unverified')
+          setGuardState({ kind: 'unavailable' })
+          return res
+        }
+
+        // Server explicitly confirmed no active session (200 {})
+        lastVerifiedAuthRef.current = null
+        lastVerifiedPayloadRef.current = null
+        clearAuthVerificationMarker()
+        setGuardState({ kind: 'normal' })
         return res
       } catch (err) {
-        const hadActiveAuth =
-          latestScopeRef.current.startsWith('acct_') &&
-          (!latestTagRef.current || !isClientSessionTagRevoked(latestTagRef.current))
-        setSessionRefreshUnavailable(hadActiveAuth)
+        if (reqSeq < latestCompletedFetchSeqRef.current) {
+          return buildSyntheticSessionResponse(lastVerifiedPayloadRef.current)
+        }
+        latestCompletedFetchSeqRef.current = reqSeq
+        lastVerifiedPayloadRef.current = null
+        if (hasUnrevokedPriorAuthOrOutage()) {
+          setAuthVerificationMarker('unverified')
+          setGuardState({ kind: 'unavailable' })
+        }
         throw err
       }
     }
@@ -161,6 +324,10 @@ function AuthSessionGuard({ children }: { children: ReactNode }) {
 
   const rawData = rawSession.data as RawSessionShape | null | undefined
   const currentTag = typeof rawData?.sessionTag === 'string' ? rawData.sessionTag : undefined
+  const currentUserId =
+    typeof rawData?.user?.id === 'string' && rawData.user.id.trim()
+      ? rawData.user.id.trim()
+      : undefined
 
   const shouldSuppressSession = useMemo(() => {
     if (suppressionState.tick < 0 || !rawData) return false
@@ -172,10 +339,20 @@ function AuthSessionGuard({ children }: { children: ReactNode }) {
     return false
   }, [rawData, currentTag, suppressionState])
 
+  const isRecoveredRevoked =
+    guardState.kind === 'recovered' &&
+    Boolean(guardState.expectedTag && isClientSessionTagRevoked(guardState.expectedTag))
+
+  const isRecoveredMatch =
+    guardState.kind === 'recovered' &&
+    !isRecoveredRevoked &&
+    rawSession.status === 'authenticated' &&
+    Boolean(rawData?.user) &&
+    (!guardState.expectedTag || currentTag === guardState.expectedTag) &&
+    (!guardState.expectedUserId || currentUserId === guardState.expectedUserId)
+
   const shouldPreserveAmbiguousScope =
-    sessionRefreshUnavailable &&
-    !shouldSuppressSession &&
-    rawSession.status !== 'authenticated'
+    !shouldSuppressSession && guardState.kind === 'unavailable'
 
   const guardedContextValue = useMemo(() => {
     if (shouldPreserveAmbiguousScope) {
@@ -183,6 +360,22 @@ function AuthSessionGuard({ children }: { children: ReactNode }) {
         data: { authError: 'SESSION_VERIFICATION_UNAVAILABLE' },
         status: 'unauthenticated' as const,
         update: rawSession.update,
+      }
+    }
+    if (guardState.kind === 'recovered') {
+      if (isRecoveredRevoked) {
+        return {
+          data: null,
+          status: 'unauthenticated' as const,
+          update: rawSession.update,
+        }
+      }
+      if (!isRecoveredMatch) {
+        return {
+          data: guardState.session,
+          status: 'authenticated' as const,
+          update: rawSession.update,
+        }
       }
     }
     if (!shouldSuppressSession) {
@@ -193,7 +386,14 @@ function AuthSessionGuard({ children }: { children: ReactNode }) {
       status: 'unauthenticated' as const,
       update: rawSession.update,
     }
-  }, [rawSession, shouldSuppressSession, shouldPreserveAmbiguousScope])
+  }, [
+    rawSession,
+    shouldSuppressSession,
+    shouldPreserveAmbiguousScope,
+    guardState,
+    isRecoveredRevoked,
+    isRecoveredMatch,
+  ])
 
   const sessionData = guardedContextValue.data as SessionScopeInput | null | undefined
   const effectiveStatus =
@@ -209,14 +409,23 @@ function AuthSessionGuard({ children }: { children: ReactNode }) {
 
     if (!rawData?.user) {
       latestSessionObservedAtRef.current = 0
-    } else if (prevTag !== currentTag || prevUser !== rawData.user) {
-      latestSessionObservedAtRef.current = Date.now()
-      if (currentTag) {
-        recordObservedSessionTransition(currentTag, nextScope)
-        broadcastScopeInvalidation('account-switch', {
-          sessionTag: currentTag,
-          scopeTag: nextScope,
-        })
+    } else if (nextScope.startsWith('acct_')) {
+      const revoked = Boolean(currentTag && isClientSessionTagRevoked(currentTag))
+      if (!revoked) {
+        lastVerifiedAuthRef.current = { scope: nextScope, tag: currentTag }
+        if (getAuthVerificationMarker() === null) {
+          setAuthVerificationMarker('active')
+        }
+      }
+      if (prevTag !== currentTag || prevUser !== rawData.user) {
+        latestSessionObservedAtRef.current = Date.now()
+        if (currentTag) {
+          recordObservedSessionTransition(currentTag, nextScope)
+          broadcastScopeInvalidation('account-switch', {
+            sessionTag: currentTag,
+            scopeTag: nextScope,
+          })
+        }
       }
     }
   }, [rawData, currentTag, nextScope])
@@ -239,6 +448,15 @@ function AuthSessionGuard({ children }: { children: ReactNode }) {
       if (!revokedTag && latestTagRef.current) {
         markClientSessionTagRevoked(latestTagRef.current)
       }
+      if (!revokedTag && lastVerifiedAuthRef.current?.tag) {
+        markClientSessionTagRevoked(lastVerifiedAuthRef.current.tag)
+      }
+      // Invalidate any in-flight GET /api/auth/session response started before sign-out
+      latestCompletedFetchSeqRef.current = ++sessionFetchSeqRef.current
+      lastVerifiedPayloadRef.current = null
+      lastVerifiedAuthRef.current = null
+      clearAuthVerificationMarker()
+      setGuardState({ kind: 'normal' })
       setSuppressionState((prev) => ({
         tick: prev.tick + 1,
         revokedFallbackObject: !latestTagRef.current
@@ -251,7 +469,7 @@ function AuthSessionGuard({ children }: { children: ReactNode }) {
       const action = classifyCrossTabInvalidation({
         eventType,
         meta,
-        activeTag: latestTagRef.current,
+        activeTag: latestTagRef.current ?? lastVerifiedAuthRef.current?.tag,
         activeScope: latestScopeRef.current,
         sessionObservedAt: latestSessionObservedAtRef.current,
       })
@@ -287,7 +505,7 @@ function AuthSessionGuard({ children }: { children: ReactNode }) {
     })
 
     const unsubLocalSignOut = subscribeLocalSignOut((revokedTag) => {
-      const activeTag = latestTagRef.current
+      const activeTag = latestTagRef.current ?? lastVerifiedAuthRef.current?.tag
       if (revokedTag && activeTag && revokedTag !== activeTag) {
         markClientSessionTagRevoked(revokedTag)
         setSuppressionState((prev) => ({ ...prev, tick: prev.tick + 1 }))

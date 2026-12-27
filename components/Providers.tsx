@@ -176,16 +176,6 @@ function AuthSessionGuard({ children }: { children: ReactNode }) {
       return
     }
 
-    const hasUnrevokedPriorAuthOrOutage = (): boolean => {
-      const prior = lastVerifiedAuthRef.current
-      if (prior && prior.scope.startsWith('acct_')) {
-        if (!prior.tag || !isClientSessionTagRevoked(prior.tag)) {
-          return true
-        }
-      }
-      return getAuthVerificationMarker() !== null
-    }
-
     const origFetch = window.fetch.bind(window)
     const wrappedFetch: typeof window.fetch = async (input, init) => {
       if (!isSessionGetRequest(input, init)) {
@@ -203,13 +193,11 @@ function AuthSessionGuard({ children }: { children: ReactNode }) {
 
         if (!res.ok) {
           latestCompletedFetchSeqRef.current = reqSeq
-          // Keep lastVerifiedAuthRef intact across consecutive failures; clear cached payload so
-          // stale 200 responses cannot mask this outage.
+          // Unknown/unverified session state must remain ambiguous regardless of prior tab history;
+          // keep lastVerifiedAuthRef intact and clear cached payload so stale 200 responses cannot mask this outage.
           lastVerifiedPayloadRef.current = null
-          if (res.status >= 500 || hasUnrevokedPriorAuthOrOutage()) {
-            setAuthVerificationMarker('unverified')
-            setGuardState({ kind: 'unavailable' })
-          }
+          setAuthVerificationMarker('unverified')
+          setGuardState({ kind: 'unavailable' })
           return res
         }
 
@@ -306,10 +294,9 @@ function AuthSessionGuard({ children }: { children: ReactNode }) {
         }
         latestCompletedFetchSeqRef.current = reqSeq
         lastVerifiedPayloadRef.current = null
-        if (hasUnrevokedPriorAuthOrOutage()) {
-          setAuthVerificationMarker('unverified')
-          setGuardState({ kind: 'unavailable' })
-        }
+        // Unknown/unverified session state must remain ambiguous even on a fresh tab with no prior marker
+        setAuthVerificationMarker('unverified')
+        setGuardState({ kind: 'unavailable' })
         throw err
       }
     }

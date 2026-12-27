@@ -2151,6 +2151,62 @@ test.describe('Stage 1B — Server-Enforced Session Revocation & Cross-Tab Integ
       expect(afterStaleSnap.keys['wishbloom-draft::anon']).toBeUndefined()
       await expect(page.getByTestId('recipient-name-input')).toHaveValue('Persistent R7 Account Draft')
 
+      // 5b. Stage 1C-R8: A fresh tab sharing valid session cookies (no sessionStorage marker)
+      //     whose initial /api/auth/session request fails at the network layer MUST remain ambiguous
+      //     (blocking anonymous draft writes) until the server affirmatively verifies the session.
+      const freshTab = await ctx.newPage()
+      let freshTabMode: 'network-error' | 'ok' = 'network-error'
+      let freshTabDraftWrites = 0
+      let freshTabPublishes = 0
+      try {
+        await freshTab.route('**/api/drafts', async (route) => {
+          if (freshTabMode !== 'ok' && route.request().method() === 'POST') {
+            freshTabDraftWrites += 1
+          }
+          await route.continue()
+        })
+        await freshTab.route('**/api/wishblooms', async (route) => {
+          if (freshTabMode !== 'ok' && route.request().method() === 'POST') {
+            freshTabPublishes += 1
+          }
+          await route.continue()
+        })
+        await freshTab.route('**/api/auth/session', async (route) => {
+          if (route.request().method() === 'GET' && freshTabMode === 'network-error') {
+            await route.abort('failed')
+            return
+          }
+          await route.continue()
+        })
+
+        await freshTab.goto('/create', { waitUntil: 'domcontentloaded' })
+        await expect(freshTab.getByTestId('recipient-name-input')).toBeVisible({ timeout: 15000 })
+        await freshTab.getByTestId('recipient-name-input').fill('Fresh Tab Outage Attempt')
+        await freshTab.waitForTimeout(2300)
+
+        const freshOutageSnap = await readDraftKeys(freshTab)
+        expect(freshOutageSnap.authMarker).toBe('unverified')
+        expect(freshOutageSnap.keys[acctDraftKey]).toContain('Persistent R7 Account Draft')
+        expect(freshOutageSnap.keys['wishbloom-draft::anon']).toBeUndefined()
+        expect(freshOutageSnap.keys['wishbloom-storage::anon']).toBeUndefined()
+        expect(freshTabDraftWrites).toBe(0)
+        expect(freshTabPublishes).toBe(0)
+
+        // Successful recovery in fresh tab restores Account A's exact draft
+        freshTabMode = 'ok'
+        const freshRecStatus = await freshTab.evaluate(() => fetch('/api/auth/session').then((r) => r.status))
+        expect(freshRecStatus).toBe(200)
+        await expect(freshTab.getByTestId('recipient-name-input')).toHaveValue('Persistent R7 Account Draft', { timeout: 15000 })
+        const freshRecoveredSnap = await readDraftKeys(freshTab)
+        expect(freshRecoveredSnap.authMarker).toBe('active')
+        expect(freshRecoveredSnap.keys[acctDraftKey]).toContain('Persistent R7 Account Draft')
+        expect(freshRecoveredSnap.keys['wishbloom-draft::anon']).toBeUndefined()
+        expect(freshRecoveredSnap.keys['wishbloom-storage::anon']).toBeUndefined()
+      } finally {
+        await freshTab.unrouteAll({ behavior: 'ignoreErrors' }).catch(() => {})
+        await freshTab.close()
+      }
+
       // 6. Confirmed sign-out clears marker & drafts; fresh login to User B works cleanly
       await Promise.all([
         page.waitForURL((u) => u.pathname === '/', { timeout: 15000, waitUntil: 'domcontentloaded' }),

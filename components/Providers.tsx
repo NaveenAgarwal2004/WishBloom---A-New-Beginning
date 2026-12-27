@@ -105,10 +105,59 @@ function AuthSessionGuard({ children }: { children: ReactNode }) {
     tick: 0,
     revokedFallbackObject: undefined,
   })
+  const [sessionRefreshUnavailable, setSessionRefreshUnavailable] = useState(false)
   const latestDataRef = useRef<RawSessionShape | null | undefined>(undefined)
   const latestTagRef = useRef<string | undefined>(undefined)
   const latestScopeRef = useRef<StorageScope>('loading')
   const latestSessionObservedAtRef = useRef<number>(0)
+
+  useEffect(() => {
+    if (typeof window === 'undefined' || typeof window.fetch !== 'function') {
+      return
+    }
+    const origFetch = window.fetch.bind(window)
+    const wrappedFetch: typeof window.fetch = async (input, init) => {
+      const url =
+        typeof input === 'string'
+          ? input
+          : input instanceof Request
+            ? input.url
+            : String(input)
+      const isSessionGet =
+        url.includes('/api/auth/session') &&
+        (!init?.method || init.method.toUpperCase() === 'GET')
+
+      if (!isSessionGet) {
+        return origFetch(input, init)
+      }
+
+      try {
+        const res = await origFetch(input, init)
+        if (!res.ok) {
+          const hadActiveAuth =
+            latestScopeRef.current.startsWith('acct_') &&
+            (!latestTagRef.current || !isClientSessionTagRevoked(latestTagRef.current))
+          setSessionRefreshUnavailable(hadActiveAuth)
+        } else {
+          setSessionRefreshUnavailable(false)
+        }
+        return res
+      } catch (err) {
+        const hadActiveAuth =
+          latestScopeRef.current.startsWith('acct_') &&
+          (!latestTagRef.current || !isClientSessionTagRevoked(latestTagRef.current))
+        setSessionRefreshUnavailable(hadActiveAuth)
+        throw err
+      }
+    }
+
+    window.fetch = wrappedFetch
+    return () => {
+      if (window.fetch === wrappedFetch) {
+        window.fetch = origFetch
+      }
+    }
+  }, [])
 
   const rawData = rawSession.data as RawSessionShape | null | undefined
   const currentTag = typeof rawData?.sessionTag === 'string' ? rawData.sessionTag : undefined
@@ -123,7 +172,19 @@ function AuthSessionGuard({ children }: { children: ReactNode }) {
     return false
   }, [rawData, currentTag, suppressionState])
 
+  const shouldPreserveAmbiguousScope =
+    sessionRefreshUnavailable &&
+    !shouldSuppressSession &&
+    rawSession.status !== 'authenticated'
+
   const guardedContextValue = useMemo(() => {
+    if (shouldPreserveAmbiguousScope) {
+      return {
+        data: { authError: 'SESSION_VERIFICATION_UNAVAILABLE' },
+        status: 'unauthenticated' as const,
+        update: rawSession.update,
+      }
+    }
     if (!shouldSuppressSession) {
       return rawSession
     }
@@ -132,7 +193,7 @@ function AuthSessionGuard({ children }: { children: ReactNode }) {
       status: 'unauthenticated' as const,
       update: rawSession.update,
     }
-  }, [rawSession, shouldSuppressSession])
+  }, [rawSession, shouldSuppressSession, shouldPreserveAmbiguousScope])
 
   const sessionData = guardedContextValue.data as SessionScopeInput | null | undefined
   const effectiveStatus =

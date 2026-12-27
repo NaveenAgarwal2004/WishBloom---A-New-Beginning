@@ -242,9 +242,11 @@ async function handleNextAuthRequest(request: Request, context: RouteContext): P
       return buildSessionChangedResponse()
     }
 
+    const edgeUnavailable = request.headers.get('x-wb-edge-verification') === 'unavailable'
+
     // Fail closed without clearing cookies when cryptographic session/floor
-    // verification is temporarily unavailable.
-    if (selected.kind === 'verification_unavailable') {
+    // verification is temporarily unavailable (at Edge or Node).
+    if (edgeUnavailable || selected.kind === 'verification_unavailable') {
       const headers = new Headers(AUTH_NO_CACHE_HEADERS)
       headers.set('Content-Type', 'application/json')
       for (const [k, v] of Object.entries(NO_CACHE_HEADERS)) {
@@ -277,7 +279,11 @@ async function handleNextAuthRequest(request: Request, context: RouteContext): P
     }
   }
 
-  if (action === 'session' && selected.kind === 'verification_unavailable') {
+  if (
+    action === 'session' &&
+    (request.headers.get('x-wb-edge-verification') === 'unavailable' ||
+      selected.kind === 'verification_unavailable')
+  ) {
     const headers = new Headers(AUTH_NO_CACHE_HEADERS)
     headers.set('Content-Type', 'application/json')
     return new Response(
@@ -470,7 +476,51 @@ async function handleNextAuthRequest(request: Request, context: RouteContext): P
     }
 
     // Only clear the exact revoked session cookie group after MongoDB revocation succeeded.
-    // Failed CSRF checks or unexpected signout outcomes drop all Set-Cookie clears cleanly.
+    // If a verified session was present on sign-out, require explicit revocation confirmation
+    // rather than returning a false HTTP 200 success.
+    const rawBody = await response.text().catch(() => '')
+    let parsedBody: Record<string, unknown> | null = null
+    if (rawBody) {
+      try {
+        const candidate = JSON.parse(rawBody)
+        if (candidate && typeof candidate === 'object' && !Array.isArray(candidate)) {
+          parsedBody = candidate as Record<string, unknown>
+        }
+      } catch {
+        parsedBody = null
+      }
+    }
+
+    if (selected.kind === 'selected' && trace.signout?.status !== 'revoked') {
+      const headers = buildFilteredResponseHeaders(response.headers, {
+        dropSessionCookies: true,
+      })
+      for (const [k, v] of Object.entries(NO_CACHE_HEADERS)) {
+        headers.set(k, v)
+      }
+      const isCsrfFailure =
+        typeof parsedBody?.url === 'string' && /csrf=|error=/i.test(parsedBody.url)
+      if (isCsrfFailure) {
+        return new Response(
+          JSON.stringify({
+            success: false,
+            code: 'CSRF_FAILED',
+            error: 'Sign-out security token expired or did not match. Please retry signing out.',
+          }),
+          { status: 403, headers }
+        )
+      }
+      return new Response(
+        JSON.stringify({
+          success: false,
+          code: 'SIGNOUT_REVOCATION_UNAVAILABLE',
+          error:
+            'Unable to complete secure sign-out because session revocation was not confirmed. Please try again.',
+        }),
+        { status: 503, headers }
+      )
+    }
+
     const canClearSelectedGroup =
       trace.signout?.status === 'revoked' && selected.kind === 'selected'
     const clearHeaders = canClearSelectedGroup
@@ -481,7 +531,21 @@ async function handleNextAuthRequest(request: Request, context: RouteContext): P
       dropSessionCookies: true,
       extraSetCookies: clearHeaders,
     })
-    return new Response(response.body, {
+    if (parsedBody) {
+      return new Response(
+        JSON.stringify({
+          ...parsedBody,
+          success: true,
+          revoked: trace.signout?.status === 'revoked',
+        }),
+        {
+          status: response.status,
+          statusText: response.statusText,
+          headers,
+        }
+      )
+    }
+    return new Response(rawBody, {
       status: response.status,
       statusText: response.statusText,
       headers,

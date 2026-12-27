@@ -41,15 +41,63 @@ function isStaticOrPublicAsset(pathname: string): boolean {
   )
 }
 
-function buildNextResponseWithCookie(req: NextRequest, forwardedCookie: string | null): NextResponse {
-  if (forwardedCookie === null) {
+const EDGE_VERIFICATION_HEADER = 'x-wb-edge-verification'
+const PROTECTED_OR_MIXED_API_PREFIXES = [
+  '/api/drafts',
+  '/api/wishblooms',
+  '/api/user',
+  '/api/admin',
+  '/api/blog',
+  '/api/email',
+  '/api/upload',
+]
+
+function isProtectedOrMixedApi(pathname: string): boolean {
+  return PROTECTED_OR_MIXED_API_PREFIXES.some(
+    (prefix) => pathname === prefix || pathname.startsWith(`${prefix}/`)
+  )
+}
+
+function buildEdgeUnavailableResponse(isSignOut: boolean): NextResponse {
+  const body = isSignOut
+    ? {
+        success: false,
+        code: 'SIGNOUT_REVOCATION_UNAVAILABLE',
+        error:
+          'Unable to complete secure sign-out because session verification is unavailable. Please try again.',
+      }
+    : {
+        error: 'Session verification unavailable',
+        code: 'SESSION_VERIFICATION_UNAVAILABLE',
+      }
+
+  const res = NextResponse.json(body, { status: 503 })
+  res.headers.set('Cache-Control', 'no-store, no-cache, must-revalidate, proxy-revalidate')
+  res.headers.set('Pragma', 'no-cache')
+  res.headers.set('Expires', '0')
+  res.headers.set('Vary', 'Cookie, Authorization')
+  return res
+}
+
+function buildNextResponseWithCookie(
+  req: NextRequest,
+  forwardedCookie: string | null,
+  edgeVerificationUnavailable = false
+): NextResponse {
+  if (forwardedCookie === null && !edgeVerificationUnavailable && !req.headers.has(EDGE_VERIFICATION_HEADER)) {
     return NextResponse.next()
   }
   const requestHeaders = new Headers(req.headers)
-  if (forwardedCookie) {
-    requestHeaders.set('cookie', forwardedCookie)
-  } else {
-    requestHeaders.delete('cookie')
+  requestHeaders.delete(EDGE_VERIFICATION_HEADER)
+  if (edgeVerificationUnavailable) {
+    requestHeaders.set(EDGE_VERIFICATION_HEADER, 'unavailable')
+  }
+  if (forwardedCookie !== null) {
+    if (forwardedCookie) {
+      requestHeaders.set('cookie', forwardedCookie)
+    } else {
+      requestHeaders.delete('cookie')
+    }
   }
   return NextResponse.next({ request: { headers: requestHeaders } })
 }
@@ -71,6 +119,15 @@ export default async function middleware(req: NextRequest) {
     decodeToken: ({ token, secret: key }) => decode({ token, secret: key }),
   })
 
+  if (selected.kind === 'verification_unavailable') {
+    if (pathname === '/api/auth/signout' && req.method === 'POST') {
+      return buildEdgeUnavailableResponse(true)
+    }
+    if (pathname === '/api/auth/session' || isProtectedOrMixedApi(pathname)) {
+      return buildEdgeUnavailableResponse(false)
+    }
+  }
+
   // Forward ONLY a cryptographically verified, non-superseded winning session token
   // internally to Node API routes and SSR. Unverified, unreadable, or superseded
   // candidates must never be forwarded as NextAuth's session cookie.
@@ -84,8 +141,10 @@ export default async function middleware(req: NextRequest) {
           secure: isSecure,
         })
 
+  const edgeUnavailable = selected.kind === 'verification_unavailable'
+
   if (pathname.startsWith('/api')) {
-    return buildNextResponseWithCookie(req, forwardedCookie)
+    return buildNextResponseWithCookie(req, forwardedCookie, edgeUnavailable)
   }
 
   const isProtectedRoute = protectedRoutes.some((route) => pathname.startsWith(route))
@@ -97,7 +156,7 @@ export default async function middleware(req: NextRequest) {
     return NextResponse.redirect(signInUrl)
   }
 
-  const res = buildNextResponseWithCookie(req, forwardedCookie)
+  const res = buildNextResponseWithCookie(req, forwardedCookie, edgeUnavailable)
   if (isProtectedRoute) {
     res.headers.set('Cache-Control', 'no-store, no-cache, must-revalidate, proxy-revalidate')
     res.headers.set('Vary', 'Cookie, Authorization')

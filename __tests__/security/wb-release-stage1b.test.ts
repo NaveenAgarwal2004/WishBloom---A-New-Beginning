@@ -1231,5 +1231,117 @@ describe('Stage 1B — Server-Enforced Session Revocation & Authentication Integ
     expect(unreadableMwRes.headers.get('x-middleware-request-cookie') || '').not.toContain(
       'next-auth.session-token'
     )
+
+    // Stage 1C-R6: Cross-runtime (Edge-only, Node-only, simultaneous) verification failures & recovery
+    // A) Edge-only failure: middleware returns 503 directly for signout, session, and protected/mixed APIs,
+    //    while anonymous requests without session cookies still pass through cleanly.
+    const origSubtleR6 = Object.getOwnPropertyDescriptor(globalThis.crypto, 'subtle')
+    Object.defineProperty(globalThis.crypto, 'subtle', {
+      configurable: true,
+      value: undefined,
+    })
+    try {
+      const edgeSignOutRes = await edgeMiddleware(
+        new NextRequest('https://wishblooms.in/api/auth/signout', {
+          method: 'POST',
+          headers: { cookie: `${nameB}=${jwtB}; ${floorB}=${floorBVal}` },
+        })
+      )
+      expect(edgeSignOutRes.status).toBe(503)
+      expect((await edgeSignOutRes.json()).code).toBe('SIGNOUT_REVOCATION_UNAVAILABLE')
+      expect(edgeSignOutRes.headers.getSetCookie()).toEqual([])
+
+      const edgeMixedApiRes = await edgeMiddleware(
+        new NextRequest('https://wishblooms.in/api/wishblooms', {
+          method: 'POST',
+          headers: { cookie: `${nameB}=${jwtB}; ${floorB}=${floorBVal}` },
+        })
+      )
+      expect(edgeMixedApiRes.status).toBe(503)
+      expect((await edgeMixedApiRes.json()).code).toBe('SESSION_VERIFICATION_UNAVAILABLE')
+
+      // Anonymous guest creation (no session cookies) is NOT blocked even if SubtleCrypto is unavailable
+      const anonPassRes = await edgeMiddleware(
+        new NextRequest('https://wishblooms.in/api/wishblooms', { method: 'POST' })
+      )
+      expect(anonPassRes.status).toBe(200)
+    } finally {
+      if (origSubtleR6) {
+        Object.defineProperty(globalThis.crypto, 'subtle', origSubtleR6)
+      } else {
+        delete (globalThis.crypto as { subtle?: unknown }).subtle
+      }
+    }
+
+    // B) Edge-unavailable header propagation to Node (Node SubtleCrypto healthy) still fails closed 503
+    const nodePropSignOut = await authPost(
+      new Request('https://wishblooms.in/api/auth/signout', {
+        method: 'POST',
+        headers: {
+          cookie: `${nameB}=${jwtB}; ${floorB}=${floorBVal}`,
+          'content-type': 'application/x-www-form-urlencoded',
+          'x-wb-edge-verification': 'unavailable',
+        },
+        body: `csrfToken=ok&json=true&expectedSessionTag=${tagB}`,
+      }),
+      { params: Promise.resolve({ nextauth: ['signout'] }) }
+    )
+    expect(nodePropSignOut.status).toBe(503)
+    expect((await nodePropSignOut.json()).code).toBe('SIGNOUT_REVOCATION_UNAVAILABLE')
+    expect(nodePropSignOut.headers.getSetCookie()).toEqual([])
+
+    // Spoofed x-wb-edge-verification header on an incoming client request is stripped by middleware
+    const spoofedRes = await edgeMiddleware(
+      new NextRequest('https://wishblooms.in/api/auth/session', {
+        headers: {
+          cookie: `${nameB}=${jwtB}; ${floorB}=${floorBVal}`,
+          'x-wb-edge-verification': 'unavailable',
+        },
+      })
+    )
+    expect(spoofedRes.headers.get('x-middleware-request-x-wb-edge-verification')).toBeNull()
+
+    // C) Unconfirmed Node sign-out (NextAuth returns 200 without invoking revocation) fails closed 503
+    simulatedNextAuthResponse = async () =>
+      new Response(JSON.stringify({ url: 'https://wishblooms.in/' }), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' },
+      })
+    const unconfirmedNodeSignOut = await sendSignOut(
+      `${nameB}=${jwtB}; ${floorB}=${floorBVal}`,
+      `csrfToken=ok&json=true&expectedSessionTag=${tagB}`
+    )
+    expect(unconfirmedNodeSignOut.status).toBe(503)
+    expect((await unconfirmedNodeSignOut.json()).code).toBe('SIGNOUT_REVOCATION_UNAVAILABLE')
+    expect(unconfirmedNodeSignOut.headers.getSetCookie()).toEqual([])
+
+    // D) Recovery: when SubtleCrypto is healthy and revocation succeeds, sign-out returns 200 with revoked:true
+    simulatedNextAuthResponse = async () => {
+      await authOptions.events?.signOut?.({ token: { sid: sidB } } as never)
+      return new Response(JSON.stringify({ url: 'https://wishblooms.in/' }), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' },
+      })
+    }
+    const recoveredSignOut = await sendSignOut(
+      `${nameB}=${jwtB}; ${floorB}=${floorBVal}`,
+      `csrfToken=ok&json=true&expectedSessionTag=${tagB}`
+    )
+    expect(recoveredSignOut.status).toBe(200)
+    expect(await recoveredSignOut.json()).toEqual({
+      url: 'https://wishblooms.in/',
+      success: true,
+      revoked: true,
+    })
+    expect(recoveredSignOut.headers.getSetCookie().some((c) => c.startsWith(`${nameB}=; Max-Age=0`))).toBe(true)
+
+    // E) Session-refresh failure authError resolves storage scope to 'ambiguous', never 'anonymous'
+    const { resolveSessionStorageScope } = await import('@/lib/local-draft-storage')
+    expect(
+      resolveSessionStorageScope(
+        { authError: 'SESSION_VERIFICATION_UNAVAILABLE' },
+        'unauthenticated'
+      )
+    ).toBe('ambiguous')
   })
 })

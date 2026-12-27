@@ -606,10 +606,13 @@ describe('WB-001-R2: Browser-Local Draft Privacy & CI Safeguards', () => {
       const origFetch = global.fetch
       const signoutFetchMock = jest.fn<typeof fetch>(
         async () =>
-          new Response(JSON.stringify({ url: 'http://localhost:3000/' }), {
-            status: 200,
-            headers: { 'Content-Type': 'application/json' },
-          })
+          new Response(
+            JSON.stringify({ url: 'http://localhost:3000/', success: true, revoked: true }),
+            {
+              status: 200,
+              headers: { 'Content-Type': 'application/json' },
+            }
+          )
       )
       global.fetch = signoutFetchMock
 

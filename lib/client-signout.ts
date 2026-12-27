@@ -289,7 +289,13 @@ export async function executeVerifiedSignOut(
       }
     }
 
-    const data = payload as { success?: unknown; code?: unknown; url?: unknown; error?: unknown }
+    const data = payload as {
+      success?: unknown
+      revoked?: unknown
+      code?: unknown
+      url?: unknown
+      error?: unknown
+    }
     if (data.success === false || data.code === 'SIGNOUT_REVOCATION_UNAVAILABLE') {
       return {
         ok: false,
@@ -313,6 +319,15 @@ export async function executeVerifiedSignOut(
         error: isCsrfRedirect
           ? 'Sign-out security token expired or did not match. Please retry signing out.'
           : 'Server did not confirm sign-out completion. Please retry signing out.',
+      }
+    }
+
+    if (data.success !== true || data.revoked !== true) {
+      return {
+        ok: false,
+        code: 'REVOCATION_FAILED',
+        status: response.status,
+        error: DEFAULT_FAILURE_MESSAGE,
       }
     }
 

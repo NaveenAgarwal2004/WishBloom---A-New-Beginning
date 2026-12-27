@@ -29,6 +29,7 @@ export interface SessionScopeUser {
 
 export interface SessionScopeInput {
   user?: SessionScopeUser | null
+  authError?: string | null
 }
 
 /**
@@ -153,6 +154,10 @@ export function resolveSessionStorageScope(
 ): StorageScope {
   if (status === 'loading') {
     return 'loading'
+  }
+
+  if (typeof session?.authError === 'string' && session.authError.trim().length > 0) {
+    return 'ambiguous'
   }
 
   const user = session?.user

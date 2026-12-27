@@ -1067,6 +1067,7 @@ test.describe('Stage 1B — Server-Enforced Session Revocation & Cross-Tab Integ
               await tab2.evaluate(() => {
                 Object.defineProperty(document, 'visibilityState', { value: 'visible', configurable: true })
                 document.dispatchEvent(new Event('visibilitychange'))
+                window.dispatchEvent(new Event('focus'))
               })
             }
             return capturedSessionGet

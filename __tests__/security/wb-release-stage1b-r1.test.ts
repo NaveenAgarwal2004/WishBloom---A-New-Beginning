@@ -414,13 +414,32 @@ describe('Stage 1B-R1: Email Identifier Privacy, Sign-Out Verification & Cross-T
       expect(resCrossOrigin.ok).toBe(false)
       if (!resCrossOrigin.ok) expect(resCrossOrigin.code).toBe('AMBIGUOUS_RESPONSE')
 
-      // 7) Recovery & retry with fresh CSRF succeeds
+      // 6b) HTTP 200 without explicit server-side revoked:true MUST fail closed
+      const resUnconfirmed = await executeVerifiedSignOut({
+        baseOrigin: 'http://localhost:3000',
+        expectedSessionTag: '0123456789abcdef',
+        getCsrfToken: async () => 'csrf-unconfirmed',
+        fetchImpl: jest.fn(
+          async () =>
+            new Response(JSON.stringify({ url: 'http://localhost:3000/' }), {
+              status: 200,
+              headers: { 'Content-Type': 'application/json' },
+            })
+        ) as unknown as typeof fetch,
+      })
+      expect(resUnconfirmed.ok).toBe(false)
+      if (!resUnconfirmed.ok) expect(resUnconfirmed.code).toBe('REVOCATION_FAILED')
+
+      // 7) Recovery & retry with fresh CSRF and explicit server revocation confirmation succeeds
       const retryFetch = jest.fn(
         async () =>
-          new Response(JSON.stringify({ url: 'http://localhost:3000/' }), {
-            status: 200,
-            headers: { 'Content-Type': 'application/json' },
-          })
+          new Response(
+            JSON.stringify({ url: 'http://localhost:3000/', success: true, revoked: true }),
+            {
+              status: 200,
+              headers: { 'Content-Type': 'application/json' },
+            }
+          )
       )
       const resOk = await executeVerifiedSignOut({
         baseOrigin: 'http://localhost:3000',

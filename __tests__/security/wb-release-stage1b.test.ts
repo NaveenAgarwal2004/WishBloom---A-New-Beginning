@@ -1026,7 +1026,7 @@ describe('Stage 1B — Server-Enforced Session Revocation & Authentication Integ
         decodeToken: ({ token, secret: key }) => decode({ token, secret: key }),
         nowMs,
       })
-      expect(noCryptoSel.kind).toBe('unreadable')
+      expect(noCryptoSel.kind).toBe('verification_unavailable')
     } finally {
       if (origSubtle) {
         Object.defineProperty(globalThis.crypto, 'subtle', origSubtle)
@@ -1139,5 +1139,97 @@ describe('Stage 1B — Server-Enforced Session Revocation & Authentication Integ
     expect(cbCookies.some((c) => c.startsWith(`${floorB}=v1.${issuedB}.`) && c.includes('; Secure'))).toBe(true)
     expect(cbCookies.some((c) => c.startsWith(`${nameA}=; Max-Age=0`))).toBe(true)
     expect(cbCookies.some((c) => c.startsWith(`${floorA}=; Max-Age=0`))).toBe(true)
+
+    // Stage 1C-R5: When session-floor cryptographic verification is unavailable,
+    // middleware must NOT forward any unverified session candidate as next-auth.session-token,
+    // protected APIs/SSR must deny authenticated access without DB mutations, and
+    // /api/auth/session + /api/auth/signout must fail closed (503) preserving cookies.
+    const { default: edgeMiddleware } = await import('@/middleware')
+    const { NextRequest } = await import('next/server')
+
+    const origSubtleR5 = Object.getOwnPropertyDescriptor(globalThis.crypto, 'subtle')
+    Object.defineProperty(globalThis.crypto, 'subtle', {
+      configurable: true,
+      value: undefined,
+    })
+    let r5HandlerCalls = 0
+    simulatedNextAuthResponse = async () => {
+      r5HandlerCalls += 1
+      return new Response(JSON.stringify({ user: { id: 'u1' } }), { status: 200 })
+    }
+    try {
+      const candidateCookieHeader = `${nameA}=${jwtA}; ${floorB}=${floorBVal}`
+
+      // 1. Middleware on protected API (/api/drafts) must strip next-auth.session-token
+      const apiReq = new NextRequest('https://wishblooms.in/api/drafts', {
+        headers: { cookie: candidateCookieHeader },
+      })
+      const apiMwRes = await edgeMiddleware(apiReq)
+      const forwardedApiCookie = apiMwRes.headers.get('x-middleware-request-cookie') || ''
+      expect(forwardedApiCookie).not.toContain('next-auth.session-token')
+
+      // Downstream protected API receives no forwarded session token -> 401 and zero DB mutations
+      currentSession = null
+      const draftCountBefore = draftDocs.length
+      const blockedDraftGet = await listDrafts(
+        makeRequest('/api/drafts', { headers: { cookie: forwardedApiCookie } })
+      )
+      expect(blockedDraftGet.status).toBe(401)
+      currentSession = null
+      const blockedDraftPost = await saveDraft(
+        makeRequest('/api/drafts', {
+          method: 'POST',
+          headers: { cookie: forwardedApiCookie },
+          body: { recipientName: 'Should Not Persist' },
+        })
+      )
+      expect(blockedDraftPost.status).toBe(401)
+      expect(draftDocs.length).toBe(draftCountBefore)
+
+      // 2. Middleware on protected SSR (/dashboard) must redirect to /auth/signin
+      const ssrReq = new NextRequest('https://wishblooms.in/dashboard', {
+        headers: { cookie: candidateCookieHeader },
+      })
+      const ssrMwRes = await edgeMiddleware(ssrReq)
+      expect(ssrMwRes.status).toBe(307)
+      expect(ssrMwRes.headers.get('location')).toContain('/auth/signin?callbackUrl=%2Fdashboard')
+
+      // 3. GET /api/auth/session returns 503 SESSION_VERIFICATION_UNAVAILABLE without clearing cookies
+      const unavailSessRes = await authGet(
+        new Request('https://wishblooms.in/api/auth/session', {
+          headers: { cookie: candidateCookieHeader },
+        }),
+        { params: Promise.resolve({ nextauth: ['session'] }) }
+      )
+      expect(unavailSessRes.status).toBe(503)
+      expect((await unavailSessRes.json()).code).toBe('SESSION_VERIFICATION_UNAVAILABLE')
+      expect(unavailSessRes.headers.getSetCookie()).toEqual([])
+      expect(r5HandlerCalls).toBe(0)
+
+      // 4. POST /api/auth/signout returns 503 SIGNOUT_REVOCATION_UNAVAILABLE without clearing cookies
+      const unavailSignOutRes = await sendSignOut(
+        candidateCookieHeader,
+        `csrfToken=ok&json=true&expectedSessionTag=${tagA}`
+      )
+      expect(unavailSignOutRes.status).toBe(503)
+      expect((await unavailSignOutRes.json()).code).toBe('SIGNOUT_REVOCATION_UNAVAILABLE')
+      expect(unavailSignOutRes.headers.getSetCookie()).toEqual([])
+      expect(r5HandlerCalls).toBe(0)
+    } finally {
+      if (origSubtleR5) {
+        Object.defineProperty(globalThis.crypto, 'subtle', origSubtleR5)
+      } else {
+        delete (globalThis.crypto as { subtle?: unknown }).subtle
+      }
+    }
+
+    // Also verify genuinely unreadable JWT (with SubtleCrypto available) is never forwarded by middleware
+    const unreadableReq = new NextRequest('https://wishblooms.in/api/drafts', {
+      headers: { cookie: `${nameA}=not-a-valid-jwe` },
+    })
+    const unreadableMwRes = await edgeMiddleware(unreadableReq)
+    expect(unreadableMwRes.headers.get('x-middleware-request-cookie') || '').not.toContain(
+      'next-auth.session-token'
+    )
   })
 })

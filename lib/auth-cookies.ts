@@ -102,6 +102,12 @@ export type SelectedSessionCookieResult =
       legacyFloorEntries: SessionFloorEntry[]
     }
   | {
+      kind: 'verification_unavailable'
+      allGroups: SessionCookieGroup[]
+      floorEntries: SessionFloorEntry[]
+      legacyFloorEntries: SessionFloorEntry[]
+    }
+  | {
       kind: 'none'
       allGroups: SessionCookieGroup[]
       floorEntries: SessionFloorEntry[]
@@ -550,8 +556,7 @@ export async function selectActiveSessionCookieFromHeader(params: {
   const secret = (params.secret || '').trim()
   if (!secret || cryptoUnavailable) {
     return {
-      kind: 'unreadable',
-      group: candidateGroups[0],
+      kind: 'verification_unavailable',
       allGroups,
       floorEntries,
       legacyFloorEntries,

@@ -242,6 +242,25 @@ async function handleNextAuthRequest(request: Request, context: RouteContext): P
       return buildSessionChangedResponse()
     }
 
+    // Fail closed without clearing cookies when cryptographic session/floor
+    // verification is temporarily unavailable.
+    if (selected.kind === 'verification_unavailable') {
+      const headers = new Headers(AUTH_NO_CACHE_HEADERS)
+      headers.set('Content-Type', 'application/json')
+      for (const [k, v] of Object.entries(NO_CACHE_HEADERS)) {
+        headers.set(k, v)
+      }
+      return new Response(
+        JSON.stringify({
+          success: false,
+          code: 'SIGNOUT_REVOCATION_UNAVAILABLE',
+          error:
+            'Unable to complete secure sign-out because session verification is unavailable. Please try again.',
+        }),
+        { status: 503, headers }
+      )
+    }
+
     // Whenever any session cookie exists on sign-out, strictly require a decryptable
     // non-superseded session token with a valid `sid` tag matching `expectedSessionTag`.
     if (selected.kind === 'unreadable' || selected.kind === 'superseded') {
@@ -256,6 +275,18 @@ async function handleNextAuthRequest(request: Request, context: RouteContext): P
         return buildSessionChangedResponse()
       }
     }
+  }
+
+  if (action === 'session' && selected.kind === 'verification_unavailable') {
+    const headers = new Headers(AUTH_NO_CACHE_HEADERS)
+    headers.set('Content-Type', 'application/json')
+    return new Response(
+      JSON.stringify({
+        error: 'Session verification unavailable',
+        code: 'SESSION_VERIFICATION_UNAVAILABLE',
+      }),
+      { status: 503, headers }
+    )
   }
 
   // Pass the original NextRequest straight into NextAuth (middleware.ts forwards the
@@ -351,7 +382,7 @@ async function handleNextAuthRequest(request: Request, context: RouteContext): P
 
       if (postCheck.status === 'revoked') {
         const clearHeaders =
-          selected.kind !== 'none'
+          selected.kind === 'selected'
             ? buildClearedCookieHeadersForGroup({ group: selected.group, secure: isSecure })
             : buildLegacyFallbackClearHeaders(isSecure)
         const headers = buildFilteredResponseHeaders(response.headers, {

@@ -56,6 +56,8 @@ export const DEFAULT_AUTH_COLLECTIONS = {
 export const ACCOUNTS_PROVIDER_UNIQUE_INDEX_NAME =
   'accounts_provider_providerAccountId_unique'
 
+export const BINARY_COLLATION = { locale: 'simple' } as const
+
 export interface AccountsIndexSpec {
   name?: string
   unique?: boolean
@@ -342,7 +344,7 @@ export function WishBloomMongoDBAdapter(
       const { A, U } = await getCollections()
       await assertAccountsProviderUniqueIndex(A)
 
-      const matches = await A.find(key).limit(2).toArray()
+      const matches = await A.find(key, { collation: BINARY_COLLATION }).limit(2).toArray()
       if (matches.length === 0) return null
       if (matches.length > 1) {
         throw new AccountBindingConflictError(
@@ -427,7 +429,7 @@ export function WishBloomMongoDBAdapter(
           throw error
         }
 
-        const existingMatches = await A.find(key).limit(2).toArray()
+        const existingMatches = await A.find(key, { collation: BINARY_COLLATION }).limit(2).toArray()
         if (existingMatches.length > 1) {
           throw new AccountBindingConflictError(
             'Ambiguous duplicate account bindings detected for provider identity.'
@@ -464,7 +466,7 @@ export function WishBloomMongoDBAdapter(
         provider_providerAccountId?.providerAccountId
       )
       const { A } = await getCollections()
-      const account = await A.findOneAndDelete(key)
+      const account = await A.findOneAndDelete(key, { collation: BINARY_COLLATION })
       return account ? from<AdapterAccount>(account) : undefined
     },
 

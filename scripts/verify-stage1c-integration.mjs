@@ -1194,6 +1194,7 @@ async function main() {
     })
     const {
       ACCOUNTS_PROVIDER_UNIQUE_INDEX_NAME,
+      BINARY_COLLATION,
       AccountBindingConflictError,
       AccountIndexUnavailableError,
       InvalidAccountReferenceError,
@@ -1344,16 +1345,69 @@ async function main() {
     await accountsCol.dropIndex(ACCOUNTS_PROVIDER_UNIQUE_INDEX_NAME)
     await accountsCol.createIndex(
       { provider: 1, providerAccountId: 1 },
-      { unique: true, name: ACCOUNTS_PROVIDER_UNIQUE_INDEX_NAME }
+      {
+        unique: true,
+        name: ACCOUNTS_PROVIDER_UNIQUE_INDEX_NAME,
+        collation: BINARY_COLLATION,
+      }
     )
     assert(
       (await adapter.getUserByAccount(sameOwnerKey)).id === user1.id,
       'accounts index recovery failed'
     )
+
+    // Non-binary collection default collation + explicit binary unique index regression:
+    // proves lookups, conflict reconciliation, and unlinking use binary collation and keep case-distinct IDs separate.
+    const ciColName = 'accounts_ci_collation_test'
+    await db.dropCollection(ciColName).catch(() => {})
+    await db.createCollection(ciColName, { collation: { locale: 'en', strength: 2 } })
+    const ciCol = db.collection(ciColName)
+    await ciCol.createIndex(
+      { provider: 1, providerAccountId: 1 },
+      {
+        unique: true,
+        name: ACCOUNTS_PROVIDER_UNIQUE_INDEX_NAME,
+        collation: BINARY_COLLATION,
+      }
+    )
+    const ciAdapter = WishBloomMongoDBAdapter(Promise.resolve(mongoClient), {
+      databaseName: dbName,
+      collections: { Accounts: ciColName },
+    })
+    const upperKey = { provider: 'google', providerAccountId: 'Sub-Case-ABC' }
+    const lowerKey = { provider: 'google', providerAccountId: 'sub-case-abc' }
+    await ciAdapter.linkAccount({ userId: user1.id, type: 'oauth', ...upperKey })
+    await ciAdapter.linkAccount({ userId: user2.id, type: 'oauth', ...lowerKey })
+    assert((await ciAdapter.getUserByAccount(upperKey)).id === user1.id, 'binary lookup upper mismatch')
+    assert((await ciAdapter.getUserByAccount(lowerKey)).id === user2.id, 'binary lookup lower mismatch')
+    // Idempotent retry on upperKey succeeds for user1; conflict for user2 fails without altering lowerKey
+    assert((await ciAdapter.linkAccount({ userId: user1.id, type: 'oauth', ...upperKey })).userId === user1.id, 'binary same-owner retry failed')
+    let ciConflict = false
+    try {
+      await ciAdapter.linkAccount({ userId: user2.id, type: 'oauth', ...upperKey })
+    } catch (e) {
+      ciConflict = e instanceof AccountBindingConflictError
+    }
+    assert(ciConflict, 'binary conflict check failed on non-binary collection')
+    // Unlink lowerKey removes ONLY lowerKey, leaving upperKey intact
+    await ciAdapter.unlinkAccount(lowerKey)
+    assert((await ciAdapter.getUserByAccount(lowerKey)) === null, 'binary unlink did not remove lowerKey')
+    assert((await ciAdapter.getUserByAccount(upperKey)).id === user1.id, 'binary unlink removed wrong-case account')
+    // Stored 24-hex string foreign userId fails closed
+    await ciCol.insertOne({ _id: new ObjectId(), userId: user1.id, type: 'oauth', provider: 'google', providerAccountId: 'str-hex-sub' })
+    let strHexRejected = false
+    try {
+      await ciAdapter.getUserByAccount({ provider: 'google', providerAccountId: 'str-hex-sub' })
+    } catch (e) {
+      strHexRejected = e instanceof InvalidAccountReferenceError
+    }
+    assert(strHexRejected, 'stored 24-hex string userId must fail closed')
+    await db.dropCollection(ciColName)
+
     // Cleanup synthetic users
     await accountsCol.deleteMany({ userId: { $in: [new ObjectId(user1.id), new ObjectId(user2.id)] } })
     await usersCol.deleteMany({ _id: { $in: [new ObjectId(user1.id), new ObjectId(user2.id)] } })
-    console.log('✅ Account identity integrity (atomic same/conflict link, bad refs, index fail-closed & recovery) PASSED')
+    console.log('✅ Account identity integrity (atomic same/conflict link, binary collation on non-binary collection, bad refs, index fail-closed & recovery) PASSED')
   } finally {
     await stopProcess(nextServer)
     await proxy.close()

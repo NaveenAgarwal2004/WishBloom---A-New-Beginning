@@ -433,19 +433,25 @@ describe('WB-001 CI Stabilization: Optional Env Validation & DB Isolation', () =
       const { ObjectId } = await import('mongodb')
       const {
         ACCOUNTS_PROVIDER_UNIQUE_INDEX_NAME,
+        BINARY_COLLATION,
         AccountBindingConflictError,
         AccountIndexUnavailableError,
         InvalidAccountReferenceError,
         WishBloomMongoDBAdapter,
       } = await import('@/lib/auth-mongodb-adapter')
+      const { evaluatePreflightReadiness, sanitizeDbError } = await import(
+        '@/scripts/preflight-auth-integrity'
+      )
 
       const collections = new Map<string, Array<Record<string, unknown>>>()
       let selectedDbName: string | null = null
+      const observedCollations: Array<{ op: string; collation?: unknown }> = []
       let accountIndexes: Array<Record<string, unknown>> = [
         {
           name: ACCOUNTS_PROVIDER_UNIQUE_INDEX_NAME,
           unique: true,
           key: { provider: 1, providerAccountId: 1 },
+          collation: { locale: 'simple' },
         },
       ]
       let throwOnIndexRead = false
@@ -493,7 +499,8 @@ describe('WB-001 CI Stabilization: Optional Env Validation & DB Isolation', () =
                   getRows(colName).push({ ...doc })
                   return { insertedId: doc._id }
                 },
-                find(query: Record<string, unknown>) {
+                find(query: Record<string, unknown>, opts?: { collation?: unknown }) {
+                  if (colName === 'accounts') observedCollations.push({ op: 'find', collation: opts?.collation })
                   const found = getRows(colName).filter((d) => matches(d, query))
                   return {
                     limit(n: number) {
@@ -519,7 +526,8 @@ describe('WB-001 CI Stabilization: Optional Env Validation & DB Isolation', () =
                   if (update.$set) Object.assign(row, update.$set)
                   return opts?.returnDocument === 'after' ? { ...row } : before
                 },
-                async findOneAndDelete(query: Record<string, unknown>) {
+                async findOneAndDelete(query: Record<string, unknown>, opts?: { collation?: unknown }) {
+                  if (colName === 'accounts') observedCollations.push({ op: 'findOneAndDelete', collation: opts?.collation })
                   const rows = getRows(colName)
                   const idx = rows.findIndex((d) => matches(d, query))
                   if (idx === -1) return null
@@ -714,6 +722,101 @@ describe('WB-001 CI Stabilization: Optional Env Validation & DB Isolation', () =
       expect(
         (await adapter.unlinkAccount!({ provider: 'google', providerAccountId: 'google-sub-123' }))?.providerAccountId
       ).toBe('google-sub-123')
+
+      // Every accounts find / conflict-reconciliation / unlink call must specify binary collation
+      expect(observedCollations.length).toBeGreaterThanOrEqual(4)
+      for (const entry of observedCollations) {
+        expect(entry.collation).toEqual(BINARY_COLLATION)
+      }
+
+      // Stored 24-hex string foreign userId in accounts fails closed (strict parity with preflight)
+      getRows('accounts').push({
+        _id: new ObjectId(),
+        userId: createdUser.id, // string instead of BSON ObjectId
+        type: 'oauth',
+        provider: 'google',
+        providerAccountId: 'legacy-str-oid-sub',
+      })
+      await expect(
+        adapter.getUserByAccount!({ provider: 'google', providerAccountId: 'legacy-str-oid-sub' })
+      ).rejects.toBeInstanceOf(InvalidAccountReferenceError)
+      await expect(
+        adapter.linkAccount!({
+          userId: createdUser.id,
+          type: 'oauth',
+          provider: 'google',
+          providerAccountId: 'legacy-str-oid-sub',
+        })
+      ).rejects.toBeInstanceOf(InvalidAccountReferenceError)
+      getRows('accounts').pop()
+
+      // Preflight readiness: unresolved DB selection, string-hex userId, and legacy test DB block rollout
+      const cleanAudit = {
+        databaseLabel: 'DB_NAME' as const,
+        inspectionError: null,
+        usersCount: 1,
+        accountsCount: 1,
+        sessionsCount: 0,
+        duplicateAccountGroups: 0,
+        excessDuplicateAccountDocs: 0,
+        stringHexAccountUserIds: 0,
+        malformedAccountUserIds: 0,
+        orphanAccountDocs: 0,
+        missingProviderOrAccountIdDocs: 0,
+        duplicateUserEmailGroups: 0,
+        accountsCollectionCollationBinary: true,
+        accountsUniqueIndexPresent: true,
+        accountsUniqueIndexValid: true,
+        usersEmailUniqueIndexValid: true,
+        wishbloomIdempotencyIndexValid: true,
+        wishbloomUniqueUrlIndexValid: true,
+        draftCreationIdIndexValid: true,
+        authSessionTtlIndexValid: true,
+        emailQuotaTtlIndexValid: true,
+      }
+      expect(
+        evaluatePreflightReadiness({
+          databaseSelectionResolved: false,
+          configuredDbNameIsTest: false,
+          audits: [cleanAudit],
+        }).readyForDeployment
+      ).toBe(false)
+      expect(
+        evaluatePreflightReadiness({
+          databaseSelectionResolved: true,
+          configuredDbNameIsTest: false,
+          audits: [{ ...cleanAudit, stringHexAccountUserIds: 1 }],
+        }).safeToProvisionAccountsUniqueIndex
+      ).toBe(false)
+      expect(
+        evaluatePreflightReadiness({
+          databaseSelectionResolved: true,
+          configuredDbNameIsTest: false,
+          audits: [
+            cleanAudit,
+            { ...cleanAudit, databaseLabel: 'DRIVER_DEFAULT_TEST', usersCount: 1 },
+          ],
+        }).readyForDeployment
+      ).toBe(false)
+      expect(
+        evaluatePreflightReadiness({
+          databaseSelectionResolved: true,
+          configuredDbNameIsTest: false,
+          audits: [cleanAudit],
+        }).readyForDeployment
+      ).toBe(true)
+
+      // Preflight error sanitizer never leaks raw error message / credentials
+      const sanitized = sanitizeDbError(
+        Object.assign(new Error('mongodb+srv://user:SECRET@cluster.invalid/db failed'), {
+          code: 13,
+          codeName: 'Unauthorized',
+        })
+      )
+      expect(sanitized).toEqual({ code: 13, category: 'insufficient_permissions' })
+      expect(JSON.stringify(sanitized)).not.toContain('SECRET')
+      expect(JSON.stringify(sanitized)).not.toContain('cluster.invalid')
+
       await adapter.deleteUser!(createdUser.id)
       expect(await adapter.getUser!(createdUser.id)).toBeNull()
     })

@@ -4,34 +4,194 @@
  * Strictly read-only production preflight for WB-011 authentication identity integrity.
  * Run: npm run db:preflight:auth
  *
- * Outputs ONLY aggregate integer counts, boolean index-health flags, and
- * structural database-selection status. Never writes, merges, deletes, or
- * modifies records, and never prints emails, names, tokens, ObjectIds,
- * hostnames, credentials, or connection strings.
+ * Outputs ONLY aggregate integer counts, boolean index-health flags,
+ * sanitized error codes, and structural database-selection status.
+ * Never writes, merges, deletes, or modifies records, and never prints
+ * emails, names, tokens, ObjectIds, hostnames, credentials, raw error text,
+ * or connection strings.
  */
 
 import 'dotenv/config'
 import { MongoClient, ObjectId } from 'mongodb'
 import { parseMongoConnectionString } from '../lib/mongodb-config'
 import {
+  BINARY_COLLATION,
   DEFAULT_AUTH_COLLECTIONS,
   isValidAccountsProviderUniqueIndex,
   type AccountsIndexSpec,
 } from '../lib/auth-mongodb-adapter'
 
-interface CollectionAudit {
+const SAFE_CODENAME_REGEX = /^[A-Za-z0-9_]{1,64}$/
+const HEX_OBJECT_ID_REGEX = /^[a-f0-9]{24}$/i
+
+export interface SanitizedDbError {
+  code: number | null
+  category: string
+}
+
+export function sanitizeDbError(error: unknown): SanitizedDbError {
+  if (!error || typeof error !== 'object') {
+    return { code: null, category: 'database_operation_failed' }
+  }
+  const err = error as { code?: unknown; codeName?: unknown; name?: unknown }
+  const numericCode = typeof err.code === 'number' && Number.isFinite(err.code) ? err.code : null
+  if (numericCode === 13 || err.codeName === 'Unauthorized') {
+    return { code: 13, category: 'insufficient_permissions' }
+  }
+  if (numericCode === 18 || err.codeName === 'AuthenticationFailed') {
+    return { code: 18, category: 'authentication_failed' }
+  }
+  if (typeof err.codeName === 'string' && SAFE_CODENAME_REGEX.test(err.codeName)) {
+    return { code: numericCode, category: err.codeName }
+  }
+  if (typeof err.name === 'string' && /Timeout|Selection/i.test(err.name)) {
+    return { code: numericCode, category: 'connection_timeout' }
+  }
+  return { code: numericCode, category: 'database_operation_failed' }
+}
+
+function isSimpleOrDefaultCollation(collation?: Record<string, unknown>): boolean {
+  if (collation === undefined) return true
+  if (!collation || typeof collation !== 'object') return false
+  const keys = Object.keys(collation)
+  return keys.length === 0 || (keys.length === 1 && collation.locale === 'simple')
+}
+
+function isValidUsersEmailUniqueIndex(idx: AccountsIndexSpec): boolean {
+  if (idx.unique !== true || idx.sparse === true || idx.hidden === true) return false
+  if (idx.expireAfterSeconds !== undefined) return false
+  if (idx.partialFilterExpression && Object.keys(idx.partialFilterExpression).length > 0) return false
+  if (!isSimpleOrDefaultCollation(idx.collation)) return false
+  const key = idx.key
+  if (!key || typeof key !== 'object') return false
+  const names = Object.keys(key)
+  return names.length === 1 && names[0] === 'email' && key.email === 1
+}
+
+function isValidUniqueUrlIndex(idx: AccountsIndexSpec): boolean {
+  if (idx.name !== 'uniqueUrl_1' || idx.unique !== true) return false
+  if (idx.sparse === true || idx.hidden === true || idx.expireAfterSeconds !== undefined) return false
+  if (idx.partialFilterExpression && Object.keys(idx.partialFilterExpression).length > 0) return false
+  if (!isSimpleOrDefaultCollation(idx.collation)) return false
+  const key = idx.key
+  return Boolean(key && Object.keys(key).length === 1 && key.uniqueUrl === 1)
+}
+
+function isValidTwoKeyStringPartialUniqueIndex(
+  idx: AccountsIndexSpec,
+  expectedName: string,
+  fieldA: string,
+  fieldB: string
+): boolean {
+  if (idx.name !== expectedName || idx.unique !== true) return false
+  if (idx.sparse === true || idx.hidden === true || idx.expireAfterSeconds !== undefined) return false
+  if (!isSimpleOrDefaultCollation(idx.collation)) return false
+  const key = idx.key
+  if (!key || typeof key !== 'object') return false
+  const names = Object.keys(key)
+  if (names.length !== 2 || names[0] !== fieldA || names[1] !== fieldB || key[fieldA] !== 1 || key[fieldB] !== 1) {
+    return false
+  }
+  const partial = idx.partialFilterExpression
+  if (!partial || typeof partial !== 'object') return false
+  const pKeys = Object.keys(partial)
+  if (pKeys.length !== 2) return false
+  const checkTypeString = (entry: unknown) =>
+    Boolean(
+      entry &&
+        typeof entry === 'object' &&
+        !Array.isArray(entry) &&
+        Object.keys(entry as Record<string, unknown>).length === 1 &&
+        (entry as { $type?: unknown }).$type === 'string'
+    )
+  return checkTypeString(partial[fieldA]) && checkTypeString(partial[fieldB])
+}
+
+function isValidTtlIndex(idx: AccountsIndexSpec, expectedName: string): boolean {
+  if (idx.name !== expectedName || idx.expireAfterSeconds !== 0 || idx.hidden === true) return false
+  const key = idx.key
+  return Boolean(key && Object.keys(key).length === 1 && key.expiresAt === 1)
+}
+
+export interface CollectionAudit {
   databaseLabel: 'URI_PATH_DB' | 'DB_NAME' | 'DRIVER_DEFAULT_TEST'
+  inspectionError: SanitizedDbError | null
   usersCount: number
   accountsCount: number
   sessionsCount: number
   duplicateAccountGroups: number
   excessDuplicateAccountDocs: number
+  stringHexAccountUserIds: number
   malformedAccountUserIds: number
   orphanAccountDocs: number
   missingProviderOrAccountIdDocs: number
   duplicateUserEmailGroups: number
+  accountsCollectionCollationBinary: boolean | null
   accountsUniqueIndexPresent: boolean
   accountsUniqueIndexValid: boolean
+  usersEmailUniqueIndexValid: boolean
+  wishbloomIdempotencyIndexValid: boolean
+  wishbloomUniqueUrlIndexValid: boolean
+  draftCreationIdIndexValid: boolean
+  authSessionTtlIndexValid: boolean
+  emailQuotaTtlIndexValid: boolean
+}
+
+export function evaluatePreflightReadiness(params: {
+  databaseSelectionResolved: boolean
+  configuredDbNameIsTest: boolean
+  audits: CollectionAudit[]
+}): {
+  safeToProvisionAccountsUniqueIndex: boolean
+  legacyTestDbHasAuthRecords: boolean
+  readyForDeployment: boolean
+} {
+  const targetAudits = params.audits.filter((a) => a.databaseLabel !== 'DRIVER_DEFAULT_TEST')
+  const legacyTestAudit = params.audits.find((a) => a.databaseLabel === 'DRIVER_DEFAULT_TEST')
+  const legacyTestDbHasAuthRecords = Boolean(
+    !params.configuredDbNameIsTest &&
+      legacyTestAudit &&
+      (legacyTestAudit.inspectionError !== null ||
+        legacyTestAudit.usersCount > 0 ||
+        legacyTestAudit.accountsCount > 0 ||
+        legacyTestAudit.sessionsCount > 0)
+  )
+
+  const hasInspectionErrors = params.audits.some((a) => a.inspectionError !== null)
+  const safeToProvisionAccountsUniqueIndex =
+    params.databaseSelectionResolved &&
+    !hasInspectionErrors &&
+    targetAudits.length > 0 &&
+    targetAudits.every(
+      (a) =>
+        a.duplicateAccountGroups === 0 &&
+        a.stringHexAccountUserIds === 0 &&
+        a.malformedAccountUserIds === 0 &&
+        a.orphanAccountDocs === 0 &&
+        a.missingProviderOrAccountIdDocs === 0
+    )
+
+  const readyForDeployment =
+    params.databaseSelectionResolved &&
+    !legacyTestDbHasAuthRecords &&
+    safeToProvisionAccountsUniqueIndex &&
+    targetAudits.every(
+      (a) =>
+        a.accountsUniqueIndexValid &&
+        a.usersEmailUniqueIndexValid &&
+        a.duplicateUserEmailGroups === 0 &&
+        a.wishbloomIdempotencyIndexValid &&
+        a.wishbloomUniqueUrlIndexValid &&
+        a.draftCreationIdIndexValid &&
+        a.authSessionTtlIndexValid &&
+        a.emailQuotaTtlIndexValid
+    )
+
+  return {
+    safeToProvisionAccountsUniqueIndex,
+    legacyTestDbHasAuthRecords,
+    readyForDeployment,
+  }
 }
 
 async function inspectDatabase(
@@ -39,129 +199,244 @@ async function inspectDatabase(
   dbName: string,
   databaseLabel: CollectionAudit['databaseLabel']
 ): Promise<CollectionAudit> {
-  const db = client.db(dbName)
-  const existingCols = new Set(
-    (await db.listCollections({}, { nameOnly: true }).toArray()).map((c) => c.name)
-  )
+  const emptyAudit: CollectionAudit = {
+    databaseLabel,
+    inspectionError: null,
+    usersCount: 0,
+    accountsCount: 0,
+    sessionsCount: 0,
+    duplicateAccountGroups: 0,
+    excessDuplicateAccountDocs: 0,
+    stringHexAccountUserIds: 0,
+    malformedAccountUserIds: 0,
+    orphanAccountDocs: 0,
+    missingProviderOrAccountIdDocs: 0,
+    duplicateUserEmailGroups: 0,
+    accountsCollectionCollationBinary: null,
+    accountsUniqueIndexPresent: false,
+    accountsUniqueIndexValid: false,
+    usersEmailUniqueIndexValid: false,
+    wishbloomIdempotencyIndexValid: false,
+    wishbloomUniqueUrlIndexValid: false,
+    draftCreationIdIndexValid: false,
+    authSessionTtlIndexValid: false,
+    emailQuotaTtlIndexValid: false,
+  }
 
-  const usersCol = db.collection(DEFAULT_AUTH_COLLECTIONS.Users)
-  const accountsCol = db.collection(DEFAULT_AUTH_COLLECTIONS.Accounts)
-  const sessionsCol = db.collection(DEFAULT_AUTH_COLLECTIONS.Sessions)
-
-  const usersCount = existingCols.has(DEFAULT_AUTH_COLLECTIONS.Users)
-    ? await usersCol.countDocuments({})
-    : 0
-  const accountsCount = existingCols.has(DEFAULT_AUTH_COLLECTIONS.Accounts)
-    ? await accountsCol.countDocuments({})
-    : 0
-  const sessionsCount = existingCols.has(DEFAULT_AUTH_COLLECTIONS.Sessions)
-    ? await sessionsCol.countDocuments({})
-    : 0
-
-  let duplicateAccountGroups = 0
-  let excessDuplicateAccountDocs = 0
-  let malformedAccountUserIds = 0
-  let orphanAccountDocs = 0
-  let missingProviderOrAccountIdDocs = 0
-  let accountsUniqueIndexPresent = false
-  let accountsUniqueIndexValid = false
-
-  if (existingCols.has(DEFAULT_AUTH_COLLECTIONS.Accounts)) {
-    const indexes = (await accountsCol.indexes()) as AccountsIndexSpec[]
-    accountsUniqueIndexPresent = indexes.some(
-      (idx) =>
-        idx.key &&
-        Object.keys(idx.key).length === 2 &&
-        idx.key.provider === 1 &&
-        idx.key.providerAccountId === 1 &&
-        idx.unique === true
-    )
-    accountsUniqueIndexValid = indexes.some((idx) =>
-      isValidAccountsProviderUniqueIndex(idx)
-    )
-
-    const dupAgg = await accountsCol
-      .aggregate<{ count: number }>([
-        {
-          $group: {
-            _id: { provider: '$provider', providerAccountId: '$providerAccountId' },
-            count: { $sum: 1 },
-          },
-        },
-        { $match: { count: { $gt: 1 } } },
-        { $project: { _id: 0, count: 1 } },
-      ])
+  try {
+    const db = client.db(dbName)
+    const colInfos = await db
+      .listCollections({}, { nameOnly: false, readPreference: 'primary' })
       .toArray()
+    const existingCols = new Set(colInfos.map((c) => c.name))
 
-    duplicateAccountGroups = dupAgg.length
-    excessDuplicateAccountDocs = dupAgg.reduce((sum, g) => sum + (g.count - 1), 0)
+    const usersCol = db.collection(DEFAULT_AUTH_COLLECTIONS.Users)
+    const accountsCol = db.collection(DEFAULT_AUTH_COLLECTIONS.Accounts)
+    const sessionsCol = db.collection(DEFAULT_AUTH_COLLECTIONS.Sessions)
 
-    const cursor = accountsCol.find(
-      {},
-      { projection: { _id: 0, provider: 1, providerAccountId: 1, userId: 1 } }
-    )
-    const userIdExistsCache = new Map<string, boolean>()
+    const usersCount = existingCols.has(DEFAULT_AUTH_COLLECTIONS.Users)
+      ? await usersCol.countDocuments({}, { readPreference: 'primary' })
+      : 0
+    const accountsCount = existingCols.has(DEFAULT_AUTH_COLLECTIONS.Accounts)
+      ? await accountsCol.countDocuments({}, { readPreference: 'primary' })
+      : 0
+    const sessionsCount = existingCols.has(DEFAULT_AUTH_COLLECTIONS.Sessions)
+      ? await sessionsCol.countDocuments({}, { readPreference: 'primary' })
+      : 0
 
-    for await (const doc of cursor) {
-      if (
-        typeof doc.provider !== 'string' ||
-        doc.provider.trim().length === 0 ||
-        typeof doc.providerAccountId !== 'string' ||
-        doc.providerAccountId.trim().length === 0
-      ) {
-        missingProviderOrAccountIdDocs += 1
-      }
+    let duplicateAccountGroups = 0
+    let excessDuplicateAccountDocs = 0
+    let stringHexAccountUserIds = 0
+    let malformedAccountUserIds = 0
+    let orphanAccountDocs = 0
+    let missingProviderOrAccountIdDocs = 0
+    let accountsCollectionCollationBinary: boolean | null = null
+    let accountsUniqueIndexPresent = false
+    let accountsUniqueIndexValid = false
 
-      const rawUserId = doc.userId
-      const isValidOid =
-        rawUserId instanceof ObjectId ||
-        (typeof rawUserId === 'string' && /^[a-f0-9]{24}$/i.test(rawUserId))
+    if (existingCols.has(DEFAULT_AUTH_COLLECTIONS.Accounts)) {
+      const accountInfo = colInfos.find((c) => c.name === DEFAULT_AUTH_COLLECTIONS.Accounts) as
+        | { options?: { collation?: Record<string, unknown> } }
+        | undefined
+      accountsCollectionCollationBinary = isSimpleOrDefaultCollation(
+        accountInfo?.options?.collation
+      )
 
-      if (!isValidOid) {
-        malformedAccountUserIds += 1
-        continue
-      }
+      const indexes = (await accountsCol.indexes()) as AccountsIndexSpec[]
+      accountsUniqueIndexPresent = indexes.some(
+        (idx) =>
+          idx.key &&
+          Object.keys(idx.key).length === 2 &&
+          idx.key.provider === 1 &&
+          idx.key.providerAccountId === 1 &&
+          idx.unique === true
+      )
+      accountsUniqueIndexValid = indexes.some((idx) =>
+        isValidAccountsProviderUniqueIndex(idx)
+      )
 
-      const oid = rawUserId instanceof ObjectId ? rawUserId : new ObjectId(rawUserId)
-      const hex = oid.toHexString()
-      let exists = userIdExistsCache.get(hex)
-      if (exists === undefined) {
-        exists = existingCols.has(DEFAULT_AUTH_COLLECTIONS.Users)
-          ? Boolean(await usersCol.findOne({ _id: oid }, { projection: { _id: 1 } }))
-          : false
-        userIdExistsCache.set(hex, exists)
-      }
-      if (!exists) {
-        orphanAccountDocs += 1
+      // Match the unique index's explicit binary collation during duplicate detection
+      const dupAgg = await accountsCol
+        .aggregate<{ count: number }>(
+          [
+            {
+              $group: {
+                _id: { provider: '$provider', providerAccountId: '$providerAccountId' },
+                count: { $sum: 1 },
+              },
+            },
+            { $match: { count: { $gt: 1 } } },
+            { $project: { _id: 0, count: 1 } },
+          ],
+          { collation: BINARY_COLLATION, readPreference: 'primary' }
+        )
+        .toArray()
+
+      duplicateAccountGroups = dupAgg.length
+      excessDuplicateAccountDocs = dupAgg.reduce((sum, g) => sum + (g.count - 1), 0)
+
+      const cursor = accountsCol.find(
+        {},
+        {
+          projection: { _id: 0, provider: 1, providerAccountId: 1, userId: 1 },
+          readPreference: 'primary',
+        }
+      )
+      const userIdExistsCache = new Map<string, boolean>()
+
+      for await (const doc of cursor) {
+        if (
+          typeof doc.provider !== 'string' ||
+          doc.provider.trim().length === 0 ||
+          typeof doc.providerAccountId !== 'string' ||
+          doc.providerAccountId.trim().length === 0
+        ) {
+          missingProviderOrAccountIdDocs += 1
+        }
+
+        const rawUserId = doc.userId
+        // Strict parity with WishBloomMongoDBAdapter: only BSON ObjectId is valid;
+        // 24-hex strings are counted separately as incompatible legacy bindings.
+        if (typeof rawUserId === 'string' && HEX_OBJECT_ID_REGEX.test(rawUserId)) {
+          stringHexAccountUserIds += 1
+          continue
+        }
+        if (!(rawUserId instanceof ObjectId)) {
+          malformedAccountUserIds += 1
+          continue
+        }
+
+        const hex = rawUserId.toHexString()
+        let exists = userIdExistsCache.get(hex)
+        if (exists === undefined) {
+          exists = existingCols.has(DEFAULT_AUTH_COLLECTIONS.Users)
+            ? Boolean(
+                await usersCol.findOne(
+                  { _id: rawUserId },
+                  { projection: { _id: 1 }, readPreference: 'primary' }
+                )
+              )
+            : false
+          userIdExistsCache.set(hex, exists)
+        }
+        if (!exists) {
+          orphanAccountDocs += 1
+        }
       }
     }
-  }
 
-  let duplicateUserEmailGroups = 0
-  if (existingCols.has(DEFAULT_AUTH_COLLECTIONS.Users)) {
-    const emailDupAgg = await usersCol
-      .aggregate<{ count: number }>([
-        { $group: { _id: { $toLower: '$email' }, count: { $sum: 1 } } },
-        { $match: { count: { $gt: 1 } } },
-        { $count: 'count' },
-      ])
-      .toArray()
-    duplicateUserEmailGroups = emailDupAgg[0]?.count ?? 0
-  }
+    let duplicateUserEmailGroups = 0
+    let usersEmailUniqueIndexValid = false
+    if (existingCols.has(DEFAULT_AUTH_COLLECTIONS.Users)) {
+      const userIndexes = (await usersCol.indexes()) as AccountsIndexSpec[]
+      usersEmailUniqueIndexValid = userIndexes.some((idx) =>
+        isValidUsersEmailUniqueIndex(idx)
+      )
+      const emailDupAgg = await usersCol
+        .aggregate<{ count: number }>(
+          [
+            { $group: { _id: { $toLower: '$email' }, count: { $sum: 1 } } },
+            { $match: { count: { $gt: 1 } } },
+            { $count: 'count' },
+          ],
+          { collation: BINARY_COLLATION, readPreference: 'primary' }
+        )
+        .toArray()
+      duplicateUserEmailGroups = emailDupAgg[0]?.count ?? 0
+    }
 
-  return {
-    databaseLabel,
-    usersCount,
-    accountsCount,
-    sessionsCount,
-    duplicateAccountGroups,
-    excessDuplicateAccountDocs,
-    malformedAccountUserIds,
-    orphanAccountDocs,
-    missingProviderOrAccountIdDocs,
-    duplicateUserEmailGroups,
-    accountsUniqueIndexPresent,
-    accountsUniqueIndexValid,
+    let wishbloomIdempotencyIndexValid = false
+    let wishbloomUniqueUrlIndexValid = false
+    if (existingCols.has('wishblooms')) {
+      const wbIndexes = (await db.collection('wishblooms').indexes()) as AccountsIndexSpec[]
+      wishbloomIdempotencyIndexValid = wbIndexes.some((idx) =>
+        isValidTwoKeyStringPartialUniqueIndex(
+          idx,
+          'wishbloom_idempotency_owner_creation_unique',
+          'idempotency.ownerScope',
+          'idempotency.creationId'
+        )
+      )
+      wishbloomUniqueUrlIndexValid = wbIndexes.some((idx) => isValidUniqueUrlIndex(idx))
+    }
+
+    let draftCreationIdIndexValid = false
+    if (existingCols.has('drafts')) {
+      const draftIndexes = (await db.collection('drafts').indexes()) as AccountsIndexSpec[]
+      draftCreationIdIndexValid = draftIndexes.some((idx) =>
+        isValidTwoKeyStringPartialUniqueIndex(
+          idx,
+          'draft_owner_creation_id_unique',
+          'ownership.ownerKey',
+          'creationId'
+        )
+      )
+    }
+
+    let authSessionTtlIndexValid = false
+    if (existingCols.has('authsessions')) {
+      const asIndexes = (await db.collection('authsessions').indexes()) as AccountsIndexSpec[]
+      authSessionTtlIndexValid = asIndexes.some((idx) =>
+        isValidTtlIndex(idx, 'auth_session_expires_ttl')
+      )
+    }
+
+    let emailQuotaTtlIndexValid = false
+    if (existingCols.has('emailquotas')) {
+      const eqIndexes = (await db.collection('emailquotas').indexes()) as AccountsIndexSpec[]
+      emailQuotaTtlIndexValid = eqIndexes.some((idx) =>
+        isValidTtlIndex(idx, 'email_quota_expires_ttl')
+      )
+    }
+
+    return {
+      databaseLabel,
+      inspectionError: null,
+      usersCount,
+      accountsCount,
+      sessionsCount,
+      duplicateAccountGroups,
+      excessDuplicateAccountDocs,
+      stringHexAccountUserIds,
+      malformedAccountUserIds,
+      orphanAccountDocs,
+      missingProviderOrAccountIdDocs,
+      duplicateUserEmailGroups,
+      accountsCollectionCollationBinary,
+      accountsUniqueIndexPresent,
+      accountsUniqueIndexValid,
+      usersEmailUniqueIndexValid,
+      wishbloomIdempotencyIndexValid,
+      wishbloomUniqueUrlIndexValid,
+      draftCreationIdIndexValid,
+      authSessionTtlIndexValid,
+      emailQuotaTtlIndexValid,
+    }
+  } catch (error) {
+    return {
+      ...emptyAudit,
+      inspectionError: sanitizeDbError(error),
+    }
   }
 }
 
@@ -175,6 +450,9 @@ async function runPreflight(): Promise<void> {
   const rawPath = parsed.pathname.replace(/^\/+/, '').trim()
   const uriDbName = rawPath ? decodeURIComponent(rawPath) : null
   const configuredDbName = (process.env.DB_NAME ?? 'wishbloom').trim()
+  const databaseSelectionResolved = Boolean(
+    uriDbName && configuredDbName && uriDbName === configuredDbName
+  )
 
   const targets: Array<{ dbName: string; label: CollectionAudit['databaseLabel'] }> = []
   const seen = new Set<string>()
@@ -186,7 +464,12 @@ async function runPreflight(): Promise<void> {
     seen.add(configuredDbName)
     targets.push({ dbName: configuredDbName, label: 'DB_NAME' })
   }
-  if (!uriDbName && !seen.has('test')) {
+  // Inspect legacy driver-default `test` database whenever historical configuration
+  // could have split auth collections away from DB_NAME.
+  const shouldInspectLegacyTest =
+    !seen.has('test') &&
+    (!databaseSelectionResolved || process.env.PREFLIGHT_CHECK_LEGACY_TEST === 'true')
+  if (shouldInspectLegacyTest) {
     seen.add('test')
     targets.push({ dbName: 'test', label: 'DRIVER_DEFAULT_TEST' })
   }
@@ -194,7 +477,7 @@ async function runPreflight(): Promise<void> {
   const client = new MongoClient(rawUri, {
     maxPoolSize: 2,
     serverSelectionTimeoutMS: 10000,
-    readPreference: 'secondaryPreferred',
+    readPreference: 'primary',
   })
 
   try {
@@ -204,19 +487,21 @@ async function runPreflight(): Promise<void> {
       audits.push(await inspectDatabase(client, target.dbName, target.label))
     }
 
+    const readiness = evaluatePreflightReadiness({
+      databaseSelectionResolved,
+      configuredDbNameIsTest: configuredDbName === 'test',
+      audits,
+    })
+
     const report = {
       readOnly: true,
+      readPreference: 'primary',
       uriScheme: parsed.isSRV ? 'mongodb+srv://' : 'mongodb://',
       uriHasDatabasePath: Boolean(uriDbName),
-      uriPathMatchesDbName: Boolean(uriDbName && configuredDbName && uriDbName === configuredDbName),
+      uriPathMatchesDbName: databaseSelectionResolved,
+      databaseSelectionResolved,
       databasesInspected: audits,
-      safeToProvisionAccountsUniqueIndex: audits.every(
-        (a) =>
-          a.duplicateAccountGroups === 0 &&
-          a.malformedAccountUserIds === 0 &&
-          a.orphanAccountDocs === 0 &&
-          a.missingProviderOrAccountIdDocs === 0
-      ),
+      ...readiness,
     }
 
     console.log(JSON.stringify(report, null, 2))
@@ -227,7 +512,10 @@ async function runPreflight(): Promise<void> {
 
 if (require.main === module) {
   runPreflight().catch((err) => {
-    console.error('Auth integrity preflight failed:', err instanceof Error ? err.message : 'Unknown error')
+    const safe = sanitizeDbError(err)
+    console.error(
+      `Auth integrity preflight failed (category=${safe.category}, code=${safe.code ?? 'none'})`
+    )
     process.exit(1)
   })
 }

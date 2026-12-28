@@ -17,6 +17,7 @@ import AuthSession from '../models/AuthSession'
 import EmailQuota from '../models/EmailQuota'
 import {
   ACCOUNTS_PROVIDER_UNIQUE_INDEX_NAME,
+  BINARY_COLLATION,
   DEFAULT_AUTH_COLLECTIONS,
 } from '../lib/auth-mongodb-adapter'
 
@@ -126,7 +127,11 @@ async function createIndexes() {
     console.log('📊 Creating NextAuth accounts unique compound index...')
     await nativeDb.collection(DEFAULT_AUTH_COLLECTIONS.Accounts).createIndex(
       { provider: 1, providerAccountId: 1 },
-      { unique: true, name: ACCOUNTS_PROVIDER_UNIQUE_INDEX_NAME }
+      {
+        unique: true,
+        name: ACCOUNTS_PROVIDER_UNIQUE_INDEX_NAME,
+        collation: BINARY_COLLATION,
+      }
     )
     console.log('✅ Accounts unique compound index created')
 

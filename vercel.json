@@ -22,7 +22,9 @@
       "fix/wb-011-phase-c": false,
       "fix/wb-011-mongodb-auth": false,
       "fix/wb-011-mongodb-auth-r1": false,
-      "fix/wb-release-reconciliation": false
+      "fix/blog-published-at-hotfix": false,
+      "fix/wb-release-reconciliation": false,
+      "fix/wb-final-release-prep": false
     }
   }
 }

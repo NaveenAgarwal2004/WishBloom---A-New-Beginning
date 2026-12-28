@@ -260,20 +260,43 @@ describe('WB-001 CI Stabilization: Optional Env Validation & DB Isolation', () =
         expect(badGuestbook.error.issues[0]?.message).toBe('Please select a valid color')
       }
 
-      // GHSA-mrhx-c7xc-m3w5 boundary: oversized constrained array rejected cleanly
-      const oversized = CreateWishBloomSchema.safeParse({
+      // GHSA-mrhx-c7xc-m3w5 & boundary check: 200 valid memories accepted, 201 rejected on memories max
+      const buildValidWishBloomPayload = (memoryCount: number) => ({
         recipientName: 'Alex',
         introMessage: 'Happy birthday to you and many wonderful memories ahead!',
         createdBy: { name: 'Sam' },
-        memories: Array.from({ length: 1000 }, (_, i) => ({
-          title: `Memory ${i}`,
-          description: 'Description',
+        memories: Array.from({ length: memoryCount }, (_, i) => ({
+          title: `Memory ${i + 1}`,
+          description: 'A cherished moment together.',
           date: '2026-01-01',
+          contributor: { name: 'Sam' },
         })),
-        messages: [],
-        celebrationWishPhrases: [],
+        messages: [
+          {
+            type: 'letter' as const,
+            date: '2026-01-01',
+            content: 'Wishing you a joyful birthday filled with laughter and warmth!',
+            contributor: { name: 'Sam' },
+          },
+        ],
+        celebrationWishPhrases: ['Best year yet!'],
       })
-      expect(oversized.success).toBe(false)
+
+      const atLimit = CreateWishBloomSchema.safeParse(buildValidWishBloomPayload(200))
+      expect(atLimit.success).toBe(true)
+
+      const overLimit = CreateWishBloomSchema.safeParse(buildValidWishBloomPayload(201))
+      expect(overLimit.success).toBe(false)
+      if (!overLimit.success) {
+        expect(overLimit.error.issues).toHaveLength(1)
+        expect(overLimit.error.issues[0]?.code).toBe('too_big')
+        expect(overLimit.error.issues[0]?.path).toEqual(['memories'])
+        expect((overLimit.error.issues[0] as { maximum?: number }).maximum).toBe(200)
+      }
+
+      // Zod jitless configuration must be active before schema initialization (strict CSP without unsafe-eval)
+      const { z } = await import('@/lib/zod')
+      expect(z.config().jitless).toBe(true)
     })
   })
 })

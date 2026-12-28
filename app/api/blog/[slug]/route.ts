@@ -1,4 +1,4 @@
-import { z } from 'zod'
+import { z } from '@/lib/zod'
 import dbConnect from '@/lib/mongodb'
 import BlogPost from '@/models/BlogPost'
 import { authorizeBlogAdmin } from '@/lib/blogAdmin'

@@ -3,7 +3,7 @@ import { getServerSession } from 'next-auth/next'
 import { authOptions } from '@/lib/auth'
 import dbConnect from '@/lib/mongodb'
 import Draft, { type IDraftOwnership } from '@/models/Draft'
-import { z } from 'zod'
+import { z } from '@/lib/zod'
 import { jsonNoStore, verifySameOrigin } from '@/lib/http-security'
 import {
   buildAuthFailureResponse,

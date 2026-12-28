@@ -1,4 +1,4 @@
-import { z } from 'zod'
+import { z } from './zod'
 import { AI_CONSTANTS, VALIDATION_LIMITS } from '@/config/constants'
 import { sanitizeText } from '@/lib/moderation'
 

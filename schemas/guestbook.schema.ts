@@ -1,4 +1,4 @@
-import { z } from 'zod'
+import { z } from '@/lib/zod'
 import { ERROR_MESSAGES } from '@/config/constants'
 
 // Phase 4.2: Guestbook color options matching WishBloom theme

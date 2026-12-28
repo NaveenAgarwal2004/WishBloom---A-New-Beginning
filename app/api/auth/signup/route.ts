@@ -1,7 +1,7 @@
 import bcrypt from 'bcryptjs'
 import dbConnect from '@/lib/mongodb'
 import User from '@/models/User'
-import { z } from 'zod'
+import { z } from '@/lib/zod'
 import { AUTH_CONSTANTS } from '@/config/constants'
 import { jsonNoStore, verifySameOrigin } from '@/lib/http-security'
 import { rateLimiters, withRateLimit } from '@/lib/rate-limit'

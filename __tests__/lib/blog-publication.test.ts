@@ -185,6 +185,58 @@ describe('blog-publication helpers', () => {
       })
     ).toEqual({ ok: true, published: true, publishedAt: newSched })
 
+    // Cancelling a future-scheduled article (with or without publishedAt in payload) clears publishedAt
+    expect(
+      resolvePatchPublicationState({
+        existing: { published: true, publishedAt: oldSched, createdAt: legacyCreated },
+        requestedPublished: false,
+        hasPublishedAtField: false,
+        now,
+      })
+    ).toEqual({ ok: true, published: false, publishedAt: null })
+    expect(
+      resolvePatchPublicationState({
+        existing: { published: true, publishedAt: oldSched, createdAt: legacyCreated },
+        requestedPublished: false,
+        requestedPublishedAt: oldSched.toISOString(),
+        hasPublishedAtField: true,
+        now,
+      })
+    ).toEqual({ ok: true, published: false, publishedAt: null })
+
+    // First publishing that cancelled article AFTER its old schedule date stamps the new publish time
+    const afterCancelledDate = new Date('2027-01-02T09:00:00.000Z')
+    expect(
+      resolvePatchPublicationState({
+        existing: { published: false, publishedAt: null, createdAt: legacyCreated },
+        requestedPublished: true,
+        hasPublishedAtField: false,
+        now: afterCancelledDate,
+      })
+    ).toEqual({ ok: true, published: true, publishedAt: afterCancelledDate })
+
+    // Saving a never-published draft with a future publishedAt must NOT store a phantom publication timestamp
+    expect(
+      resolvePatchPublicationState({
+        existing: { published: false, publishedAt: null, createdAt: legacyCreated },
+        requestedPublished: false,
+        requestedPublishedAt: newSched.toISOString(),
+        hasPublishedAtField: true,
+        now,
+      })
+    ).toEqual({ ok: true, published: false, publishedAt: null })
+
+    // Editing an unpublished previously-live article as a draft (even passing publishedAt: null) preserves history
+    expect(
+      resolvePatchPublicationState({
+        existing: { published: false, publishedAt: originalPub, createdAt: legacyCreated },
+        requestedPublished: false,
+        requestedPublishedAt: null,
+        hasPublishedAtField: true,
+        now,
+      })
+    ).toEqual({ ok: true, published: false, publishedAt: originalPub })
+
     // Draft published without explicit publishedAt stamps `now`
     expect(
       resolvePatchPublicationState({

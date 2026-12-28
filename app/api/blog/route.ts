@@ -100,7 +100,9 @@ export async function POST(request: Request) {
           { status: 422, headers: { 'Cache-Control': 'no-store' } }
         )
       }
-      resolvedPublishedAt = candidate
+      if (isPublished) {
+        resolvedPublishedAt = candidate
+      }
     } else if (isPublished) {
       resolvedPublishedAt = new Date()
     }

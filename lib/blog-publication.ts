@@ -268,13 +268,17 @@ export function resolvePatchPublicationState(params: {
     return { ok: true, published: true, publishedAt: resolved }
   }
 
-  // Remaining unpublished: preserve existing historical timestamp if present unless explicitly cleared
-  // (never clear a historical publication timestamp on draft saves).
+  // Cancelling a future-scheduled article (never live) clears its scheduled
+  // timestamp so it can never be mistaken for a historical publication date
+  // when first published after that cancelled date.
+  if (existingPublished && !existingWasLive && !nextPublished) {
+    return { ok: true, published: false, publishedAt: null }
+  }
+
+  // Remaining unpublished: preserve an existing historical publication timestamp
+  // on draft saves, but never store a prospective timestamp on a never-published draft.
   if (hasHistoricalPublication) {
     return { ok: true, published: false, publishedAt: existingPublishedAt }
   }
-  if (parsedRequestedAt !== undefined) {
-    return { ok: true, published: false, publishedAt: parsedRequestedAt }
-  }
-  return { ok: true, published: false, publishedAt: existingPublishedAt }
+  return { ok: true, published: false, publishedAt: null }
 }

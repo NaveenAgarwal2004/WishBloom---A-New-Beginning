@@ -6,6 +6,18 @@
  * strings), and method contract established by `@auth/mongodb-adapter@2.6.0`
  * without pulling in vulnerable `@auth/core` / `cookie@0.6.0` dependencies.
  *
+ * Security hardening:
+ * - Requires an explicit pre-verified `databaseName` matching Mongoose `dbName`.
+ * - Verifies live against MongoDB (no stale success cache) that the unique
+ *   compound index `accounts_provider_providerAccountId_unique` on
+ *   `{ provider: 1, providerAccountId: 1 }` exists with safe properties before
+ *   reading or writing account bindings.
+ * - Makes concurrent `linkAccount` calls atomic: idempotent same-owner retries
+ *   succeed without altering the existing binding; conflicting ownership,
+ *   ambiguous duplicate legacy bindings, and malformed or nonexistent foreign
+ *   `userId` references fail closed without mutating records or fabricating
+ *   replacement ObjectIds.
+ *
  * Derived from `@auth/mongodb-adapter` under the ISC License:
  *
  *   ISC License
@@ -41,6 +53,44 @@ export const DEFAULT_AUTH_COLLECTIONS = {
   VerificationTokens: 'verification_tokens',
 } as const
 
+export const ACCOUNTS_PROVIDER_UNIQUE_INDEX_NAME =
+  'accounts_provider_providerAccountId_unique'
+
+export interface AccountsIndexSpec {
+  name?: string
+  unique?: boolean
+  sparse?: boolean
+  hidden?: boolean
+  expireAfterSeconds?: number
+  key?: Record<string, unknown>
+  partialFilterExpression?: Record<string, unknown>
+  collation?: Record<string, unknown>
+}
+
+export class AccountIndexUnavailableError extends Error {
+  readonly code = 'ACCOUNT_IDENTITY_INDEX_UNAVAILABLE'
+  constructor(message = 'Authentication account uniqueness index is missing or incompatible.') {
+    super(message)
+    this.name = 'AccountIndexUnavailableError'
+  }
+}
+
+export class AccountBindingConflictError extends Error {
+  readonly code = 'ACCOUNT_BINDING_CONFLICT'
+  constructor(message = 'Provider account binding conflicts with existing account records.') {
+    super(message)
+    this.name = 'AccountBindingConflictError'
+  }
+}
+
+export class InvalidAccountReferenceError extends Error {
+  readonly code = 'INVALID_ACCOUNT_REFERENCE'
+  constructor(message = 'Invalid or nonexistent user reference for authentication record.') {
+    super(message)
+    this.name = 'InvalidAccountReferenceError'
+  }
+}
+
 export interface WishBloomMongoDBAdapterOptions {
   databaseName: string
   collections?: Partial<Record<keyof typeof DEFAULT_AUTH_COLLECTIONS, string>>
@@ -48,25 +98,76 @@ export interface WishBloomMongoDBAdapterOptions {
 
 const HEX_OBJECT_ID_REGEX = /^[a-f0-9]{24}$/i
 
-export function toObjectIdOrNew(hex?: string | null): ObjectId {
-  if (typeof hex === 'string' && HEX_OBJECT_ID_REGEX.test(hex)) {
-    return new ObjectId(hex)
-  }
-  return new ObjectId()
-}
-
-export function toExistingObjectId(hex?: string | null): ObjectId | null {
+export function toExistingObjectId(hex?: unknown): ObjectId | null {
   if (typeof hex !== 'string' || !HEX_OBJECT_ID_REGEX.test(hex)) {
     return null
   }
   return new ObjectId(hex)
 }
 
+function toNewOrExistingEntityId(hex?: unknown): ObjectId {
+  if (hex === undefined || hex === null) {
+    return new ObjectId()
+  }
+  const existing = toExistingObjectId(hex)
+  if (!existing) {
+    throw new InvalidAccountReferenceError('Malformed document id for authentication entity.')
+  }
+  return existing
+}
+
+function hasCompatibleBinaryCollation(collation?: Record<string, unknown>): boolean {
+  if (collation === undefined) return true
+  if (!collation || typeof collation !== 'object') return false
+  const keys = Object.keys(collation)
+  if (keys.length === 0) return true
+  return keys.length === 1 && collation.locale === 'simple'
+}
+
+/**
+ * Strictly validate the unique compound index on `accounts`:
+ * - exact name `accounts_provider_providerAccountId_unique`
+ * - `unique: true`, non-sparse, non-hidden, non-TTL, no partialFilterExpression
+ * - default / simple binary collation (so provider IDs match case-sensitively)
+ * - exact ordered key `{ provider: 1, providerAccountId: 1 }`.
+ */
+export function isValidAccountsProviderUniqueIndex(idx: AccountsIndexSpec): boolean {
+  if (!idx || typeof idx !== 'object') return false
+  if (idx.name !== ACCOUNTS_PROVIDER_UNIQUE_INDEX_NAME) return false
+  if (idx.unique !== true) return false
+  if (idx.sparse === true || idx.hidden === true) return false
+  if (idx.expireAfterSeconds !== undefined) return false
+  if (!hasCompatibleBinaryCollation(idx.collation)) return false
+  if (idx.partialFilterExpression && Object.keys(idx.partialFilterExpression).length > 0) {
+    return false
+  }
+  const key = idx.key
+  if (!key || typeof key !== 'object') return false
+  const keyNames = Object.keys(key)
+  return (
+    keyNames.length === 2 &&
+    keyNames[0] === 'provider' &&
+    keyNames[1] === 'providerAccountId' &&
+    key.provider === 1 &&
+    key.providerAccountId === 1
+  )
+}
+
+function isDuplicateKeyError(error: unknown): boolean {
+  if (!error || typeof error !== 'object') return false
+  const err = error as { code?: unknown; cause?: { code?: unknown } }
+  return err.code === 11000 || err.cause?.code === 11000
+}
+
 function serializeValue(key: string, value: unknown): unknown {
   if ((key === '_id' || key === 'userId') && value instanceof ObjectId) {
     return value.toHexString()
   }
-  if ((key === '_id' || key === 'userId') && value && typeof (value as { toHexString?: unknown }).toHexString === 'function') {
+  if (
+    (key === '_id' || key === 'userId') &&
+    value &&
+    typeof (value as { toHexString?: unknown }).toHexString === 'function'
+  ) {
     return (value as { toHexString: () => string }).toHexString()
   }
   return value
@@ -91,7 +192,7 @@ export const formatAuthDocument = {
 
   to(object: Record<string, unknown>): Document {
     const doc: Document = {
-      _id: toObjectIdOrNew(typeof object.id === 'string' ? object.id : undefined),
+      _id: toNewOrExistingEntityId(object.id),
     }
     for (const key in object) {
       if (!Object.prototype.hasOwnProperty.call(object, key)) continue
@@ -100,13 +201,48 @@ export const formatAuthDocument = {
         continue
       }
       if (key === 'userId') {
-        doc.userId = toObjectIdOrNew(typeof value === 'string' ? value : undefined)
+        const oid =
+          value instanceof ObjectId ? value : toExistingObjectId(value)
+        if (!oid) {
+          throw new InvalidAccountReferenceError(
+            'Foreign userId must be a valid 24-character hexadecimal ObjectId.'
+          )
+        }
+        doc.userId = oid
       } else {
         doc[key] = value
       }
     }
     return doc
   },
+}
+
+function extractStoredObjectId(value: unknown): ObjectId | null {
+  if (value instanceof ObjectId) {
+    return value
+  }
+  if (value && typeof (value as { toHexString?: unknown }).toHexString === 'function') {
+    const hex = (value as { toHexString: () => string }).toHexString()
+    return toExistingObjectId(hex)
+  }
+  return null
+}
+
+function assertNonEmptyProviderKey(provider: unknown, providerAccountId: unknown): {
+  provider: string
+  providerAccountId: string
+} {
+  if (
+    typeof provider !== 'string' ||
+    provider.trim().length === 0 ||
+    typeof providerAccountId !== 'string' ||
+    providerAccountId.trim().length === 0
+  ) {
+    throw new InvalidAccountReferenceError(
+      'Provider and providerAccountId must be non-empty strings.'
+    )
+  }
+  return { provider, providerAccountId }
 }
 
 /**
@@ -140,6 +276,40 @@ export function WishBloomMongoDBAdapter(
     }
   }
 
+  const assertAccountsProviderUniqueIndex = async (
+    accountsCollection: Awaited<ReturnType<typeof getCollections>>['A']
+  ): Promise<void> => {
+    let indexes: AccountsIndexSpec[]
+    try {
+      indexes = (await accountsCollection.indexes()) as AccountsIndexSpec[]
+    } catch {
+      throw new AccountIndexUnavailableError(
+        'Unable to verify accounts uniqueness index metadata.'
+      )
+    }
+    const valid =
+      Array.isArray(indexes) &&
+      indexes.some((idx) => isValidAccountsProviderUniqueIndex(idx))
+    if (!valid) {
+      throw new AccountIndexUnavailableError(
+        `Required unique index "${ACCOUNTS_PROVIDER_UNIQUE_INDEX_NAME}" on { provider: 1, providerAccountId: 1 } is missing or incompatible.`
+      )
+    }
+  }
+
+  const requireExistingUser = async (
+    usersCollection: Awaited<ReturnType<typeof getCollections>>['U'],
+    userId: ObjectId
+  ): Promise<Document> => {
+    const user = await usersCollection.findOne({ _id: userId })
+    if (!user) {
+      throw new InvalidAccountReferenceError(
+        'Referenced user document does not exist for authentication record.'
+      )
+    }
+    return user
+  }
+
   return {
     async createUser(data: Omit<AdapterUser, 'id'>): Promise<AdapterUser> {
       const user = to(data as unknown as Record<string, unknown>)
@@ -165,21 +335,36 @@ export function WishBloomMongoDBAdapter(
     async getUserByAccount(
       provider_providerAccountId: Pick<AdapterAccount, 'provider' | 'providerAccountId'>
     ): Promise<AdapterUser | null> {
+      const key = assertNonEmptyProviderKey(
+        provider_providerAccountId?.provider,
+        provider_providerAccountId?.providerAccountId
+      )
       const { A, U } = await getCollections()
-      const account = await A.findOne({
-        provider: provider_providerAccountId.provider,
-        providerAccountId: provider_providerAccountId.providerAccountId,
-      })
-      if (!account) return null
+      await assertAccountsProviderUniqueIndex(A)
 
-      const userId =
-        account.userId instanceof ObjectId
-          ? account.userId
-          : toExistingObjectId(typeof account.userId === 'string' ? account.userId : undefined)
-      if (!userId) return null
+      const matches = await A.find(key).limit(2).toArray()
+      if (matches.length === 0) return null
+      if (matches.length > 1) {
+        throw new AccountBindingConflictError(
+          'Ambiguous legacy account bindings detected for provider identity.'
+        )
+      }
+
+      const account = matches[0]
+      const userId = extractStoredObjectId(account.userId)
+      if (!userId) {
+        throw new InvalidAccountReferenceError(
+          'Stored account binding contains a malformed foreign userId.'
+        )
+      }
 
       const user = await U.findOne({ _id: userId })
-      return user ? from<AdapterUser>(user) : null
+      if (!user) {
+        throw new InvalidAccountReferenceError(
+          'Stored account binding references a nonexistent user.'
+        )
+      }
+      return from<AdapterUser>(user)
     },
 
     async updateUser(
@@ -187,7 +372,7 @@ export function WishBloomMongoDBAdapter(
     ): Promise<AdapterUser> {
       const oid = toExistingObjectId(data.id)
       if (!oid) {
-        throw new Error('Cannot update user with invalid ObjectId')
+        throw new InvalidAccountReferenceError('Cannot update user with invalid ObjectId.')
       }
       const { _id, ...updates } = to(data as unknown as Record<string, unknown>)
       void _id
@@ -215,20 +400,71 @@ export function WishBloomMongoDBAdapter(
     },
 
     async linkAccount(data: AdapterAccount): Promise<AdapterAccount> {
-      const account = to(data as unknown as Record<string, unknown>)
-      const { A } = await getCollections()
-      await A.insertOne(account)
-      return from<AdapterAccount>(account)
+      const key = assertNonEmptyProviderKey(data?.provider, data?.providerAccountId)
+      const targetUserId = toExistingObjectId(data?.userId)
+      if (!targetUserId) {
+        throw new InvalidAccountReferenceError(
+          'linkAccount requires a valid 24-character hexadecimal userId.'
+        )
+      }
+
+      const account = to({
+        ...(data as unknown as Record<string, unknown>),
+        provider: key.provider,
+        providerAccountId: key.providerAccountId,
+        userId: targetUserId,
+      })
+
+      const { A, U } = await getCollections()
+      await assertAccountsProviderUniqueIndex(A)
+      await requireExistingUser(U, targetUserId)
+
+      try {
+        await A.insertOne(account)
+        return from<AdapterAccount>(account)
+      } catch (error) {
+        if (!isDuplicateKeyError(error)) {
+          throw error
+        }
+
+        const existingMatches = await A.find(key).limit(2).toArray()
+        if (existingMatches.length > 1) {
+          throw new AccountBindingConflictError(
+            'Ambiguous duplicate account bindings detected for provider identity.'
+          )
+        }
+        if (existingMatches.length === 0) {
+          throw error
+        }
+
+        const existing = existingMatches[0]
+        const existingUserId = extractStoredObjectId(existing.userId)
+        if (!existingUserId) {
+          throw new InvalidAccountReferenceError(
+            'Existing account binding contains a malformed foreign userId.'
+          )
+        }
+
+        if (!existingUserId.equals(targetUserId)) {
+          throw new AccountBindingConflictError(
+            'Provider account is already bound to a different user.'
+          )
+        }
+
+        await requireExistingUser(U, existingUserId)
+        return from<AdapterAccount>(existing)
+      }
     },
 
     async unlinkAccount(
       provider_providerAccountId: Pick<AdapterAccount, 'provider' | 'providerAccountId'>
     ): Promise<AdapterAccount | undefined> {
+      const key = assertNonEmptyProviderKey(
+        provider_providerAccountId?.provider,
+        provider_providerAccountId?.providerAccountId
+      )
       const { A } = await getCollections()
-      const account = await A.findOneAndDelete({
-        provider: provider_providerAccountId.provider,
-        providerAccountId: provider_providerAccountId.providerAccountId,
-      })
+      const account = await A.findOneAndDelete(key)
       return account ? from<AdapterAccount>(account) : undefined
     },
 
@@ -239,10 +475,7 @@ export function WishBloomMongoDBAdapter(
       const session = await S.findOne({ sessionToken })
       if (!session) return null
 
-      const userId =
-        session.userId instanceof ObjectId
-          ? session.userId
-          : toExistingObjectId(typeof session.userId === 'string' ? session.userId : undefined)
+      const userId = extractStoredObjectId(session.userId)
       if (!userId) return null
 
       const user = await U.findOne({ _id: userId })
@@ -254,8 +487,18 @@ export function WishBloomMongoDBAdapter(
     },
 
     async createSession(data: AdapterSession): Promise<AdapterSession> {
-      const session = to(data as unknown as Record<string, unknown>)
-      const { S } = await getCollections()
+      const userId = toExistingObjectId(data?.userId)
+      if (!userId) {
+        throw new InvalidAccountReferenceError(
+          'createSession requires a valid 24-character hexadecimal userId.'
+        )
+      }
+      const { S, U } = await getCollections()
+      await requireExistingUser(U, userId)
+      const session = to({
+        ...(data as unknown as Record<string, unknown>),
+        userId,
+      })
       await S.insertOne(session)
       return from<AdapterSession>(session)
     },

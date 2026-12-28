@@ -971,7 +971,10 @@ test.describe('Stage 1B — Server-Enforced Session Revocation & Cross-Tab Integ
     const emailB = `stage1b-b-${uniqueSuffix}@example.com`
     const password = 'Stage1BPassword123!'
 
-    const context = await browser.newContext({ viewport: { width: 1280, height: 720 } })
+    const context = await browser.newContext({
+      viewport: { width: 1280, height: 720 },
+      serviceWorkers: 'block',
+    })
     const tab1 = await context.newPage()
     const tab2 = await context.newPage()
 
@@ -1167,7 +1170,7 @@ test.describe('Stage 1B — Server-Enforced Session Revocation & Cross-Tab Integ
     const email = `e2e-stage1br1-retry-${ts}@example.com`
     const password = `TestPass!${ts}`
 
-    const context = await browser.newContext()
+    const context = await browser.newContext({ serviceWorkers: 'block' })
     const page = await context.newPage()
     let interceptedOnce = false
 
@@ -1459,7 +1462,7 @@ test.describe('Stage 1B — Server-Enforced Session Revocation & Cross-Tab Integ
     // ---- Part A: Delayed sign-out REQUEST (held before reaching server) ----
     // Server compares expectedSessionTag against the newest cookie's actual sid and returns
     // 409 SESSION_CHANGED without revoking EITHER session, clearing cookies, or deleting drafts.
-    const ctxReq = await browser.newContext()
+    const ctxReq = await browser.newContext({ serviceWorkers: 'block' })
     const tabAReq = await ctxReq.newPage()
     const tabBReq = await ctxReq.newPage()
     let markReqHeld!: () => void
@@ -1548,7 +1551,7 @@ test.describe('Stage 1B — Server-Enforced Session Revocation & Cross-Tab Integ
     // ---- Part B: Delayed sign-out RESPONSE WITH REAL Set-Cookie HEADERS PRESERVED ----
     // Per-session cookie names (`wb-session.<tag>`) ensure A's delayed clear header ONLY clears
     // A's cookie; User B's real browser cookie stays intact and usable with ZERO cookie injection.
-    const ctxResp = await browser.newContext()
+    const ctxResp = await browser.newContext({ serviceWorkers: 'block' })
     const tabAResp = await ctxResp.newPage()
     const tabBResp = await ctxResp.newPage()
     let markRespHeld!: () => void
@@ -1670,7 +1673,7 @@ test.describe('Stage 1B — Server-Enforced Session Revocation & Cross-Tab Integ
     }
 
     // ---- Part C: Same-account overlapping delayed sign-out (A1) vs fresh login (A2) ----
-    const ctxSame = await browser.newContext()
+    const ctxSame = await browser.newContext({ serviceWorkers: 'block' })
     const tabA1 = await ctxSame.newPage()
     const tabA2 = await ctxSame.newPage()
     let markSameHeld!: () => void
@@ -1769,7 +1772,7 @@ test.describe('Stage 1B — Server-Enforced Session Revocation & Cross-Tab Integ
     }
 
     // ---- Part D: Exact 6-step older-session resurrection regression (A -> delay refresh -> B -> release A -> sign out B -> reload stays signed out) ----
-    const ctxRes = await browser.newContext()
+    const ctxRes = await browser.newContext({ serviceWorkers: 'block' })
     const tabResA = await ctxRes.newPage()
     const tabResB = await ctxRes.newPage()
     const FLOOR_COOKIE_RE = /^(?:__Secure-)?wb-floor\.[a-f0-9]{16}$/i
@@ -1874,7 +1877,7 @@ test.describe('Stage 1B — Server-Enforced Session Revocation & Cross-Tab Integ
     }
 
     // ---- Part E: Same-account A1 -> delay refresh -> A2 -> release A1 -> sign out A2 -> reload stays signed out ----
-    const ctxSameRes = await browser.newContext()
+    const ctxSameRes = await browser.newContext({ serviceWorkers: 'block' })
     const tabSR1 = await ctxSameRes.newPage()
     const tabSR2 = await ctxSameRes.newPage()
     let markSrHeld!: () => void

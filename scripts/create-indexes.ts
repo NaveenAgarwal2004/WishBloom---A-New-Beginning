@@ -15,6 +15,10 @@ import User from '../models/User'
 import Draft from '../models/Draft'
 import AuthSession from '../models/AuthSession'
 import EmailQuota from '../models/EmailQuota'
+import {
+  ACCOUNTS_PROVIDER_UNIQUE_INDEX_NAME,
+  DEFAULT_AUTH_COLLECTIONS,
+} from '../lib/auth-mongodb-adapter'
 
 mongoose.set('strictQuery', false)
 async function createIndexes() {
@@ -112,6 +116,19 @@ async function createIndexes() {
       )
       console.log('✅ EmailQuota indexes created')
     }
+
+    // NextAuth adapter accounts unique compound index (explicitly provisioned only;
+    // run npm run db:preflight:auth before applying to any existing database).
+    const nativeDb = mongoose.connection.db
+    if (!nativeDb) {
+      throw new Error('MongoDB native db handle unavailable while provisioning accounts index')
+    }
+    console.log('📊 Creating NextAuth accounts unique compound index...')
+    await nativeDb.collection(DEFAULT_AUTH_COLLECTIONS.Accounts).createIndex(
+      { provider: 1, providerAccountId: 1 },
+      { unique: true, name: ACCOUNTS_PROVIDER_UNIQUE_INDEX_NAME }
+    )
+    console.log('✅ Accounts unique compound index created')
 
     // List all indexes to verify
     console.log('\n📋 Current WishBloom indexes:')

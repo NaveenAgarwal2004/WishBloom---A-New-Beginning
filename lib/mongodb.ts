@@ -3,20 +3,14 @@ import { env } from './env'
 import { resolveVerifiedMongoDbName } from './mongodb-config'
 
 const MONGODB_URI = env.MONGODB_URI
-const { dbName: DB_NAME, missingUriPath } = resolveVerifiedMongoDbName({
-  uri: MONGODB_URI,
-  configuredDbName: env.DB_NAME,
-})
-
 if (!MONGODB_URI) {
   throw new Error('Please define MONGODB_URI in environment variables')
 }
 
-if (missingUriPath) {
-  console.warn(
-    '⚠️ MONGODB_URI has no explicit database path; aligning Mongoose and NextAuth adapter to DB_NAME.'
-  )
-}
+const { dbName: DB_NAME } = resolveVerifiedMongoDbName({
+  uri: MONGODB_URI,
+  configuredDbName: env.DB_NAME,
+})
 
 interface CachedConnection {
   conn: typeof mongoose | null

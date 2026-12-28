@@ -301,9 +301,12 @@ describe('WB-001 CI Stabilization: Optional Env Validation & DB Isolation', () =
   })
 
   describe('WB-011 — MongoDB database-name consistency & NextAuth v4 adapter contract', () => {
-    it('enforces exact database-name consistency between MONGODB_URI and DB_NAME', async () => {
-      const { resolveVerifiedMongoDbName } = await import('@/lib/mongodb-config')
+    it('parses standard, SRV, multi-host replica-set, and percent-encoded URIs without leaking secrets', async () => {
+      const { parseMongoConnectionString, resolveVerifiedMongoDbName } = await import(
+        '@/lib/mongodb-config'
+      )
 
+      // Standard single-host URI
       expect(
         resolveVerifiedMongoDbName({
           uri: 'mongodb://127.0.0.1:27017/wishbloom_ci_unit',
@@ -313,21 +316,48 @@ describe('WB-001 CI Stabilization: Optional Env Validation & DB Isolation', () =
         dbName: 'wishbloom_ci_unit',
         uriDbName: 'wishbloom_ci_unit',
         missingUriPath: false,
+        isSrv: false,
       })
 
-      // Missing URI path aligns explicitly to DB_NAME and flags missingUriPath for operator warning
+      // SRV URI with matching path DB
       expect(
         resolveVerifiedMongoDbName({
-          uri: 'mongodb+srv://cluster.example.invalid/?retryWrites=true',
+          uri: 'mongodb+srv://cluster.example.invalid/wishbloom?retryWrites=true&w=majority',
           configuredDbName: 'wishbloom',
         })
       ).toEqual({
         dbName: 'wishbloom',
-        uriDbName: null,
-        missingUriPath: true,
+        uriDbName: 'wishbloom',
+        missingUriPath: false,
+        isSrv: true,
       })
 
-      // Disagreeing URI path and DB_NAME must fail closed instead of silently switching DBs
+      // Multi-host replica set with percent-encoded credentials and DB name
+      const multiHostUri =
+        'mongodb://user%40org:s%3Ae%2Fc%23r%3Fet@host1.example.invalid:27017,host2.example.invalid:27017,host3.example.invalid:27017/wishbloom%20prod?replicaSet=rs0&authSource=admin'
+      const parsedMulti = parseMongoConnectionString(multiHostUri)
+      expect(parsedMulti.hosts).toHaveLength(3)
+      expect(
+        resolveVerifiedMongoDbName({
+          uri: multiHostUri,
+          configuredDbName: 'wishbloom prod',
+        })
+      ).toEqual({
+        dbName: 'wishbloom prod',
+        uriDbName: 'wishbloom prod',
+        missingUriPath: false,
+        isSrv: false,
+      })
+
+      // Missing URI path must fail closed (never silently switch between "test" and DB_NAME)
+      expect(() =>
+        resolveVerifiedMongoDbName({
+          uri: 'mongodb+srv://cluster.example.invalid/?retryWrites=true',
+          configuredDbName: 'wishbloom',
+        })
+      ).toThrow(/missing an explicit database path/i)
+
+      // Disagreeing URI path and DB_NAME must fail closed
       expect(() =>
         resolveVerifiedMongoDbName({
           uri: 'mongodb+srv://cluster.example.invalid/wishbloom_legacy',
@@ -335,20 +365,90 @@ describe('WB-001 CI Stabilization: Optional Env Validation & DB Isolation', () =
         })
       ).toThrow(/database name mismatch/i)
 
-      expect(() =>
-        resolveVerifiedMongoDbName({
-          uri: 'mongodb://127.0.0.1:27017/wishbloom_a',
-          configuredDbName: 'wishbloom_b',
-        })
-      ).toThrow(/database name mismatch/i)
+      // Malformed URIs must fail closed WITHOUT leaking credentials, hostnames, or raw URI
+      const secretToken = 'SUPER_SECRET_PASSWORD_999'
+      const malformedUris = [
+        `https://user:${secretToken}@evil.example.invalid/wishbloom`,
+        `mongodb://user:${secretToken}@/wishbloom`,
+        `mongodb://user:unencoded@pass:${secretToken}@host.example.invalid/wishbloom`,
+        '',
+      ]
+      for (const badUri of malformedUris) {
+        let errMessage = ''
+        try {
+          resolveVerifiedMongoDbName({ uri: badUri, configuredDbName: 'wishbloom' })
+        } catch (err) {
+          errMessage = err instanceof Error ? err.message : String(err)
+        }
+        expect(errMessage.length).toBeGreaterThan(0)
+        expect(errMessage).not.toContain(secretToken)
+        expect(errMessage).not.toContain('evil.example.invalid')
+        expect(errMessage).not.toContain('host.example.invalid')
+        if (badUri) expect(errMessage).not.toContain(badUri)
+      }
     })
 
-    it('preserves full @auth/mongodb-adapter contract with strict ObjectId handling and explicit DB selection', async () => {
+    it('validates accounts unique compound index strictly and rejects unsafe specs', async () => {
+      const {
+        ACCOUNTS_PROVIDER_UNIQUE_INDEX_NAME,
+        isValidAccountsProviderUniqueIndex,
+      } = await import('@/lib/auth-mongodb-adapter')
+
+      const valid = {
+        name: ACCOUNTS_PROVIDER_UNIQUE_INDEX_NAME,
+        unique: true,
+        key: { provider: 1, providerAccountId: 1 },
+      }
+      expect(isValidAccountsProviderUniqueIndex(valid)).toBe(true)
+      expect(
+        isValidAccountsProviderUniqueIndex({ ...valid, collation: { locale: 'simple' } })
+      ).toBe(true)
+
+      expect(isValidAccountsProviderUniqueIndex({ ...valid, name: 'wrong_name' })).toBe(false)
+      expect(isValidAccountsProviderUniqueIndex({ ...valid, unique: false })).toBe(false)
+      expect(isValidAccountsProviderUniqueIndex({ ...valid, sparse: true })).toBe(false)
+      expect(isValidAccountsProviderUniqueIndex({ ...valid, hidden: true })).toBe(false)
+      expect(isValidAccountsProviderUniqueIndex({ ...valid, expireAfterSeconds: 60 })).toBe(false)
+      expect(
+        isValidAccountsProviderUniqueIndex({
+          ...valid,
+          partialFilterExpression: { provider: { $type: 'string' } },
+        })
+      ).toBe(false)
+      expect(
+        isValidAccountsProviderUniqueIndex({
+          ...valid,
+          key: { providerAccountId: 1, provider: 1 },
+        })
+      ).toBe(false)
+      expect(
+        isValidAccountsProviderUniqueIndex({
+          ...valid,
+          collation: { locale: 'en', strength: 2 },
+        })
+      ).toBe(false)
+    })
+
+    it('preserves full @auth/mongodb-adapter contract with atomic linkAccount, strict index/reference checks, and explicit DB selection', async () => {
       const { ObjectId } = await import('mongodb')
-      const { WishBloomMongoDBAdapter } = await import('@/lib/auth-mongodb-adapter')
+      const {
+        ACCOUNTS_PROVIDER_UNIQUE_INDEX_NAME,
+        AccountBindingConflictError,
+        AccountIndexUnavailableError,
+        InvalidAccountReferenceError,
+        WishBloomMongoDBAdapter,
+      } = await import('@/lib/auth-mongodb-adapter')
 
       const collections = new Map<string, Array<Record<string, unknown>>>()
       let selectedDbName: string | null = null
+      let accountIndexes: Array<Record<string, unknown>> = [
+        {
+          name: ACCOUNTS_PROVIDER_UNIQUE_INDEX_NAME,
+          unique: true,
+          key: { provider: 1, providerAccountId: 1 },
+        },
+      ]
+      let throwOnIndexRead = false
 
       const getRows = (name: string) => {
         if (!collections.has(name)) collections.set(name, [])
@@ -367,9 +467,43 @@ describe('WB-001 CI Stabilization: Optional Env Validation & DB Isolation', () =
           return {
             collection(colName: string) {
               return {
+                async indexes() {
+                  if (throwOnIndexRead) throw new Error('index metadata failure')
+                  return colName === 'accounts' ? accountIndexes : []
+                },
                 async insertOne(doc: Record<string, unknown>) {
+                  if (colName === 'accounts') {
+                    const hasValidUnique = accountIndexes.some(
+                      (idx) =>
+                        idx.name === ACCOUNTS_PROVIDER_UNIQUE_INDEX_NAME && idx.unique === true
+                    )
+                    if (
+                      hasValidUnique &&
+                      getRows(colName).some(
+                        (r) =>
+                          r.provider === doc.provider &&
+                          r.providerAccountId === doc.providerAccountId
+                      )
+                    ) {
+                      const err = new Error('E11000 duplicate key') as Error & { code?: number }
+                      err.code = 11000
+                      throw err
+                    }
+                  }
                   getRows(colName).push({ ...doc })
                   return { insertedId: doc._id }
+                },
+                find(query: Record<string, unknown>) {
+                  const found = getRows(colName).filter((d) => matches(d, query))
+                  return {
+                    limit(n: number) {
+                      return {
+                        async toArray() {
+                          return found.slice(0, n)
+                        },
+                      }
+                    },
+                  }
                 },
                 async findOne(query: Record<string, unknown>) {
                   return getRows(colName).find((d) => matches(d, query)) ?? null
@@ -423,9 +557,14 @@ describe('WB-001 CI Stabilization: Optional Env Validation & DB Isolation', () =
         email: 'grace@example.com',
         emailVerified: new Date('2026-01-01T00:00:00.000Z'),
       })
+      const otherUser = await adapter.createUser!({
+        name: 'Ada',
+        email: 'ada@example.com',
+        emailVerified: new Date('2026-01-01T00:00:00.000Z'),
+      })
       expect(selectedDbName).toBe('wishbloom_ci_unit')
       expect(createdUser.id).toMatch(/^[a-f0-9]{24}$/)
-      expect((await adapter.getUser!('not-an-object-id'))).toBeNull()
+      expect(await adapter.getUser!('not-an-object-id')).toBeNull()
       expect((await adapter.getUser!(createdUser.id))?.email).toBe('grace@example.com')
       expect((await adapter.getUserByEmail!('grace@example.com'))?.id).toBe(createdUser.id)
 
@@ -435,6 +574,39 @@ describe('WB-001 CI Stabilization: Optional Env Validation & DB Isolation', () =
         adapter.updateUser!({ id: new ObjectId().toHexString(), name: 'Missing' })
       ).rejects.toThrow(/User not found/)
 
+      // Reject malformed and nonexistent foreign userIds (never fabricate ObjectIds)
+      await expect(
+        adapter.linkAccount!({
+          userId: 'not-a-valid-oid',
+          type: 'oauth',
+          provider: 'google',
+          providerAccountId: 'bad-ref-1',
+        })
+      ).rejects.toBeInstanceOf(InvalidAccountReferenceError)
+      await expect(
+        adapter.linkAccount!({
+          userId: new ObjectId().toHexString(),
+          type: 'oauth',
+          provider: 'google',
+          providerAccountId: 'missing-user-1',
+        })
+      ).rejects.toBeInstanceOf(InvalidAccountReferenceError)
+      await expect(
+        adapter.createSession!({
+          sessionToken: 'bad-sess',
+          userId: 'not-a-valid-oid',
+          expires: new Date('2027-01-01T00:00:00.000Z'),
+        })
+      ).rejects.toBeInstanceOf(InvalidAccountReferenceError)
+      await expect(
+        adapter.createSession!({
+          sessionToken: 'orphan-sess',
+          userId: new ObjectId().toHexString(),
+          expires: new Date('2027-01-01T00:00:00.000Z'),
+        })
+      ).rejects.toBeInstanceOf(InvalidAccountReferenceError)
+
+      // Link succeeds; idempotent same-owner retry succeeds without mutating binding
       const linked = await adapter.linkAccount!({
         userId: createdUser.id,
         type: 'oauth',
@@ -442,6 +614,24 @@ describe('WB-001 CI Stabilization: Optional Env Validation & DB Isolation', () =
         providerAccountId: 'google-sub-123',
       })
       expect((linked as { userId: string }).userId).toBe(createdUser.id)
+      const idempotentRetry = await adapter.linkAccount!({
+        userId: createdUser.id,
+        type: 'oauth',
+        provider: 'google',
+        providerAccountId: 'google-sub-123',
+      })
+      expect((idempotentRetry as { userId: string }).userId).toBe(createdUser.id)
+      expect(getRows('accounts')).toHaveLength(1)
+
+      // Conflicting owner rejected without modifying original binding
+      await expect(
+        adapter.linkAccount!({
+          userId: otherUser.id,
+          type: 'oauth',
+          provider: 'google',
+          providerAccountId: 'google-sub-123',
+        })
+      ).rejects.toBeInstanceOf(AccountBindingConflictError)
       expect(
         (
           await adapter.getUserByAccount!({
@@ -450,6 +640,48 @@ describe('WB-001 CI Stabilization: Optional Env Validation & DB Isolation', () =
           })
         )?.id
       ).toBe(createdUser.id)
+
+      // Missing/incompatible index and index-read errors fail closed
+      const savedIndexes = accountIndexes
+      accountIndexes = []
+      await expect(
+        adapter.getUserByAccount!({ provider: 'google', providerAccountId: 'google-sub-123' })
+      ).rejects.toBeInstanceOf(AccountIndexUnavailableError)
+      await expect(
+        adapter.linkAccount!({
+          userId: createdUser.id,
+          type: 'oauth',
+          provider: 'google',
+          providerAccountId: 'google-sub-new',
+        })
+      ).rejects.toBeInstanceOf(AccountIndexUnavailableError)
+      accountIndexes = savedIndexes
+      throwOnIndexRead = true
+      await expect(
+        adapter.getUserByAccount!({ provider: 'google', providerAccountId: 'google-sub-123' })
+      ).rejects.toBeInstanceOf(AccountIndexUnavailableError)
+      throwOnIndexRead = false
+
+      // Ambiguous legacy duplicate binding fails closed
+      getRows('accounts').push({
+        _id: new ObjectId(),
+        userId: new ObjectId(otherUser.id),
+        type: 'oauth',
+        provider: 'google',
+        providerAccountId: 'google-sub-123',
+      })
+      await expect(
+        adapter.getUserByAccount!({ provider: 'google', providerAccountId: 'google-sub-123' })
+      ).rejects.toBeInstanceOf(AccountBindingConflictError)
+      await expect(
+        adapter.linkAccount!({
+          userId: createdUser.id,
+          type: 'oauth',
+          provider: 'google',
+          providerAccountId: 'google-sub-123',
+        })
+      ).rejects.toBeInstanceOf(AccountBindingConflictError)
+      getRows('accounts').pop()
 
       const session = await adapter.createSession!({
         sessionToken: 'tok-123',

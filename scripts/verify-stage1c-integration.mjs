@@ -1186,6 +1186,174 @@ async function main() {
     const afterRevoke = await fetch(`${baseUrl}/api/drafts`, { headers: { Cookie: outCookie } })
     assert(afterRevoke.status === 401 && (await afterRevoke.json()).code === 'SESSION_REVOKED', 'post-recovery replay must 401 SESSION_REVOKED')
     console.log('✅ Real TCP MongoDB outage -> 503 zero-write -> recovery -> retry PASSED')
+
+    // ---- 4) WB-011 Account identity integrity on real MongoDB ----
+    require('ts-node').register({
+      project: path.join(REPO, 'tsconfig.scripts.json'),
+      transpileOnly: true,
+    })
+    const {
+      ACCOUNTS_PROVIDER_UNIQUE_INDEX_NAME,
+      AccountBindingConflictError,
+      AccountIndexUnavailableError,
+      InvalidAccountReferenceError,
+      WishBloomMongoDBAdapter,
+    } = require(path.join(REPO, 'lib', 'auth-mongodb-adapter.ts'))
+    const { resolveVerifiedMongoDbName } = require(path.join(REPO, 'lib', 'mongodb-config.ts'))
+
+    const resolvedCheck = resolveVerifiedMongoDbName({ uri: directMongoUri, configuredDbName: dbName })
+    assert(resolvedCheck.dbName === dbName, 'resolveVerifiedMongoDbName mismatch')
+
+    const accountsCol = db.collection('accounts')
+    const usersCol = db.collection('users')
+    const adapter = WishBloomMongoDBAdapter(Promise.resolve(mongoClient), {
+      databaseName: dbName,
+    })
+
+    const user1 = await adapter.createUser({
+      name: 'Integ Owner 1',
+      email: `acct-int-1-${Date.now()}@example.com`,
+      emailVerified: new Date(),
+    })
+    const user2 = await adapter.createUser({
+      name: 'Integ Owner 2',
+      email: `acct-int-2-${Date.now()}@example.com`,
+      emailVerified: new Date(),
+    })
+
+    // Concurrent same-owner linkAccount converges to 1 doc
+    const sameOwnerKey = { provider: 'google', providerAccountId: `g-same-${Date.now()}` }
+    const sameOwnerResults = await Promise.all([
+      adapter.linkAccount({ userId: user1.id, type: 'oauth', ...sameOwnerKey }),
+      adapter.linkAccount({ userId: user1.id, type: 'oauth', ...sameOwnerKey }),
+    ])
+    assert(
+      sameOwnerResults.every((r) => r.userId === user1.id),
+      'same-owner concurrent linkAccount did not converge cleanly'
+    )
+    assert(
+      (await accountsCol.countDocuments(sameOwnerKey)) === 1,
+      'same-owner concurrent linkAccount created duplicate doc'
+    )
+
+    // Concurrent conflicting-owner linkAccount binds exactly one winner & never overwrites
+    const conflictKey = { provider: 'google', providerAccountId: `g-conflict-${Date.now()}` }
+    const conflictSettled = await Promise.allSettled([
+      adapter.linkAccount({ userId: user1.id, type: 'oauth', ...conflictKey }),
+      adapter.linkAccount({ userId: user2.id, type: 'oauth', ...conflictKey }),
+    ])
+    assert(
+      conflictSettled.filter((r) => r.status === 'fulfilled').length === 1 &&
+        conflictSettled.filter(
+          (r) => r.status === 'rejected' && r.reason instanceof AccountBindingConflictError
+        ).length === 1,
+      'conflicting concurrent linkAccount must produce 1 fulfilled and 1 AccountBindingConflictError'
+    )
+    assert(
+      (await accountsCol.countDocuments(conflictKey)) === 1,
+      'conflicting concurrent linkAccount wrote duplicate doc'
+    )
+    const boundOwnerAfterRace = await adapter.getUserByAccount(conflictKey)
+    const losingOwnerId = boundOwnerAfterRace.id === user1.id ? user2.id : user1.id
+    let conflictThrown = false
+    try {
+      await adapter.linkAccount({ userId: losingOwnerId, type: 'oauth', ...conflictKey })
+    } catch (e) {
+      conflictThrown = e instanceof AccountBindingConflictError
+    }
+    assert(conflictThrown, 'subsequent conflicting linkAccount must throw AccountBindingConflictError')
+    assert(
+      (await adapter.getUserByAccount(conflictKey)).id === boundOwnerAfterRace.id,
+      'conflicting linkAccount altered original binding'
+    )
+
+    // Reject malformed and nonexistent foreign userIds without creating replacement ObjectIds
+    const countBeforeBadRefs = await accountsCol.countDocuments({})
+    for (const badUserId of ['not-an-object-id', new ObjectId().toHexString()]) {
+      let badRefThrown = false
+      try {
+        await adapter.linkAccount({
+          userId: badUserId,
+          type: 'oauth',
+          provider: 'google',
+          providerAccountId: `g-bad-${Date.now()}-${Math.random()}`,
+        })
+      } catch (e) {
+        badRefThrown = e instanceof InvalidAccountReferenceError
+      }
+      assert(badRefThrown, `malformed/nonexistent userId (${badUserId}) must throw InvalidAccountReferenceError`)
+    }
+    assert(
+      (await accountsCol.countDocuments({})) === countBeforeBadRefs,
+      'invalid foreign userId mutated accounts collection'
+    )
+
+    // Missing / malformed unique index fails closed (zero writes) + ambiguous legacy binding rejected
+    await accountsCol.dropIndex(ACCOUNTS_PROVIDER_UNIQUE_INDEX_NAME)
+    let missingIdxThrown = false
+    try {
+      await adapter.getUserByAccount(sameOwnerKey)
+    } catch (e) {
+      missingIdxThrown = e instanceof AccountIndexUnavailableError
+    }
+    assert(missingIdxThrown, 'missing accounts unique index must fail closed on getUserByAccount')
+
+    // Recreate with incompatible case-insensitive collation -> must still fail closed
+    await accountsCol.createIndex(
+      { provider: 1, providerAccountId: 1 },
+      {
+        unique: true,
+        name: ACCOUNTS_PROVIDER_UNIQUE_INDEX_NAME,
+        collation: { locale: 'en', strength: 2 },
+      }
+    )
+    let badCollationThrown = false
+    try {
+      await adapter.linkAccount({
+        userId: user1.id,
+        type: 'oauth',
+        provider: 'google',
+        providerAccountId: `g-badcol-${Date.now()}`,
+      })
+    } catch (e) {
+      badCollationThrown = e instanceof AccountIndexUnavailableError
+    }
+    assert(badCollationThrown, 'case-insensitive accounts index collation must fail closed')
+
+    // Insert ambiguous legacy duplicate binding while index dropped, then restore non-unique & verify rejection
+    await accountsCol.dropIndex(ACCOUNTS_PROVIDER_UNIQUE_INDEX_NAME)
+    const ambigKey = { provider: 'google', providerAccountId: `g-ambig-${Date.now()}` }
+    await accountsCol.insertMany([
+      { _id: new ObjectId(), userId: new ObjectId(user1.id), type: 'oauth', ...ambigKey },
+      { _id: new ObjectId(), userId: new ObjectId(user2.id), type: 'oauth', ...ambigKey },
+    ])
+    await accountsCol.createIndex(
+      { provider: 1, providerAccountId: 1 },
+      { unique: false, name: ACCOUNTS_PROVIDER_UNIQUE_INDEX_NAME }
+    )
+    let nonUniqueThrown = false
+    try {
+      await adapter.getUserByAccount(ambigKey)
+    } catch (e) {
+      nonUniqueThrown = e instanceof AccountIndexUnavailableError
+    }
+    assert(nonUniqueThrown, 'non-unique accounts index must fail closed')
+
+    // Restore valid unique index after removing synthetic ambiguous docs
+    await accountsCol.deleteMany(ambigKey)
+    await accountsCol.dropIndex(ACCOUNTS_PROVIDER_UNIQUE_INDEX_NAME)
+    await accountsCol.createIndex(
+      { provider: 1, providerAccountId: 1 },
+      { unique: true, name: ACCOUNTS_PROVIDER_UNIQUE_INDEX_NAME }
+    )
+    assert(
+      (await adapter.getUserByAccount(sameOwnerKey)).id === user1.id,
+      'accounts index recovery failed'
+    )
+    // Cleanup synthetic users
+    await accountsCol.deleteMany({ userId: { $in: [new ObjectId(user1.id), new ObjectId(user2.id)] } })
+    await usersCol.deleteMany({ _id: { $in: [new ObjectId(user1.id), new ObjectId(user2.id)] } })
+    console.log('✅ Account identity integrity (atomic same/conflict link, bad refs, index fail-closed & recovery) PASSED')
   } finally {
     await stopProcess(nextServer)
     await proxy.close()

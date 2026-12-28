@@ -20,7 +20,8 @@
       "fix/wb-release-stage1c-r7": false,
       "fix/wb-release-stage1c-r8": false,
       "fix/wb-011-phase-c": false,
-      "fix/wb-011-mongodb-auth": false
+      "fix/wb-011-mongodb-auth": false,
+      "fix/wb-011-mongodb-auth-r1": false
     }
   }
 }

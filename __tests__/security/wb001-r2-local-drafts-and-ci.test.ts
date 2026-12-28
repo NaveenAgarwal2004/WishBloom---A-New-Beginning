@@ -1,4 +1,5 @@
 import { describe, it, expect, jest, beforeEach, afterEach } from '@jest/globals'
+import { spawnSync } from 'node:child_process'
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
@@ -756,6 +757,132 @@ describe('WB-001-R2: Browser-Local Draft Privacy & CI Safeguards', () => {
       expect(ciYml).toContain("UPSTASH_REDIS_REST_URL: ''")
       expect(ciYml).toContain("UPSTASH_REDIS_REST_TOKEN: ''")
       expect(ciYml).toContain('image: mongo:7')
+    })
+
+    it('fails CI production npm audit gate on high/critical advisories or invalid audit payloads', () => {
+      const ciYml = fs.readFileSync(
+        path.join(process.cwd(), '.github/workflows/ci.yml'),
+        'utf8'
+      )
+      expect(ciYml).not.toContain('npm audit --omit=dev --json > audit-prod.json || true')
+      expect(ciYml).toContain('auditReportVersion !== 2')
+      expect(ciYml).toContain('prod.high > 0 || prod.critical > 0')
+
+      const match = ciYml.match(/PROD_EXIT="\$PROD_EXIT" FULL_EXIT="\$FULL_EXIT" node -e '\r?\n([\s\S]*?)\r?\n\s*'/)
+      expect(match).not.toBeNull()
+      const gateScript = match![1]
+
+      const runGate = (prodRaw: string, prodExit: number, fullRaw?: string, fullExit = 0) => {
+        const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'wb-audit-gate-'))
+        try {
+          fs.writeFileSync(path.join(tmp, 'audit-prod.json'), prodRaw, 'utf8')
+          fs.writeFileSync(
+            path.join(tmp, 'audit-full.json'),
+            fullRaw ?? JSON.stringify({
+              auditReportVersion: 2,
+              vulnerabilities: {},
+              metadata: { vulnerabilities: { info: 0, low: 0, moderate: 0, high: 0, critical: 0, total: 0 } },
+            }),
+            'utf8'
+          )
+          return spawnSync(process.execPath, ['-e', gateScript], {
+            cwd: tmp,
+            env: { ...process.env, PROD_EXIT: String(prodExit), FULL_EXIT: String(fullExit) },
+            encoding: 'utf8',
+          })
+        } finally {
+          fs.rmSync(tmp, { recursive: true, force: true })
+        }
+      }
+
+      const validZero = JSON.stringify({
+        auditReportVersion: 2,
+        vulnerabilities: {},
+        metadata: { vulnerabilities: { info: 0, low: 0, moderate: 0, high: 0, critical: 0, total: 0 } },
+      })
+      const withHigh = JSON.stringify({
+        auditReportVersion: 2,
+        vulnerabilities: { pkg: {} },
+        metadata: { vulnerabilities: { info: 0, low: 0, moderate: 0, high: 1, critical: 0, total: 1 } },
+      })
+      const withCritical = JSON.stringify({
+        auditReportVersion: 2,
+        vulnerabilities: { pkg: {} },
+        metadata: { vulnerabilities: { info: 0, low: 0, moderate: 0, high: 0, critical: 1, total: 1 } },
+      })
+
+      expect(runGate(validZero, 0).status).toBe(0)
+      expect(runGate(withHigh, 1).status).not.toBe(0)
+      expect(runGate(withCritical, 1).status).not.toBe(0)
+      expect(runGate(JSON.stringify({ error: { code: 'E403', summary: 'Forbidden' } }), 1).status).not.toBe(0)
+      expect(runGate('', 1).status).not.toBe(0)
+      expect(runGate('{not-json', 0).status).not.toBe(0)
+      expect(runGate(JSON.stringify({ auditReportVersion: 2, vulnerabilities: {} }), 0).status).not.toBe(0)
+      expect(runGate(validZero, 1).status).not.toBe(0)
+    })
+
+    it('disables unguarded next-pwa auto-registration and degrades cleanly when SW registration is blocked', async () => {
+      const nextCfg = fs.readFileSync(path.join(process.cwd(), 'next.config.mjs'), 'utf8')
+      expect(nextCfg).toContain('register: false')
+      expect(nextCfg).toContain('reloadOnOnline: false')
+
+      const origEnv = process.env.NODE_ENV
+      const origWindow = (global as Record<string, unknown>).window
+      const origDocument = (global as Record<string, unknown>).document
+      const origNavigator = (global as Record<string, unknown>).navigator
+
+      try {
+        ;(process.env as Record<string, string | undefined>).NODE_ENV = 'production'
+        const { registerServiceWorkerSafely } = await import('@/components/Providers')
+
+        const mockWindow = { addEventListener: jest.fn() }
+        ;(global as Record<string, unknown>).window = mockWindow
+        ;(global as Record<string, unknown>).document = { readyState: 'complete' }
+
+        // Normal registration
+        const okRegister = jest.fn<(...args: unknown[]) => Promise<unknown>>(() => Promise.resolve({}))
+        Object.defineProperty(global, 'navigator', {
+          configurable: true,
+          value: { serviceWorker: { register: okRegister } },
+        })
+        expect(() => registerServiceWorkerSafely()).not.toThrow()
+        expect(okRegister).toHaveBeenCalledWith('/sw.js', { scope: '/', updateViaCache: 'none' })
+
+        // Rejected promise (e.g., SecurityError / policy block)
+        Object.defineProperty(global, 'navigator', {
+          configurable: true,
+          value: { serviceWorker: { register: jest.fn(() => Promise.reject(new Error('SW blocked'))) } },
+        })
+        expect(() => registerServiceWorkerSafely()).not.toThrow()
+        await Promise.resolve()
+        await Promise.resolve()
+
+        // Undefined return (Playwright serviceWorkers: 'block')
+        Object.defineProperty(global, 'navigator', {
+          configurable: true,
+          value: { serviceWorker: { register: jest.fn(() => undefined) } },
+        })
+        expect(() => registerServiceWorkerSafely()).not.toThrow()
+
+        // Synchronous throw (private browsing restrictions)
+        Object.defineProperty(global, 'navigator', {
+          configurable: true,
+          value: { serviceWorker: { register: jest.fn(() => { throw new Error('Disabled') }) } },
+        })
+        expect(() => registerServiceWorkerSafely()).not.toThrow()
+
+        // Absent navigator.serviceWorker
+        Object.defineProperty(global, 'navigator', {
+          configurable: true,
+          value: {},
+        })
+        expect(() => registerServiceWorkerSafely()).not.toThrow()
+      } finally {
+        ;(process.env as Record<string, string | undefined>).NODE_ENV = origEnv
+        ;(global as Record<string, unknown>).window = origWindow
+        ;(global as Record<string, unknown>).document = origDocument
+        Object.defineProperty(global, 'navigator', { configurable: true, value: origNavigator })
+      }
     })
   })
 })

@@ -70,7 +70,6 @@ export default function CelebrationSection({
           whileInView={{ opacity: 1, scale: 1 }}
           viewport={{ once: true }}
           transition={{ duration: 0.8, delay: 0.2 }}
-          animate={{ scale: [1, 1.02, 1] }}
         >
           Let&apos;s Celebrate!
         </motion.h2>

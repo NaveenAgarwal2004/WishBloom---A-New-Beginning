@@ -9,18 +9,12 @@
 'use client'
 
 import Link from 'next/link'
-import { motion } from 'framer-motion'
 import FloralDecoration from '@/components/FloralDecoration'
 
 export default function NotFound() {
   return (
     <div className="min-h-screen bg-gradient-to-b from-warmCream-50 via-warmCream-100 to-rosePetal/5 flex items-center justify-center px-4 py-16">
-      <motion.div
-        className="max-w-2xl w-full text-center"
-        initial={{ opacity: 0, y: 20 }}
-        animate={{ opacity: 1, y: 0 }}
-        transition={{ duration: 0.6 }}
-      >
+      <div className="max-w-2xl w-full text-center">
         {/* Floral Decoration */}
         <div className="mb-8">
           <FloralDecoration className="mx-auto opacity-40" size={160} color="#C8B6A6" />
@@ -62,7 +56,7 @@ export default function NotFound() {
         <p className="mt-8 text-caption font-mono text-warmCream-400 uppercase tracking-widest">
           Error 404
         </p>
-      </motion.div>
+      </div>
     </div>
   )
 }

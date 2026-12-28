@@ -1,6 +1,5 @@
 'use client'
 
-import { motion } from 'framer-motion'
 import Link from 'next/link'
 import { Button } from '@/components/ui/button'
 import { APP_CONFIG } from '@/config/constants'
@@ -21,10 +20,7 @@ export default function HomepageHero() {
           The thoughtful virtual birthday gift for long-distance friends and loved ones. Collect photos and heartfelt notes into a collaborative pressed-flower scrapbook — complete with candles they can blow out through their microphone. Free, private, and no app needed.
         </p>
         
-        <motion.div
-          initial={false}
-          animate={{ opacity: 1, scale: 1 }}
-        >
+        <div>
           <Button asChild size="lg" data-testid="cta-create-button" className="bg-mossGreen hover:bg-mossGreen/90 text-white rounded-full px-8 py-6 text-lg font-heading shadow-soft hover:shadow-lg transition-all duration-300">
             <Link href="/create" prefetch={false}>
               Create a WishBloom Now
@@ -38,7 +34,7 @@ export default function HomepageHero() {
             <span className="hidden sm:inline text-warmCream-400" aria-hidden="true">•</span>
             <span>No signup needed to view</span>
           </p>
-        </motion.div>
+        </div>
       </div>
     </section>
   )

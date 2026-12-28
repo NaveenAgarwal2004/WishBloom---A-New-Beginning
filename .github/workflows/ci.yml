@@ -2,7 +2,7 @@ name: CI/CD Pipeline
 
 on:
   push:
-    branches: [main, develop, fix/wb-001-security, fix/wb-011-dependencies, fix/wb-011-next15, fix/wb-release-stage1a, fix/wb-release-stage1a-r1, fix/wb-release-stage1b, fix/wb-release-stage1b-r1, fix/wb-release-stage1c, fix/wb-release-stage1c-r1, fix/wb-release-stage1c-r2, fix/wb-release-stage1c-r3, fix/wb-release-stage1c-r4, fix/wb-release-stage1c-r5, fix/wb-release-stage1c-r6, fix/wb-release-stage1c-r7, fix/wb-release-stage1c-r8, fix/wb-011-phase-c, fix/wb-011-mongodb-auth, fix/wb-011-mongodb-auth-r1, fix/wb-release-reconciliation, fix/wb-final-release-prep]
+    branches: [main, develop, fix/wb-001-security, fix/wb-011-dependencies, fix/wb-011-next15, fix/wb-release-stage1a, fix/wb-release-stage1a-r1, fix/wb-release-stage1b, fix/wb-release-stage1b-r1, fix/wb-release-stage1c, fix/wb-release-stage1c-r1, fix/wb-release-stage1c-r2, fix/wb-release-stage1c-r3, fix/wb-release-stage1c-r4, fix/wb-release-stage1c-r5, fix/wb-release-stage1c-r6, fix/wb-release-stage1c-r7, fix/wb-release-stage1c-r8, fix/wb-011-phase-c, fix/wb-011-mongodb-auth, fix/wb-011-mongodb-auth-r1, fix/wb-release-reconciliation, fix/wb-final-release-prep, fix/wb-release-gate-remediation]
   pull_request:
     branches: [main, develop]
   workflow_dispatch:
@@ -78,18 +78,82 @@ jobs:
           name: codecov-umbrella
           fail_ci_if_error: false
 
-      # Security Audit — captures full + production-only dependency reports for triage
-      # Production vulnerabilities require a scheduled upgrade track (Next 16 / Mongoose 9 / Auth.js)
-      - name: Security Audit Report
+      # Security Audit Gate — fails CI on high/critical production advisories,
+      # registry/endpoint errors, or missing/invalid JSON output. Both prod and
+      # full (prod+dev) reports are always uploaded for triage.
+      - name: Security Audit Report & Production Gate
         run: |
-          npm audit --omit=dev --json > audit-prod.json || true
-          npm audit --json > audit-full.json || true
-          node -e '
+          set +e
+          npm audit --omit=dev --json > audit-prod.json
+          PROD_EXIT=$?
+          npm audit --json > audit-full.json
+          FULL_EXIT=$?
+          set -e
+
+          PROD_EXIT="$PROD_EXIT" FULL_EXIT="$FULL_EXIT" node -e '
             const fs = require("fs");
-            const prod = JSON.parse(fs.readFileSync("audit-prod.json", "utf8"));
-            const full = JSON.parse(fs.readFileSync("audit-full.json", "utf8"));
-            console.log("Production advisories:", JSON.stringify(prod.metadata?.vulnerabilities || {}));
-            console.log("Total (prod+dev) advisories:", JSON.stringify(full.metadata?.vulnerabilities || {}));
+            const prodExit = Number(process.env.PROD_EXIT);
+            const fullExit = Number(process.env.FULL_EXIT);
+
+            function parseAudit(file, label, exitCode) {
+              if (!fs.existsSync(file)) {
+                throw new Error(`${label}: missing ${file} (exit=${exitCode})`);
+              }
+              const raw = fs.readFileSync(file, "utf8").trim();
+              if (!raw) {
+                throw new Error(`${label}: empty ${file} (exit=${exitCode})`);
+              }
+              let data;
+              try {
+                data = JSON.parse(raw);
+              } catch (err) {
+                throw new Error(`${label}: invalid JSON in ${file} (${err.message}, exit=${exitCode})`);
+              }
+              if (!data || typeof data !== "object" || Array.isArray(data)) {
+                throw new Error(`${label}: non-object JSON payload in ${file}`);
+              }
+              if (data.error) {
+                throw new Error(`${label}: npm audit error: ${JSON.stringify(data.error)} (exit=${exitCode})`);
+              }
+              if (data.auditReportVersion !== 2) {
+                throw new Error(`${label}: unexpected auditReportVersion=${data.auditReportVersion}`);
+              }
+              if (!data.vulnerabilities || typeof data.vulnerabilities !== "object" || Array.isArray(data.vulnerabilities)) {
+                throw new Error(`${label}: missing vulnerabilities map in ${file}`);
+              }
+              const v = data.metadata && data.metadata.vulnerabilities;
+              if (!v || typeof v !== "object" || Array.isArray(v)) {
+                throw new Error(`${label}: missing metadata.vulnerabilities in ${file}`);
+              }
+              for (const k of ["info", "low", "moderate", "high", "critical", "total"]) {
+                if (typeof v[k] !== "number" || !Number.isFinite(v[k]) || v[k] < 0) {
+                  throw new Error(`${label}: invalid metadata.vulnerabilities.${k}=${v[k]}`);
+                }
+              }
+              return v;
+            }
+
+            const prod = parseAudit("audit-prod.json", "Production audit", prodExit);
+            console.log("Production advisories:", JSON.stringify(prod), `(exit=${prodExit})`);
+
+            try {
+              const full = parseAudit("audit-full.json", "Full (prod+dev) audit", fullExit);
+              console.log("Total (prod+dev) advisories:", JSON.stringify(full), `(exit=${fullExit})`);
+            } catch (err) {
+              console.warn("Full (prod+dev) audit warning:", err.message);
+            }
+
+            if (prod.high > 0 || prod.critical > 0) {
+              console.error(`FAIL: Production audit found high=${prod.high}, critical=${prod.critical} vulnerabilities.`);
+              process.exit(1);
+            }
+            if (prod.total > 0) {
+              console.warn(`WARN: Production audit reported moderate/low/info advisories: total=${prod.total} (moderate=${prod.moderate}, low=${prod.low}, info=${prod.info}).`);
+            }
+            if (!Number.isInteger(prodExit) || (prodExit !== 0 && prod.total === 0)) {
+              console.error(`FAIL: Production npm audit exited with code ${prodExit} despite total=0.`);
+              process.exit(1);
+            }
           '
 
       - name: Upload audit report

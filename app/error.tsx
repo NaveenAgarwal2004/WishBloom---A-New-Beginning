@@ -1,7 +1,6 @@
 'use client'
 
 import { useEffect } from 'react'
-import { motion } from 'framer-motion'
 
 export default function Error({
   error,
@@ -20,19 +19,13 @@ export default function Error({
 
   return (
     <div className="min-h-screen bg-warmCream-100 flex items-center justify-center px-4">
-      <motion.div
-        className="max-w-2xl w-full text-center"
-        initial={{ opacity: 0, y: 20 }}
-        animate={{ opacity: 1, y: 0 }}
-        transition={{ duration: 0.6 }}
-      >
+      <div className="max-w-2xl w-full text-center">
         {/* Decorative pressed flower */}
-        <motion.svg
+        <svg
           className="w-32 h-32 mx-auto mb-8 text-fadedRose opacity-60"
           viewBox="0 0 100 100"
-          initial={{ scale: 0, rotate: -30 }}
-          animate={{ scale: 1, rotate: -15 }}
-          transition={{ duration: 1, ease: [0.34, 1.56, 0.64, 1] }}
+          style={{ transform: 'rotate(-15deg)' }}
+          aria-hidden="true"
         >
           <circle cx="50" cy="50" r="12" fill="currentColor" />
           {Array.from({ length: 6 }).map((_, i) => {
@@ -50,7 +43,7 @@ export default function Error({
               />
             )
           })}
-        </motion.svg>
+        </svg>
 
         <h1 className="text-h2 font-heading font-bold text-sepiaInk mb-4">
           Something Unexpected Happened
@@ -74,7 +67,7 @@ export default function Error({
             Return Home
           </button>
         </div>
-      </motion.div>
+      </div>
     </div>
   )
 }

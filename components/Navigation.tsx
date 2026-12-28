@@ -186,14 +186,14 @@ export default function Navigation() {
         <div className="container mx-auto px-4 py-3">
           <div className="flex items-center justify-between">
             {/* Logo */}
-            <Link href="/" className="flex items-center hover:opacity-85 transition-opacity">
+            <Link href="/" prefetch={false} className="flex items-center hover:opacity-85 transition-opacity">
               <Image
                 src="/wishbloom-logo-transparent.png"
                 alt="WishBloom Logo"
-                width={150}
-                height={50}
+                width={121}
+                height={40}
+                sizes="121px"
                 className="h-10 w-auto object-contain"
-                priority
               />
             </Link>
 
@@ -225,7 +225,7 @@ export default function Navigation() {
                         className="gap-2 font-heading"
                         data-testid="nav-blog-btn"
                       >
-                        <Link href="/blog">
+                        <Link href="/blog" prefetch={false}>
                           <span className="hidden sm:inline">Journal</span>
                         </Link>
                       </Button>
@@ -286,7 +286,7 @@ export default function Navigation() {
                         size="sm"
                         className="gap-2 font-heading"
                       >
-                        <Link href="/blog">
+                        <Link href="/blog" prefetch={false}>
                           <span className="hidden sm:inline">Journal</span>
                         </Link>
                       </Button>
@@ -318,6 +318,7 @@ export default function Navigation() {
           {/* Home */}
           <Link
             href="/"
+            prefetch={false}
             className={`flex flex-col items-center justify-center gap-1 py-3 px-4 rounded-xl transition-all ${pathname === '/'
                 ? 'bg-fadedGold/20 text-sepiaInk'
                 : 'text-warmCream-700 hover:bg-warmCream-200/50'

@@ -1,8 +1,6 @@
 'use client'
 
 import { Check, ChevronLeft } from 'lucide-react'
-import { motion, AnimatePresence } from 'framer-motion'
-import dynamic from 'next/dynamic'
 import useWishBloomStore from '@/store/useWishBloomStore'
 import Step1Info from './steps/Step1Info'
 import { useMobile } from '@/hooks/use-mobile'
@@ -10,29 +8,19 @@ import { useAutoSave } from '@/hooks/useAutoSave'
 import { useToast } from '@/hooks/use-toast'
 import { Button } from '@/components/ui/button'
 import Link from 'next/link'
-import { useRef, useState, useSyncExternalStore } from 'react'
+import { Suspense, lazy, useRef, useState, useSyncExternalStore } from 'react'
 
-const stepLoadingFallback = () => (
+const stepLoadingFallback = (
   <div className="py-12 text-center text-body font-body text-warmCream-700" role="status">
     Loading step...
   </div>
 )
 
-const Step2Memories = dynamic(() => import('./steps/Step2Memories'), {
-  loading: stepLoadingFallback,
-})
-const Step3Messages = dynamic(() => import('./steps/Step3Messages'), {
-  loading: stepLoadingFallback,
-})
-const Step4Wishes = dynamic(() => import('./steps/Step4Wishes'), {
-  loading: stepLoadingFallback,
-})
-const Step5Preview = dynamic(() => import('./steps/Step5Preview'), {
-  loading: stepLoadingFallback,
-})
-const Step6Publish = dynamic(() => import('./steps/Step6Publish'), {
-  loading: stepLoadingFallback,
-})
+const Step2Memories = lazy(() => import('./steps/Step2Memories'))
+const Step3Messages = lazy(() => import('./steps/Step3Messages'))
+const Step4Wishes = lazy(() => import('./steps/Step4Wishes'))
+const Step5Preview = lazy(() => import('./steps/Step5Preview'))
+const Step6Publish = lazy(() => import('./steps/Step6Publish'))
 import {
   ACCOUNT_SCOPE_HEADER,
   DRAFT_CREATION_ID_REGEX,
@@ -573,11 +561,9 @@ export default function CreatePage() {
 
           {/* Progress Bar (Integrated into Header) */}
           <div className="absolute bottom-0 left-0 h-1 w-full bg-warmCream-200">
-            <motion.div
-              className="h-full bg-burntSienna"
-              initial={{ width: 0 }}
-              animate={{ width: `${(currentStep / 6) * 100}%` }}
-              transition={{ duration: 0.3 }}
+            <div
+              className="h-full bg-burntSienna transition-all duration-300"
+              style={{ width: `${(currentStep / 6) * 100}%` }}
             />
           </div>
         </header>
@@ -588,17 +574,11 @@ export default function CreatePage() {
         */}
         <main id="main-content" tabIndex={-1} className="flex-1 px-5 py-6 pb-72 focus:outline-none">
           {renderStatusBanners('mb-6')}
-          <AnimatePresence mode="wait">
-            <motion.div
-              key={currentStep}
-              initial={{ opacity: 0, y: 10 }}
-              animate={{ opacity: 1, y: 0 }}
-              exit={{ opacity: 0, y: -10 }}
-              transition={{ duration: 0.2 }}
-            >
+          <div key={currentStep} className="transition-opacity duration-200">
+            <Suspense fallback={stepLoadingFallback}>
               <CurrentStepComponent key={stepInstanceKey} />
-            </motion.div>
-          </AnimatePresence>
+            </Suspense>
+          </div>
         </main>
       </div>
     )
@@ -664,17 +644,11 @@ export default function CreatePage() {
 
       {renderStatusBanners('max-w-3xl mx-auto mb-8')}
 
-      <AnimatePresence mode="wait">
-        <motion.div
-          key={currentStep}
-          initial={{ opacity: 0, y: 20 }}
-          animate={{ opacity: 1, y: 0 }}
-          exit={{ opacity: 0, y: -20 }}
-          transition={{ duration: 0.3 }}
-        >
+      <div key={currentStep} className="transition-opacity duration-300">
+        <Suspense fallback={stepLoadingFallback}>
           <CurrentStepComponent key={stepInstanceKey} />
-        </motion.div>
-      </AnimatePresence>
+        </Suspense>
+      </div>
     </main>
   )
 }

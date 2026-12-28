@@ -20,7 +20,8 @@ const withBundleAnalyzer = bundleAnalyzer({
 const withPWA = withPWAInit({
   dest: 'public',
   disable: process.env.NODE_ENV === 'development',
-  register: true,
+  register: false,
+  reloadOnOnline: false,
   skipWaiting: true,
   cacheStartUrl: false,
   // Workbox configuration: strictly avoid caching user-specific API/RSC/dashboard/media responses

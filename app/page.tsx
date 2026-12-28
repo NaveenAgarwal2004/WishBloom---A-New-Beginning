@@ -1,16 +1,18 @@
 
 import type { Metadata } from 'next'
-import Hero from '@/components/Hero'
-import IntroMessage from '@/components/IntroMessage'
-import MemoryGallery from '@/components/MemoryGallery'
-import MessagesSection from '@/components/MessagesSection'
-import CelebrationSection from '@/components/CelebrationSection'
+import dynamic from 'next/dynamic'
 import Footer from '@/components/Footer'
 import MusicControl from '@/components/MusicControl'
 import HomepageHero from '@/components/HomepageHero'
-import HomepageFAQ from '@/components/HomepageFAQ'
 import { sampleWishBloom } from '@/lib/sampleData'
 import { AudioProvider } from '@/context/AudioContext'
+
+const Hero = dynamic(() => import('@/components/Hero'))
+const IntroMessage = dynamic(() => import('@/components/IntroMessage'))
+const MemoryGallery = dynamic(() => import('@/components/MemoryGallery'))
+const MessagesSection = dynamic(() => import('@/components/MessagesSection'))
+const CelebrationSection = dynamic(() => import('@/components/CelebrationSection'))
+const HomepageFAQ = dynamic(() => import('@/components/HomepageFAQ'))
 
 export const metadata: Metadata = {
   title: 'Free Birthday Memory Book Creator Online | WishBloom',
@@ -159,7 +161,11 @@ export default function App() {
         <main id="main-content" tabIndex={-1} className="min-h-screen bg-warmCream-100 pt-16 pb-bottom-nav md:pb-0 focus:outline-none">
           <HomepageHero />
           
-          <div id="demo-section" className="border-t border-warmCream-200">
+          <div
+            id="demo-section"
+            className="border-t border-warmCream-200"
+            style={{ contentVisibility: 'auto', containIntrinsicSize: '0 4000px' }}
+          >
             <div className="bg-warmCream-200/50 py-6 text-center border-b border-warmCream-300">
               <p className="text-body-lg font-heading italic text-sepiaInk">
                 Below is a live interactive preview of a WishBloom birthday scrapbook

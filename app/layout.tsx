@@ -27,7 +27,7 @@ const cormorantGaramond = localFont({
     },
   ],
   variable: '--font-heading',
-  display: 'swap',
+  display: 'optional',
   preload: true,
 })
 
@@ -45,7 +45,7 @@ const spectral = localFont({
     },
   ],
   variable: '--font-body',
-  display: 'swap',
+  display: 'optional',
   preload: true,
 })
 
@@ -63,7 +63,7 @@ const ebGaramond = localFont({
     },
   ],
   variable: '--font-accent',
-  display: 'swap',
+  display: 'optional',
   preload: false,
 })
 
@@ -81,7 +81,7 @@ const ibmPlexMono = localFont({
     },
   ],
   variable: '--font-mono',
-  display: 'swap',
+  display: 'optional',
   preload: false,
 })
 

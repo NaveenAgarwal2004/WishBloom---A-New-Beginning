@@ -80,6 +80,7 @@ export default function CookieConsent() {
             Essential storage keeps sessions and isolated drafts working. Optional analytics only measure public pages.{' '}
             <Link
               href="/privacy"
+              prefetch={false}
               className="underline font-medium text-burntSienna hover:text-sepiaInk transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-burntSienna rounded"
             >
               Privacy Policy

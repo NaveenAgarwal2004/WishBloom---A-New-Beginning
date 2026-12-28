@@ -24,7 +24,8 @@
       "fix/wb-011-mongodb-auth-r1": false,
       "fix/blog-published-at-hotfix": false,
       "fix/wb-release-reconciliation": false,
-      "fix/wb-final-release-prep": false
+      "fix/wb-final-release-prep": false,
+      "fix/wb-release-gate-remediation": false
     }
   }
 }

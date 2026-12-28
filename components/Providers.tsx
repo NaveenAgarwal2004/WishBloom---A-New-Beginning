@@ -520,7 +520,44 @@ function AuthSessionGuard({ children }: { children: ReactNode }) {
   return <>{children}</>
 }
 
+export function registerServiceWorkerSafely(): void {
+  if (
+    process.env.NODE_ENV !== 'production' ||
+    typeof window === 'undefined' ||
+    !('serviceWorker' in navigator) ||
+    typeof navigator.serviceWorker?.register !== 'function'
+  ) {
+    return
+  }
+
+  const doRegister = () => {
+    try {
+      const registration = navigator.serviceWorker.register('/sw.js', {
+        scope: '/',
+        updateViaCache: 'none',
+      })
+      if (registration && typeof registration.catch === 'function') {
+        registration.catch(() => {
+          // Gracefully degrade when service workers are blocked or unavailable
+        })
+      }
+    } catch {
+      // Gracefully degrade when registration throws synchronously in restricted modes
+    }
+  }
+
+  if (document.readyState === 'complete') {
+    doRegister()
+  } else {
+    window.addEventListener('load', doRegister, { once: true })
+  }
+}
+
 export default function Providers({ children }: { children: ReactNode }) {
+  useEffect(() => {
+    registerServiceWorkerSafely()
+  }, [])
+
   return (
     <SessionProvider>
       <AuthSessionGuard>{children}</AuthSessionGuard>

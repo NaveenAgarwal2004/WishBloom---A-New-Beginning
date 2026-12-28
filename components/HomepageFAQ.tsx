@@ -1,7 +1,6 @@
 'use client'
 
 import { useState } from 'react'
-import { motion } from 'framer-motion'
 import { ChevronDown } from 'lucide-react'
 import Link from 'next/link'
 
@@ -98,14 +97,12 @@ export default function HomepageFAQ() {
                     <span className="text-body-lg md:text-h5 font-heading font-semibold text-sepiaInk group-hover:text-burntSienna transition-colors leading-snug">
                       {faq.question}
                     </span>
-                    <motion.div
-                      animate={{ rotate: isOpen ? 180 : 0 }}
-                      transition={{ duration: 0.25 }}
-                      className="flex-shrink-0 w-8 h-8 rounded-full bg-warmCream-100 flex items-center justify-center"
+                    <div
+                      className={`flex-shrink-0 w-8 h-8 rounded-full bg-warmCream-100 flex items-center justify-center transition-transform duration-200 ${isOpen ? 'rotate-180' : ''}`}
                       aria-hidden="true"
                     >
                       <ChevronDown size={18} className="text-fadedGold" />
-                    </motion.div>
+                    </div>
                   </button>
                 </h3>
 

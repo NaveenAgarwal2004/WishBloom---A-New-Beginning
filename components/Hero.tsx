@@ -109,7 +109,7 @@ export default function Hero({ recipientName, creativeAgeDescription }: HeroProp
         </motion.button>
 
         <div className="mt-4">
-          <Link href="/create" data-testid="cta-create-link" className="underline text-burntSienna hover:text-sepiaInk text-body">
+          <Link href="/create" prefetch={false} data-testid="cta-create-link" className="underline text-burntSienna hover:text-sepiaInk text-body">
             Start creating →
           </Link>
         </div>

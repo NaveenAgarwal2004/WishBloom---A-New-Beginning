@@ -57,21 +57,30 @@
   }
 }
 
-/* Phase 2: Enhanced Paper Texture Backgrounds */
+/* Phase 2: Enhanced Paper Texture Backgrounds (lightweight CSS grain without software SVG feTurbulence) */
 .bg-paper-texture {
   background-color: #FBF7F0;
-  background-image: url("data:image/svg+xml,%3Csvg viewBox='0 0 200 200' xmlns='http://www.w3.org/2000/svg'%3E%3Cfilter id='noiseFilter'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='0.65' numOctaves='3' stitchTiles='stitch'/%3E%3C/filter%3E%3Crect width='100%25' height='100%25' filter='url(%23noiseFilter)' opacity='0.08'/%3E%3C/svg%3E");
+  background-image:
+    radial-gradient(rgba(122, 92, 71, 0.04) 1px, transparent 0),
+    radial-gradient(rgba(212, 163, 115, 0.05) 1px, transparent 0);
+  background-size: 24px 24px;
+  background-position: 0 0, 12px 12px;
 }
 
 .bg-paper-texture-prominent {
   background-color: #FBF7F0;
-  background-image: url("data:image/svg+xml,%3Csvg viewBox='0 0 200 200' xmlns='http://www.w3.org/2000/svg'%3E%3Cfilter id='noiseFilter'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='0.65' numOctaves='3' stitchTiles='stitch'/%3E%3C/filter%3E%3Crect width='100%25' height='100%25' filter='url(%23noiseFilter)' opacity='0.15'/%3E%3C/svg%3E");
+  background-image:
+    radial-gradient(rgba(122, 92, 71, 0.065) 1px, transparent 0),
+    radial-gradient(rgba(212, 163, 115, 0.08) 1px, transparent 0);
+  background-size: 22px 22px;
+  background-position: 0 0, 11px 11px;
 }
 
 .bg-cream-with-texture {
-  background: linear-gradient(to bottom, #FFFDF9 0%, #FBF7F0 100%);
-  background-image: 
-    url("data:image/svg+xml,%3Csvg viewBox='0 0 200 200' xmlns='http://www.w3.org/2000/svg'%3E%3Cfilter id='noiseFilter'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='0.65' numOctaves='3' stitchTiles='stitch'/%3E%3C/filter%3E%3Crect width='100%25' height='100%25' filter='url(%23noiseFilter)' opacity='0.1'/%3E%3C/svg%3E");
+  background:
+    radial-gradient(rgba(122, 92, 71, 0.045) 1px, transparent 0),
+    linear-gradient(to bottom, #FFFDF9 0%, #FBF7F0 100%);
+  background-size: 24px 24px, 100% 100%;
 }
 
 /* Custom scrollbar with enhanced styling */

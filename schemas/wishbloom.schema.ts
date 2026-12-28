@@ -1,4 +1,4 @@
-import { z } from '@/lib/zod'
+import * as z from '@/lib/zod'
 import {
   ANONYMOUS_PUBLISH_CAPABILITY_REGEX,
   DRAFT_CREATION_ID_REGEX,

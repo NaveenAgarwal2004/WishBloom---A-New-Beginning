@@ -1,5 +1,30 @@
 // tests/e2e/wishbloom.spec.ts
-import { test, expect } from '@playwright/test'
+import { test, expect, type Page } from '@playwright/test'
+
+/**
+ * Deterministically waits for CookieConsent hydration on a page and dismisses
+ * the banner if no stored choice is already present. Never uses deprecated
+ * `locator.isVisible({ timeout })` (which ignores timeout in Playwright).
+ */
+async function dismissCookieConsentIfShown(
+  page: Page,
+  choice: 'essential' | 'accepted' = 'essential'
+): Promise<void> {
+  const banner = page.getByTestId('cookie-consent-banner')
+  await page.waitForFunction(
+    () =>
+      document.querySelector('[data-testid="cookie-consent-banner"]') !== null ||
+      window.localStorage.getItem('wishbloom_cookie_consent') !== null,
+    null,
+    { timeout: 10000 }
+  )
+
+  if (await banner.isVisible()) {
+    const btnTestId = choice === 'accepted' ? 'cookie-accept-btn' : 'cookie-essential-btn'
+    await page.getByTestId(btnTestId).click()
+    await expect(banner).toBeHidden()
+  }
+}
 
 test.describe('WishBloom Homepage', () => {
   // ✅ ROOT FIX #1: Don't test font loading - it's browser/network dependent
@@ -66,6 +91,30 @@ test.describe('WishBloom Homepage', () => {
     
     const hero = page.locator('section').first()
     await expect(hero).toBeVisible()
+  })
+
+  test('should render / and /create without React #418 hydration errors across timezones and reloads', async ({ browser }) => {
+    for (const tz of ['UTC', 'America/New_York']) {
+      const context = await browser.newContext({ timezoneId: tz })
+      const page = await context.newPage()
+      const hydrationErrors: string[] = []
+      page.on('pageerror', (err) => {
+        if (/418|hydrat/i.test(err.message)) {
+          hydrationErrors.push(err.message)
+        }
+      })
+
+      try {
+        for (const route of ['/', '/create']) {
+          await page.goto(route, { waitUntil: 'load' })
+          await page.reload({ waitUntil: 'load' })
+        }
+        await dismissCookieConsentIfShown(page, 'essential')
+        expect(hydrationErrors, `Hydration errors in TZ=${tz}`).toEqual([])
+      } finally {
+        await context.close()
+      }
+    }
   })
 })
 
@@ -148,11 +197,7 @@ test.describe('WishBloom Creation Flow', () => {
     await expect(form).toBeVisible({ timeout: 10000 })
 
     // Select essential-only cookies cleanly when banner is shown
-    const essentialBtn = page.getByTestId('cookie-essential-btn')
-    if (await essentialBtn.isVisible({ timeout: 2500 }).catch(() => false)) {
-      await essentialBtn.click()
-      await expect(page.getByTestId('cookie-consent-banner')).toBeHidden()
-    }
+    await dismissCookieConsentIfShown(page, 'essential')
 
     const recipientInput = page.getByTestId('recipient-name-input')
     await recipientInput.fill('Test Recipient')
@@ -213,11 +258,7 @@ test.describe('WishBloom Creation Flow', () => {
     await expect(step1Header).toBeVisible({ timeout: 10000 })
 
     // Select essential-only cookies cleanly before filling out the wizard
-    const essentialBtn = page.getByTestId('cookie-essential-btn')
-    if (await essentialBtn.isVisible({ timeout: 2500 }).catch(() => false)) {
-      await essentialBtn.click()
-      await expect(page.getByTestId('cookie-consent-banner')).toBeHidden()
-    }
+    await dismissCookieConsentIfShown(page, 'essential')
 
     const recipientInput = page.getByTestId('recipient-name-input')
     await recipientInput.fill(recipientName)
@@ -679,10 +720,7 @@ test.describe('Draft Integrity & Dashboard Lifecycle Regressions', () => {
     await page.waitForURL((u) => u.pathname === '/', { timeout: 15000 })
 
     await page.goto('/create', { waitUntil: 'domcontentloaded' })
-    const consentAccept = page.getByTestId('cookie-accept-btn')
-    if (await consentAccept.isVisible({ timeout: 2000 }).catch(() => false)) {
-      await consentAccept.click()
-    }
+    await dismissCookieConsentIfShown(page, 'accepted')
     await page.getByTestId('recipient-name-input').fill('Guest Imported Draft')
     await page.getByTestId('intro-message-textarea').fill('Guest draft brought safely into authenticated account.')
 
@@ -983,10 +1021,7 @@ test.describe('Stage 1B — Server-Enforced Session Revocation & Cross-Tab Integ
       expect((await tab1.request.post(`${origin}/api/auth/signup`, { data: { name: 'User B', email: emailB, password } })).status()).toBe(201)
 
       await tab1.goto('/auth/signin?callbackUrl=/dashboard', { waitUntil: 'domcontentloaded' })
-      const essentialBtn = tab1.getByTestId('cookie-essential-btn')
-      if (await essentialBtn.isVisible({ timeout: 1000 }).catch(() => false)) {
-        await essentialBtn.click()
-      }
+      await dismissCookieConsentIfShown(tab1, 'essential')
       await expect(tab1.locator('form[data-ready="true"]')).toBeVisible({ timeout: 20000 })
       await tab1.locator('input#email').fill(emailA)
       await tab1.locator('input#password').fill(password)
@@ -1184,10 +1219,7 @@ test.describe('Stage 1B — Server-Enforced Session Revocation & Cross-Tab Integ
       ).toBe(201)
 
       await page.goto('/auth/signin?callbackUrl=/dashboard', { waitUntil: 'domcontentloaded' })
-      const essentialBtn = page.getByTestId('cookie-essential-btn')
-      if (await essentialBtn.isVisible({ timeout: 1000 }).catch(() => false)) {
-        await essentialBtn.click()
-      }
+      await dismissCookieConsentIfShown(page, 'essential')
       await expect(page.locator('form[data-ready="true"]')).toBeVisible({ timeout: 20000 })
       await page.locator('input#email').fill(email)
       await page.locator('input#password').fill(password)
@@ -1231,7 +1263,11 @@ test.describe('Stage 1B — Server-Enforced Session Revocation & Cross-Tab Integ
 
       await page.getByTestId('nav-signout-btn').click()
       const discardBtn = page.getByTestId('signout-discard-and-continue')
-      if (await discardBtn.isVisible({ timeout: 1500 }).catch(() => false)) {
+      const hasDiscardPrompt = await discardBtn
+        .waitFor({ state: 'visible', timeout: 1500 })
+        .then(() => true)
+        .catch(() => false)
+      if (hasDiscardPrompt) {
         await discardBtn.click()
       }
 
@@ -1333,10 +1369,7 @@ test.describe('Stage 1B — Server-Enforced Session Revocation & Cross-Tab Integ
 
       const signInUser = async (page: import('@playwright/test').Page, email: string) => {
         await page.goto('/auth/signin?callbackUrl=/dashboard', { waitUntil: 'domcontentloaded' })
-        const essentialBtn = page.getByTestId('cookie-essential-btn')
-        if (await essentialBtn.isVisible({ timeout: 1000 }).catch(() => false)) {
-          await essentialBtn.click()
-        }
+        await dismissCookieConsentIfShown(page, 'essential')
         await expect(page.locator('form[data-ready="true"]')).toBeVisible({ timeout: 20000 })
         await page.locator('input#email').fill(email)
         await page.locator('input#password').fill(password)
@@ -1443,10 +1476,7 @@ test.describe('Stage 1B — Server-Enforced Session Revocation & Cross-Tab Integ
 
     const signIn = async (page: import('@playwright/test').Page, email: string) => {
       await page.goto('/auth/signin?callbackUrl=/dashboard', { waitUntil: 'domcontentloaded' })
-      const essentialBtn = page.getByTestId('cookie-essential-btn')
-      if (await essentialBtn.isVisible({ timeout: 1000 }).catch(() => false)) {
-        await essentialBtn.click()
-      }
+      await dismissCookieConsentIfShown(page, 'essential')
       await expect(page.locator('form[data-ready="true"]')).toBeVisible({ timeout: 20000 })
       await page.locator('input#email').fill(email)
       await page.locator('input#password').fill(password)
@@ -1953,10 +1983,7 @@ test.describe('Stage 1B — Server-Enforced Session Revocation & Cross-Tab Integ
 
     const signIn = async (page: import('@playwright/test').Page, email: string) => {
       await page.goto('/auth/signin?callbackUrl=/dashboard', { waitUntil: 'domcontentloaded' })
-      const essentialBtn = page.getByTestId('cookie-essential-btn')
-      if (await essentialBtn.isVisible({ timeout: 1000 }).catch(() => false)) {
-        await essentialBtn.click()
-      }
+      await dismissCookieConsentIfShown(page, 'essential')
       await expect(page.locator('form[data-ready="true"]')).toBeVisible({ timeout: 20000 })
       await page.locator('input#email').fill(email)
       await page.locator('input#password').fill(password)

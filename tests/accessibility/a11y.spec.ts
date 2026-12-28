@@ -109,6 +109,7 @@ test.describe('Accessibility Tests', () => {
   test('form inputs should have labels', async ({ page }) => {
     await page.goto('/create', { waitUntil: 'domcontentloaded' })
     await page.locator('h2:has-text("Recipient Information")').waitFor({ state: 'visible' })
+    await page.getByTestId('recipient-name-input').waitFor({ state: 'visible', timeout: 10000 })
 
     const inputs = page.locator('input:visible, textarea:visible, select:visible')
     const count = await inputs.count()

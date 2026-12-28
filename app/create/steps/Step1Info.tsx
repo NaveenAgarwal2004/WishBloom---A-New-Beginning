@@ -2,7 +2,7 @@
 
 import { useForm } from 'react-hook-form'
 import { zodResolver } from '@hookform/resolvers/zod'
-import { z } from '@/lib/zod'
+import * as z from '@/lib/zod'
 import { ArrowRight } from 'lucide-react'
 import { useSession } from 'next-auth/react'
 import { useEffect } from 'react'

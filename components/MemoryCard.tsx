@@ -114,7 +114,7 @@ function StandardMemoryCard({ memory, rotation, index }: MemoryCardComponentProp
 
       {/* Date */}
       <time className="text-caption font-mono text-warmCream-600 block mb-3">
-        {new Date(memory.date).toLocaleDateString('en-US', { year: 'numeric', month: 'long', day: 'numeric' })}
+        {new Date(memory.date).toLocaleDateString('en-US', { year: 'numeric', month: 'long', day: 'numeric', timeZone: 'UTC' })}
       </time>
 
       {/* Image if present - Phase 2 Enhanced */}
@@ -264,7 +264,7 @@ function FeaturedMemoryCard({ memory, rotation, index }: MemoryCardComponentProp
 
       {/* Date */}
       <time className="text-body-sm font-mono text-warmCream-600 block mb-4">
-        {new Date(memory.date).toLocaleDateString('en-US', { year: 'numeric', month: 'long', day: 'numeric' })}
+        {new Date(memory.date).toLocaleDateString('en-US', { year: 'numeric', month: 'long', day: 'numeric', timeZone: 'UTC' })}
       </time>
 
       {/* Title */}

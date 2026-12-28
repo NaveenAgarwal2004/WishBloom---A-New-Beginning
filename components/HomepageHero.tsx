@@ -25,11 +25,11 @@ export default function HomepageHero() {
           initial={false}
           animate={{ opacity: 1, scale: 1 }}
         >
-          <Link href="/create">
-            <Button size="lg" data-testid="cta-create-button" className="bg-mossGreen hover:bg-mossGreen/90 text-white rounded-full px-8 py-6 text-lg font-heading shadow-soft hover:shadow-lg transition-all duration-300">
+          <Button asChild size="lg" data-testid="cta-create-button" className="bg-mossGreen hover:bg-mossGreen/90 text-white rounded-full px-8 py-6 text-lg font-heading shadow-soft hover:shadow-lg transition-all duration-300">
+            <Link href="/create" prefetch={false}>
               Create a WishBloom Now
-            </Button>
-          </Link>
+            </Link>
+          </Button>
 
           <p className="mt-4 text-xs md:text-sm font-body text-warmCream-700 italic flex items-center justify-center gap-2 flex-wrap">
             <span>🌸 Over {APP_CONFIG.COMMUNITY_STATS.MEMORIES_COUNT} memories preserved</span>

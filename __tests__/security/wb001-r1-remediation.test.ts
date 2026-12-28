@@ -1346,6 +1346,10 @@ describe('WB-001-R1 Remediation Verification Suite', () => {
       const useEffectSpy = jest
         .spyOn(React, 'useEffect')
         .mockImplementation(() => undefined)
+      const useSyncExternalStoreSpy = jest
+        .spyOn(React, 'useSyncExternalStore')
+        .mockImplementation(((_sub: unknown, getSnapshot: () => unknown) =>
+          getSnapshot()) as unknown as typeof React.useSyncExternalStore)
 
       const origFetch = global.fetch
       const signoutFetchMock = jest.fn<typeof fetch>(
@@ -1379,6 +1383,7 @@ describe('WB-001-R1 Remediation Verification Suite', () => {
         useStateSpy.mockRestore()
         useRefSpy.mockRestore()
         useEffectSpy.mockRestore()
+        useSyncExternalStoreSpy.mockRestore()
       }
     })
   })

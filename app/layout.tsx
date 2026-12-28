@@ -1,5 +1,6 @@
 
-import '@/lib/zod'
+import { config as configureZod } from 'zod/v4/core'
+configureZod({ jitless: true })
 import { Suspense } from 'react'
 import localFont from 'next/font/local'
 import './globals.css'

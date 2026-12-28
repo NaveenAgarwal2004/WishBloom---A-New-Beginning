@@ -82,7 +82,8 @@ function GuestbookNote({ entry, index }: { entry: IGuestbookEntry; index: number
           {new Date(entry.createdAt).toLocaleDateString('en-US', { 
             month: 'short', 
             day: 'numeric', 
-            year: 'numeric' 
+            year: 'numeric',
+            timeZone: 'UTC',
           })}
         </time>
       </div>

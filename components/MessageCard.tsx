@@ -100,7 +100,7 @@ function LetterCard({ message, index }: MessageCardProps) {
 
       {/* Date stamp */}
       <div className="absolute top-6 right-6 text-caption font-mono text-warmCream-600 px-3 py-1 bg-warmCream-200 rounded">
-        {new Date(message.date).toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' })}
+        {new Date(message.date).toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric', timeZone: 'UTC' })}
       </div>
 
       {/* Greeting */}

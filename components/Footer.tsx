@@ -19,7 +19,7 @@ interface FooterProps {
  * Includes Navigation Links, Legal Pages, Social Handles, Dynamic Stats, and Signatures
  */
 export default function Footer({ contributors = [], createdDate }: FooterProps) {
-  const currentYear = new Date().getFullYear()
+  const currentYear = new Date().getUTCFullYear()
   const isHydrated = useSyncExternalStore(
     () => () => {},
     () => true,
@@ -192,7 +192,7 @@ export default function Footer({ contributors = [], createdDate }: FooterProps) 
         {/* Optional Creation Date Info (if viewing a specific Memory Book) */}
         {createdDate && (
           <div className="border-t border-warmCream-300/60 pt-6 pb-6 text-center md:text-left text-body-sm text-warmCream-700">
-            Created with love on {new Date(createdDate).toLocaleDateString('en-US', { month: 'long', day: 'numeric', year: 'numeric' })}
+            Created with love on {new Date(createdDate).toLocaleDateString('en-US', { month: 'long', day: 'numeric', year: 'numeric', timeZone: 'UTC' })}
           </div>
         )}
 

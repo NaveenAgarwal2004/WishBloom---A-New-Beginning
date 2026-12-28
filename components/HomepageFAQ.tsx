@@ -73,7 +73,7 @@ export default function HomepageFAQ() {
             No app, no signup, no cost.{' '}
             <Link href="/how-it-works" className="text-burntSienna hover:underline font-medium">See how it works</Link>
             {' '}or{' '}
-            <Link href="/create" className="text-mossGreen hover:underline font-medium">create a free birthday memory book</Link> now.
+            <Link href="/create" prefetch={false} className="text-mossGreen hover:underline font-medium">create a free birthday memory book</Link> now.
           </p>
         </div>
 
@@ -86,25 +86,28 @@ export default function HomepageFAQ() {
                 role="listitem"
                 className="bg-white/70 backdrop-blur-sm border border-warmCream-200 rounded-2xl overflow-hidden shadow-soft hover:shadow-medium transition-shadow duration-300"
               >
-                <button
-                  id={`faq-btn-${index}`}
-                  aria-expanded={isOpen}
-                  aria-controls={`faq-answer-${index}`}
-                  className="w-full flex items-center justify-between gap-4 px-7 py-6 text-left group cursor-pointer"
-                  onClick={() => setOpenIndex(isOpen ? null : index)}
-                >
-                  <h3 className="text-body-lg md:text-h5 font-heading font-semibold text-sepiaInk group-hover:text-burntSienna transition-colors leading-snug">
-                    {faq.question}
-                  </h3>
-                  <motion.div
-                    animate={{ rotate: isOpen ? 180 : 0 }}
-                    transition={{ duration: 0.25 }}
-                    className="flex-shrink-0 w-8 h-8 rounded-full bg-warmCream-100 flex items-center justify-center"
-                    aria-hidden="true"
+                <h3 className="m-0">
+                  <button
+                    type="button"
+                    id={`faq-btn-${index}`}
+                    aria-expanded={isOpen}
+                    aria-controls={`faq-answer-${index}`}
+                    className="w-full flex items-center justify-between gap-4 px-7 py-6 text-left group cursor-pointer"
+                    onClick={() => setOpenIndex(isOpen ? null : index)}
                   >
-                    <ChevronDown size={18} className="text-fadedGold" />
-                  </motion.div>
-                </button>
+                    <span className="text-body-lg md:text-h5 font-heading font-semibold text-sepiaInk group-hover:text-burntSienna transition-colors leading-snug">
+                      {faq.question}
+                    </span>
+                    <motion.div
+                      animate={{ rotate: isOpen ? 180 : 0 }}
+                      transition={{ duration: 0.25 }}
+                      className="flex-shrink-0 w-8 h-8 rounded-full bg-warmCream-100 flex items-center justify-center"
+                      aria-hidden="true"
+                    >
+                      <ChevronDown size={18} className="text-fadedGold" />
+                    </motion.div>
+                  </button>
+                </h3>
 
                 {/*
                   Answer is ALWAYS in the DOM. CSS max-height handles collapse.

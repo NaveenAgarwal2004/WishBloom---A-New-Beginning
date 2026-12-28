@@ -87,6 +87,7 @@ jest.mock('react', () => {
     __esModule: true,
     ...actual,
     default: actual,
+    useSyncExternalStore: <T>(_sub: unknown, getSnapshot: () => T) => getSnapshot(),
     useState: <S>(initial: S | (() => S)) => {
       const idx = hookCursor++
       if (idx >= hookCells.length) {

@@ -1,6 +1,6 @@
 'use client'
 
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useRef, useState, useSyncExternalStore } from 'react'
 import Link from 'next/link'
 import Image from 'next/image'
 import { useSession, signIn } from 'next-auth/react'
@@ -40,7 +40,12 @@ import DraftTransitionModals, {
  */
 export default function Navigation() {
   const { data: session, status } = useSession()
-  const isLoading = status === 'loading'
+  const isHydrated = useSyncExternalStore(
+    () => () => {},
+    () => true,
+    () => false
+  )
+  const isLoading = !isHydrated || status === 'loading'
   const pathname = usePathname()
   const [isSigningOut, setIsSigningOut] = useState(false)
   const [signOutError, setSignOutError] = useState<string | null>(null)
@@ -199,42 +204,45 @@ export default function Navigation() {
                   {session?.user ? (
                     <>
                       {/* Dashboard Link */}
-                      <Link href="/dashboard">
-                        <Button
-                          variant="ghost"
-                          size="sm"
-                          className="gap-2 font-heading"
-                          data-testid="nav-dashboard-btn"
-                        >
+                      <Button
+                        asChild
+                        variant="ghost"
+                        size="sm"
+                        className="gap-2 font-heading"
+                        data-testid="nav-dashboard-btn"
+                      >
+                        <Link href="/dashboard">
                           <LayoutDashboard size={18} />
                           <span className="hidden sm:inline">Dashboard</span>
-                        </Button>
-                      </Link>
+                        </Link>
+                      </Button>
 
                       {/* Journal/Blog Link */}
-                      <Link href="/blog">
-                        <Button
-                          variant="ghost"
-                          size="sm"
-                          className="gap-2 font-heading"
-                          data-testid="nav-blog-btn"
-                        >
+                      <Button
+                        asChild
+                        variant="ghost"
+                        size="sm"
+                        className="gap-2 font-heading"
+                        data-testid="nav-blog-btn"
+                      >
+                        <Link href="/blog">
                           <span className="hidden sm:inline">Journal</span>
-                        </Button>
-                      </Link>
+                        </Link>
+                      </Button>
 
                       {/* Create Link */}
-                      <Link href="/create">
-                        <Button
-                          variant="outline"
-                          size="sm"
-                          className="gap-2 font-heading bg-fadedGold/10 border-fadedGold text-sepiaInk hover:bg-fadedGold/20"
-                          data-testid="nav-create-btn"
-                        >
+                      <Button
+                        asChild
+                        variant="outline"
+                        size="sm"
+                        className="gap-2 font-heading bg-fadedGold/10 border-fadedGold text-sepiaInk hover:bg-fadedGold/20"
+                        data-testid="nav-create-btn"
+                      >
+                        <Link href="/create" prefetch={false}>
                           <Plus size={18} />
                           <span className="hidden sm:inline">Create</span>
-                        </Button>
-                      </Link>
+                        </Link>
+                      </Button>
 
                       {/* User Menu */}
                       <div className="flex items-center gap-2 pl-2 border-l border-warmCream-300">
@@ -272,27 +280,29 @@ export default function Navigation() {
                       </Button>
 
                       {/* Journal/Blog Link */}
-                      <Link href="/blog">
-                        <Button
-                          variant="ghost"
-                          size="sm"
-                          className="gap-2 font-heading"
-                        >
+                      <Button
+                        asChild
+                        variant="ghost"
+                        size="sm"
+                        className="gap-2 font-heading"
+                      >
+                        <Link href="/blog">
                           <span className="hidden sm:inline">Journal</span>
-                        </Button>
-                      </Link>
+                        </Link>
+                      </Button>
 
                       {/* Create Button */}
-                      <Link href="/create">
-                        <Button
-                          size="sm"
-                          className="gap-2 font-heading bg-fadedGold hover:bg-fadedGold/90 text-warmCream-900"
-                          data-testid="nav-create-btn"
-                        >
+                      <Button
+                        asChild
+                        size="sm"
+                        className="gap-2 font-heading bg-fadedGold hover:bg-fadedGold/90 text-warmCream-900"
+                        data-testid="nav-create-btn"
+                      >
+                        <Link href="/create" prefetch={false}>
                           <Plus size={18} />
                           <span className="hidden sm:inline">Create</span>
-                        </Button>
-                      </Link>
+                        </Link>
+                      </Button>
                     </>
                   )}
                 </>
@@ -306,48 +316,46 @@ export default function Navigation() {
       <nav aria-label="Mobile navigation" className="md:hidden fixed bottom-0 left-0 right-0 z-50 bg-warmCream-50/95 backdrop-blur-sm border-t border-warmCream-200 pb-safe">
         <div className="grid grid-cols-3 gap-1 px-2 py-2">
           {/* Home */}
-          <Link href="/">
-            <button
-              className={`flex flex-col items-center justify-center gap-1 py-3 px-4 rounded-xl transition-all ${pathname === '/'
-                  ? 'bg-fadedGold/20 text-sepiaInk'
-                  : 'text-warmCream-700 hover:bg-warmCream-200/50'
-                }`}
-              data-testid="bottom-nav-home"
-            >
-              <Home size={22} strokeWidth={pathname === '/' ? 2.5 : 2} />
-              <span className="text-micro font-mono">Home</span>
-            </button>
+          <Link
+            href="/"
+            className={`flex flex-col items-center justify-center gap-1 py-3 px-4 rounded-xl transition-all ${pathname === '/'
+                ? 'bg-fadedGold/20 text-sepiaInk'
+                : 'text-warmCream-700 hover:bg-warmCream-200/50'
+              }`}
+            data-testid="bottom-nav-home"
+          >
+            <Home size={22} strokeWidth={pathname === '/' ? 2.5 : 2} />
+            <span className="text-micro font-mono">Home</span>
           </Link>
 
           {/* Create */}
-          <Link href="/create">
-            <button
-              className={`flex flex-col items-center justify-center gap-1 py-3 px-4 rounded-xl transition-all ${pathname === '/create'
-                  ? 'bg-fadedGold/20 text-sepiaInk'
-                  : 'text-warmCream-700 hover:bg-warmCream-200/50'
-                }`}
-              data-testid="bottom-nav-create"
-            >
-              <Plus size={22} strokeWidth={pathname === '/create' ? 2.5 : 2} />
-              <span className="text-micro font-mono">Create</span>
-            </button>
+          <Link
+            href="/create"
+            prefetch={false}
+            className={`flex flex-col items-center justify-center gap-1 py-3 px-4 rounded-xl transition-all ${pathname === '/create'
+                ? 'bg-fadedGold/20 text-sepiaInk'
+                : 'text-warmCream-700 hover:bg-warmCream-200/50'
+              }`}
+            data-testid="bottom-nav-create"
+          >
+            <Plus size={22} strokeWidth={pathname === '/create' ? 2.5 : 2} />
+            <span className="text-micro font-mono">Create</span>
           </Link>
 
           {/* Dashboard or Sign In */}
           {!isLoading && (
             <>
               {session?.user ? (
-                <Link href="/dashboard">
-                  <button
-                    className={`flex flex-col items-center justify-center gap-1 py-3 px-4 rounded-xl transition-all ${pathname === '/dashboard'
-                        ? 'bg-fadedGold/20 text-sepiaInk'
-                        : 'text-warmCream-700 hover:bg-warmCream-200/50'
-                      }`}
-                    data-testid="bottom-nav-dashboard"
-                  >
-                    <LayoutDashboard size={22} strokeWidth={pathname === '/dashboard' ? 2.5 : 2} />
-                    <span className="text-micro font-mono">Dashboard</span>
-                  </button>
+                <Link
+                  href="/dashboard"
+                  className={`flex flex-col items-center justify-center gap-1 py-3 px-4 rounded-xl transition-all ${pathname === '/dashboard'
+                      ? 'bg-fadedGold/20 text-sepiaInk'
+                      : 'text-warmCream-700 hover:bg-warmCream-200/50'
+                    }`}
+                  data-testid="bottom-nav-dashboard"
+                >
+                  <LayoutDashboard size={22} strokeWidth={pathname === '/dashboard' ? 2.5 : 2} />
+                  <span className="text-micro font-mono">Dashboard</span>
                 </Link>
               ) : (
                 <button

@@ -97,6 +97,11 @@ export default function CreatePage() {
     () => 0
   )
 
+  const isHydrated = useSyncExternalStore(
+    () => () => {},
+    () => true,
+    () => false
+  )
   const [isMounted] = useState(true)
   const [transferDismissed, setTransferDismissed] = useState(false)
   const [importingTransfer, setImportingTransfer] = useState(false)
@@ -506,15 +511,21 @@ export default function CreatePage() {
   const CurrentStepComponent = steps.find((s) => s.step === currentStep)?.component || Step1Info
   const stepInstanceKey = `${currentStep}:${storageScope}:${scopeRevision}:${draftGeneration}`
 
-  if (!isMounted || storageScope === 'loading') {
+  if (!isHydrated || !isMounted || storageScope === 'loading') {
     return (
-      <main id="main-content" tabIndex={-1} className="min-h-screen bg-warmCream-50 py-16 px-4 md:px-8 focus:outline-none">
+      <main id="main-content" tabIndex={-1} className="min-h-screen bg-gradient-to-b from-warmCream-100 to-rosePetal/10 py-16 pb-56 px-4 md:px-8 focus:outline-none">
         <div className="text-center mb-12">
           <h1 className="text-h1 md:text-display font-heading font-bold text-sepiaInk mb-4">
             Create a WishBloom
           </h1>
           <p className="text-body-lg font-body text-warmCream-700">
             Preserve memories, one bloom at a time
+          </p>
+        </div>
+        <div className="max-w-3xl mx-auto">
+          <h2 className="text-h2 font-heading font-bold text-sepiaInk mb-3">Recipient Information</h2>
+          <p className="text-body-lg font-body text-warmCream-700 mb-8">
+            Tell us who this keepsake book celebrates and write a heartfelt opening dedication.
           </p>
         </div>
       </main>

@@ -2,7 +2,7 @@
 
 import { useForm, useFieldArray } from 'react-hook-form'
 import { zodResolver } from '@hookform/resolvers/zod'
-import { z } from '@/lib/zod'
+import * as z from '@/lib/zod'
 import { ArrowRight, ArrowLeft, Plus, Trash2 } from 'lucide-react'
 import useWishBloomStore from '@/store/useWishBloomStore'
 import { VALIDATION_LIMITS } from '@/config/constants'

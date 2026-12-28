@@ -3,6 +3,11 @@
 import { useState } from 'react'
 import Link from 'next/link'
 import { Plus, Edit, Trash2, Eye, EyeOff, ArrowLeft, FileText } from 'lucide-react'
+import {
+  formatBlogDisplayDate,
+  formatBlogShortDateTimeIst,
+  getEffectivePublishedDate,
+} from '@/lib/blog-publication'
 
 interface BlogPostSummary {
   _id: string
@@ -50,9 +55,20 @@ export default function BlogPostList({ posts: initialPosts }: BlogPostListProps)
       })
 
       if (res.ok) {
+        const data = (await res.json()) as { post?: { published?: boolean; publishedAt?: string | null; updatedAt?: string } }
         setPosts(
           posts.map((p) =>
-            p.slug === slug ? { ...p, published: !currentlyPublished } : p
+            p.slug === slug
+              ? {
+                  ...p,
+                  published: data.post?.published ?? !currentlyPublished,
+                  publishedAt:
+                    data.post && Object.prototype.hasOwnProperty.call(data.post, 'publishedAt')
+                      ? data.post.publishedAt
+                      : p.publishedAt,
+                  updatedAt: data.post?.updatedAt ?? p.updatedAt,
+                }
+              : p
           )
         )
       }
@@ -123,7 +139,7 @@ export default function BlogPostList({ posts: initialPosts }: BlogPostListProps)
                           }`}
                         >
                           {isScheduled
-                            ? `SCHEDULED (${new Date(post.publishedAt!).toLocaleDateString('en-US', { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' })})`
+                            ? `SCHEDULED (${formatBlogShortDateTimeIst(post.publishedAt!)})`
                             : isLive
                             ? 'LIVE'
                             : 'DRAFT'}
@@ -137,11 +153,7 @@ export default function BlogPostList({ posts: initialPosts }: BlogPostListProps)
                       </p>
                       <p className="text-caption font-mono text-warmCream-500">
                         /blog/{post.slug} · {post.readTime} ·{' '}
-                        {new Date(post.publishedAt || post.updatedAt).toLocaleDateString('en-US', {
-                          month: 'short',
-                          day: 'numeric',
-                          year: 'numeric',
-                        })}
+                        {formatBlogDisplayDate(getEffectivePublishedDate(post))}
                       </p>
                     </div>
 

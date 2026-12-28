@@ -2,6 +2,10 @@
 import type { MetadataRoute } from 'next'
 import dbConnect from '@/lib/mongodb'
 import BlogPost from '@/models/BlogPost'
+import {
+  getIndependentModifiedDate,
+  getPublicBlogFilter,
+} from '@/lib/blog-publication'
 
 export const dynamic = 'force-dynamic'
 export const revalidate = 0
@@ -19,22 +23,18 @@ const BASE = 'https://wishblooms.in'
 async function getBlogPosts(): Promise<{ slug: string; updatedAt?: Date }[]> {
   try {
     await dbConnect()
-    const now = new Date()
-
-    const posts = await BlogPost.find({
-      published: true,
-      $or: [
-        { publishedAt: { $exists: false } },
-        { publishedAt: null },
-        { publishedAt: { $lte: now } },
-      ],
-    })
-      .select('slug updatedAt publishedAt')
+    const posts = await BlogPost.find(getPublicBlogFilter(new Date()))
+      .select('slug updatedAt publishedAt createdAt')
       .lean()
       .maxTimeMS(4000)
       .exec()
 
-    return posts.map((p: { slug: string; publishedAt?: Date | null; updatedAt?: Date }) => ({ slug: p.slug, updatedAt: p.publishedAt || p.updatedAt }))
+    return posts.map(
+      (p: { slug: string; publishedAt?: Date | null; updatedAt?: Date; createdAt?: Date }) => ({
+        slug: p.slug,
+        updatedAt: getIndependentModifiedDate(p),
+      })
+    )
   } catch (error) {
     console.error('Error fetching blog posts for sitemap:', error)
     return []

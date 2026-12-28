@@ -80,6 +80,9 @@ function deleteByPath(obj: Record<string, unknown>, dotPath: string): void {
 }
 
 function valuesEqual(a: unknown, b: unknown): boolean {
+  if (a instanceof Date && b instanceof Date) {
+    return a.getTime() === b.getTime()
+  }
   if (a instanceof mongoose.Types.ObjectId || b instanceof mongoose.Types.ObjectId) {
     return String(a) === String(b)
   }
@@ -373,6 +376,12 @@ jest.mock('@/lib/rate-limit', () => ({
     },
   },
   withRateLimit: jest.fn(async (_req: Request, handler: () => Promise<Response>) => handler()),
+}))
+
+const mockRevalidatePath = jest.fn()
+jest.mock('next/cache', () => ({
+  __esModule: true,
+  revalidatePath: (targetPath: string) => mockRevalidatePath(targetPath),
 }))
 
 const mockRedirect = jest.fn((url: string) => {
@@ -730,6 +739,179 @@ describe('WB-001-R1 Remediation Verification Suite', () => {
         { params: Promise.resolve({ slug: 'draft-guide' }) }
       )
       expect(goodDelete.status).toBe(200)
+
+      // Reconciled blog publication-date integrity & concurrency hardening checks:
+      // 1) Non-boolean published flag rejected with 422
+      const badBoolRes = await createBlogPost(
+        makeRequest('/api/blog', {
+          method: 'POST',
+          body: {
+            title: 'Bad Flag',
+            slug: 'bad-flag',
+            description: 'Desc',
+            content: 'Body',
+            published: 'true',
+          },
+        })
+      )
+      expect(badBoolRes.status).toBe(422)
+
+      // 2) Ambiguous timezone / invalid calendar date rejected with 422
+      const badTzRes = await createBlogPost(
+        makeRequest('/api/blog', {
+          method: 'POST',
+          body: {
+            title: 'Bad TZ',
+            slug: 'bad-tz',
+            description: 'Desc',
+            content: 'Body',
+            published: true,
+            publishedAt: '2026-12-31T10:00:00',
+          },
+        })
+      )
+      expect(badTzRes.status).toBe(422)
+
+      // 3) Draft POST ignores prospective publishedAt (stores null) and strips author.email
+      const draftWithFuture = await createBlogPost(
+        makeRequest('/api/blog', {
+          method: 'POST',
+          body: {
+            title: 'Phantom Draft',
+            slug: 'phantom-draft',
+            description: 'Desc',
+            content: 'Body',
+            published: false,
+            publishedAt: '2027-02-01T00:00:00.000Z',
+          },
+        })
+      )
+      expect(draftWithFuture.status).toBe(201)
+      const draftWithFutureBody = (await draftWithFuture.json()) as {
+        post: { publishedAt: string | null; author?: { email?: string } }
+      }
+      expect(draftWithFutureBody.post.publishedAt).toBeNull()
+      expect(draftWithFutureBody.post.author?.email).toBeUndefined()
+
+      // 4) Future-scheduled post hidden publicly (404), cleared on cancel, and protected against stale writes (409)
+      const futureIso = '2027-06-15T04:30:45.123Z'
+      mockRevalidatePath.mockClear()
+      const schedCreate = await createBlogPost(
+        makeRequest('/api/blog', {
+          method: 'POST',
+          body: {
+            title: 'Scheduled Post',
+            slug: 'scheduled-post',
+            description: 'Desc',
+            content: 'Body',
+            published: true,
+            publishedAt: futureIso,
+          },
+        })
+      )
+      expect(schedCreate.status).toBe(201)
+      expect(mockRevalidatePath).toHaveBeenCalledWith('/blog')
+      expect(mockRevalidatePath).toHaveBeenCalledWith('/blog/scheduled-post')
+      expect(mockRevalidatePath).toHaveBeenCalledWith('/sitemap.xml')
+      const schedCreatedPost = (await schedCreate.json()) as { post: { updatedAt: string } }
+
+      currentSession = null
+      expect(
+        (
+          await getBlogPost(makeRequest('/api/blog/scheduled-post'), {
+            params: Promise.resolve({ slug: 'scheduled-post' }),
+          })
+        ).status
+      ).toBe(404)
+      expect(
+        (
+          await (await listBlogPosts(makeRequest('/api/blog'))).json() as {
+            posts: Array<{ slug: string }>
+          }
+        ).posts.some((p) => p.slug === 'scheduled-post')
+      ).toBe(false)
+
+      currentSession = makeSession({
+        id: 'verified-google-admin-1',
+        email: 'founder@example.com',
+        name: 'Founder',
+        provider: 'google',
+      })
+      const stalePatch = await patchBlogPost(
+        makeRequest('/api/blog/scheduled-post', {
+          method: 'PATCH',
+          body: { title: 'Stale', expectedUpdatedAt: '2020-01-01T00:00:00.000Z' },
+        }),
+        { params: Promise.resolve({ slug: 'scheduled-post' }) }
+      )
+      expect(stalePatch.status).toBe(409)
+      expect(((await stalePatch.json()) as { code?: string }).code).toBe('BLOG_EDIT_CONFLICT')
+
+      const cancelPatch = await patchBlogPost(
+        makeRequest('/api/blog/scheduled-post', {
+          method: 'PATCH',
+          body: {
+            published: false,
+            publishedAt: futureIso,
+            expectedUpdatedAt: schedCreatedPost.post.updatedAt,
+          },
+        }),
+        { params: Promise.resolve({ slug: 'scheduled-post' }) }
+      )
+      expect(cancelPatch.status).toBe(200)
+      const cancelledBody = (await cancelPatch.json()) as {
+        post: { published: boolean; publishedAt: string | null }
+      }
+      expect(cancelledBody.post.published).toBe(false)
+      expect(cancelledBody.post.publishedAt).toBeNull()
+
+      // 5) Legacy live post (publishedAt: null) unpublish -> republish preserves original createdAt
+      const legacyCreatedAt = new Date('2025-11-01T08:00:00.000Z')
+      const legacyUpdatedAt = new Date('2025-11-02T08:00:00.000Z')
+      blogDocs.push({
+        _id: new mongoose.Types.ObjectId(),
+        title: 'Legacy Post',
+        slug: 'legacy-post',
+        description: 'Desc',
+        content: 'Body',
+        published: true,
+        publishedAt: null,
+        tier: 2,
+        readTime: '3 min read',
+        keywords: [],
+        author: { name: 'Founder', email: 'founder@example.com' },
+        createdAt: legacyCreatedAt,
+        updatedAt: legacyUpdatedAt,
+      })
+      const unpubLegacy = await patchBlogPost(
+        makeRequest('/api/blog/legacy-post', {
+          method: 'PATCH',
+          body: { published: false, expectedUpdatedAt: legacyUpdatedAt.toISOString() },
+        }),
+        { params: Promise.resolve({ slug: 'legacy-post' }) }
+      )
+      expect(unpubLegacy.status).toBe(200)
+      const unpubLegacyBody = (await unpubLegacy.json()) as {
+        post: { publishedAt: string; updatedAt: string }
+      }
+      expect(unpubLegacyBody.post.publishedAt).toBe(legacyCreatedAt.toISOString())
+
+      const repubLegacy = await patchBlogPost(
+        makeRequest('/api/blog/legacy-post', {
+          method: 'PATCH',
+          body: {
+            published: true,
+            publishedAt: '2026-12-28T12:00:00.000Z',
+            expectedUpdatedAt: unpubLegacyBody.post.updatedAt,
+          },
+        }),
+        { params: Promise.resolve({ slug: 'legacy-post' }) }
+      )
+      expect(repubLegacy.status).toBe(200)
+      const repubLegacyBody = (await repubLegacy.json()) as {
+        post: { publishedAt: string }
+      }
+      expect(repubLegacyBody.post.publishedAt).toBe(legacyCreatedAt.toISOString())
     })
 
     it('drives DashboardClient admin UI visibility strictly from server-authorized prop, never email matching', async () => {
@@ -1099,10 +1281,25 @@ describe('WB-001-R1 Remediation Verification Suite', () => {
         ['google-fonts', 'static-font-assets', 'static-js-assets'].sort()
       )
 
-      // Client logout path helper clears sensitive caches too
+      // Client logout path helper clears sensitive caches AND embedded /api/blog entries in other caches
       existingCaches.add('api-cache')
-      const clientDeleted = await clearSensitiveBrowserCaches(fakeCacheStorage)
+      const customEntries = new Map<string, string>([
+        ['https://wishblooms.in/api/blog', '{}'],
+        ['https://wishblooms.in/api/blog/draft-secret', '{}'],
+        ['https://wishblooms.in/__keep_static', 'ok'],
+      ])
+      existingCaches.add('custom-static-bucket')
+      const extendedCacheStorage = {
+        keys: jest.fn(async () => Array.from(existingCaches)),
+        delete: jest.fn(async (name: string) => existingCaches.delete(name)),
+        open: jest.fn(async () => ({
+          keys: async () => Array.from(customEntries.keys()).map((url) => ({ url })),
+          delete: async (req: { url: string }) => customEntries.delete(req.url),
+        })),
+      } as unknown as CacheStorage
+      const clientDeleted = await clearSensitiveBrowserCaches(extendedCacheStorage)
       expect(clientDeleted).toEqual(['api-cache'])
+      expect(Array.from(customEntries.keys())).toEqual(['https://wishblooms.in/__keep_static'])
 
       const nextConfigSrc = fs.readFileSync(path.join(process.cwd(), 'next.config.mjs'), 'utf8')
       expect(nextConfigSrc).toContain('cacheStartUrl: false')

@@ -1,8 +1,14 @@
 import { z } from '@/lib/zod'
+import { revalidatePath } from 'next/cache'
 import dbConnect from '@/lib/mongodb'
 import BlogPost from '@/models/BlogPost'
 import { authorizeBlogAdmin } from '@/lib/blogAdmin'
 import { jsonNoStore, verifySameOrigin } from '@/lib/http-security'
+import {
+  getPublicBlogFilter,
+  parseStrictTimestampWithZone,
+  sortPostsByEffectivePublishedDate,
+} from '@/lib/blog-publication'
 
 const CreateBlogPostSchema = z.object({
   title: z.string().trim().min(1).max(200),
@@ -15,7 +21,7 @@ const CreateBlogPostSchema = z.object({
   description: z.string().trim().min(1).max(600),
   content: z.string().min(1),
   coverImage: z.string().url().optional().or(z.literal('')),
-  published: z.boolean().optional(),
+  published: z.boolean(),
   publishedAt: z.string().nullable().optional(),
   tier: z.union([z.literal(1), z.literal(2), z.literal(3)]).optional(),
   readTime: z.string().trim().max(50).optional(),
@@ -24,7 +30,7 @@ const CreateBlogPostSchema = z.object({
 })
 
 // GET — List blog posts
-// Admin sees all (drafts + published). Public sees published only.
+// Admin sees all (drafts + published). Public sees live published posts only.
 export async function GET(request: Request) {
   try {
     const { searchParams } = new URL(request.url)
@@ -48,24 +54,22 @@ export async function GET(request: Request) {
         )
       }
     } else {
-      const now = new Date()
-      query = {
-        published: true,
-        $or: [
-          { publishedAt: { $exists: false } },
-          { publishedAt: null },
-          { publishedAt: { $lte: now } },
-        ],
-      }
+      query = getPublicBlogFilter(new Date())
     }
 
     await dbConnect()
 
-    const posts = await BlogPost.find(query)
-      .sort({ createdAt: -1 })
+    const rawPosts = await BlogPost.find(query)
+      .sort({ publishedAt: -1, createdAt: -1 })
       .select('-content -author.email')
       .lean()
       .exec()
+
+    const posts = adminView
+      ? rawPosts
+      : sortPostsByEffectivePublishedDate(
+          rawPosts as Array<{ publishedAt?: Date | null; createdAt?: Date }>
+        )
 
     const payload = { posts: JSON.parse(JSON.stringify(posts)) }
     if (adminView) {
@@ -112,7 +116,7 @@ export async function POST(request: Request) {
     if (!validation.success) {
       return jsonNoStore(
         {
-          error: 'Missing or invalid required fields: title, slug, description, content',
+          error: 'Missing or invalid required fields: title, slug, description, content, published',
           details: validation.error.flatten().fieldErrors,
         },
         { status: 422, varyAuth: true }
@@ -133,6 +137,25 @@ export async function POST(request: Request) {
       faqSchema,
     } = validation.data
 
+    let resolvedPublishedAt: Date | null = null
+    if (publishedAt !== undefined && publishedAt !== null) {
+      const candidate = parseStrictTimestampWithZone(publishedAt)
+      if (!candidate) {
+        return jsonNoStore(
+          {
+            error:
+              'Invalid publishedAt timestamp. Use a valid calendar date in ISO-8601 format with an explicit timezone (Z or ±HH:MM).',
+          },
+          { status: 422, varyAuth: true }
+        )
+      }
+      if (published) {
+        resolvedPublishedAt = candidate
+      }
+    } else if (published) {
+      resolvedPublishedAt = new Date()
+    }
+
     await dbConnect()
 
     const existing = await BlogPost.findOne({ slug }).lean()
@@ -149,8 +172,8 @@ export async function POST(request: Request) {
       description,
       content,
       ...(coverImage ? { coverImage } : {}),
-      published: published || false,
-      publishedAt: publishedAt ? new Date(publishedAt) : null,
+      published,
+      publishedAt: resolvedPublishedAt,
       tier: tier || 2,
       readTime: readTime || '3 min read',
       keywords: keywords || [],
@@ -160,6 +183,10 @@ export async function POST(request: Request) {
         email: authResult.owner.email || 'editorial@wishblooms.in',
       },
     })
+
+    revalidatePath('/blog')
+    revalidatePath(`/blog/${post.slug}`)
+    revalidatePath('/sitemap.xml')
 
     const safePost = JSON.parse(JSON.stringify(post)) as Record<string, unknown>
     if (safePost.author && typeof safePost.author === 'object') {

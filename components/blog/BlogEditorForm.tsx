@@ -5,6 +5,12 @@ import { useRouter } from 'next/navigation'
 import dynamic from 'next/dynamic'
 import Link from 'next/link'
 import { ArrowLeft, Save, Eye, EyeOff, Plus, Trash2 } from 'lucide-react'
+import {
+  formatBlogDisplayDate,
+  formatIstDateTimeInput,
+  getEffectivePublishedDate,
+  parseIstDateTimeInputToIso,
+} from '@/lib/blog-publication'
 
 // Lazy-load the heavy editor component
 const BlogEditor = dynamic(() => import('@/components/blog/BlogEditor'), {
@@ -29,6 +35,8 @@ interface BlogEditorFormProps {
     content: string
     published: boolean
     publishedAt?: Date | string | null
+    createdAt?: Date | string | null
+    updatedAt?: Date | string | null
     tier: number
     readTime: string
     faqSchema?: { mainEntity?: FaqItem[] } | null
@@ -47,19 +55,7 @@ function slugify(text: string): string {
 }
 
 function formatDateTimeForInput(d?: Date | string | null): string {
-  if (!d) {
-    const tomorrow = new Date()
-    tomorrow.setDate(tomorrow.getDate() + 1)
-    tomorrow.setHours(10, 0, 0, 0)
-    return tomorrow.toISOString().slice(0, 16)
-  }
-  const dateObj = new Date(d)
-  const year = dateObj.getFullYear()
-  const month = String(dateObj.getMonth() + 1).padStart(2, '0')
-  const day = String(dateObj.getDate()).padStart(2, '0')
-  const hours = String(dateObj.getHours()).padStart(2, '0')
-  const minutes = String(dateObj.getMinutes()).padStart(2, '0')
-  return `${year}-${month}-${day}T${hours}:${minutes}`
+  return formatIstDateTimeInput(d)
 }
 
 export default function BlogEditorForm({ initialData, mode }: BlogEditorFormProps) {
@@ -77,7 +73,8 @@ export default function BlogEditorForm({ initialData, mode }: BlogEditorFormProp
     if (initialData?.publishedAt && new Date(initialData.publishedAt) > new Date()) return 'scheduled'
     return 'published'
   })
-  const [scheduledDate, setScheduledDate] = useState(() => formatDateTimeForInput(initialData?.publishedAt))
+  const [initialScheduledInput] = useState(() => formatDateTimeForInput(initialData?.publishedAt))
+  const [scheduledDate, setScheduledDate] = useState(initialScheduledInput)
 
   const [tier, setTier] = useState(initialData?.tier || 2)
   const [readTime, setReadTime] = useState(initialData?.readTime || '3 min read')
@@ -125,20 +122,51 @@ export default function BlogEditorForm({ initialData, mode }: BlogEditorFormProp
       let isPublished = false
       let pubDate: string | null = null
 
+      const wasAlreadyLive =
+        mode === 'edit' &&
+        Boolean(initialData?.published) &&
+        (!initialData?.publishedAt || new Date(initialData.publishedAt) <= new Date())
+
       if (publishStatus === 'published') {
         isPublished = true
-        pubDate = new Date().toISOString()
+        // Preserve original publication timestamp when editing a live article or
+        // republishing an article with historical publication metadata.
+        pubDate =
+          mode === 'edit' && initialData?.publishedAt && new Date(initialData.publishedAt) <= new Date()
+            ? new Date(initialData.publishedAt).toISOString()
+            : wasAlreadyLive
+            ? null
+            : new Date().toISOString()
       } else if (publishStatus === 'scheduled') {
-        if (!scheduledDate || isNaN(new Date(scheduledDate).getTime())) {
-          setError('Please select a valid schedule date and time.')
-          setSaving(false)
-          return
+        // Preserve exact stored timestamp (including seconds/ms) when schedule input was not edited.
+        if (
+          mode === 'edit' &&
+          initialData?.publishedAt &&
+          scheduledDate === initialScheduledInput
+        ) {
+          isPublished = true
+          pubDate = new Date(initialData.publishedAt).toISOString()
+        } else {
+          const isoUtc = parseIstDateTimeInputToIso(scheduledDate)
+          if (!isoUtc) {
+            setError('Please select a valid schedule date and time (IST, UTC+05:30).')
+            setSaving(false)
+            return
+          }
+          isPublished = true
+          pubDate = isoUtc
         }
-        isPublished = true
-        pubDate = new Date(scheduledDate).toISOString()
       } else {
         isPublished = false
-        pubDate = null
+        pubDate = wasAlreadyLive
+          ? initialData?.publishedAt
+            ? new Date(initialData.publishedAt).toISOString()
+            : initialData?.createdAt
+            ? new Date(initialData.createdAt).toISOString()
+            : null
+          : initialData?.publishedAt && new Date(initialData.publishedAt) <= new Date()
+          ? new Date(initialData.publishedAt).toISOString()
+          : null
       }
 
       // Build FAQ schema if items exist
@@ -165,7 +193,7 @@ export default function BlogEditorForm({ initialData, mode }: BlogEditorFormProp
         .map((k) => k.trim())
         .filter(Boolean)
 
-      const body = {
+      const body: Record<string, unknown> = {
         title,
         slug,
         description,
@@ -176,6 +204,10 @@ export default function BlogEditorForm({ initialData, mode }: BlogEditorFormProp
         readTime,
         keywords: keywordsArray,
         faqSchema,
+      }
+
+      if (mode === 'edit' && initialData?.updatedAt) {
+        body.expectedUpdatedAt = new Date(initialData.updatedAt).toISOString()
       }
 
       const url = mode === 'create' ? '/api/blog' : `/api/blog/${initialData?.slug}`
@@ -427,7 +459,7 @@ export default function BlogEditorForm({ initialData, mode }: BlogEditorFormProp
             {publishStatus === 'scheduled' && (
               <div className="pt-2 animate-fadeIn">
                 <label className="block text-caption font-heading text-sepiaInk mb-1.5">
-                  Schedule Date & Time (Your Local Time)
+                  Schedule Date &amp; Time (IST, UTC+05:30)
                 </label>
                 <input
                   type="datetime-local"
@@ -435,11 +467,30 @@ export default function BlogEditorForm({ initialData, mode }: BlogEditorFormProp
                   onChange={(e) => setScheduledDate(e.target.value)}
                   className="px-4 py-2.5 bg-white border border-warmCream-300 rounded-xl text-body-sm font-mono text-sepiaInk focus:outline-none focus:ring-2 focus:ring-fadedGold/50"
                 />
+                {parseIstDateTimeInputToIso(scheduledDate) && (
+                  <p className="mt-1 text-caption text-warmCream-600 font-mono">
+                    Stored in UTC: {parseIstDateTimeInputToIso(scheduledDate)}
+                  </p>
+                )}
                 <p className="mt-1 text-caption text-warmCream-500 font-mono">
                   The post will remain hidden from the public blog until this date and time arrives.
                 </p>
               </div>
             )}
+
+            {mode === 'edit' &&
+              initialData?.published &&
+              (!initialData.publishedAt || new Date(initialData.publishedAt) <= new Date()) && (
+                <p className="text-caption text-warmCream-600 font-mono">
+                  Original publication date preserved:{' '}
+                  {formatBlogDisplayDate(
+                    getEffectivePublishedDate({
+                      publishedAt: initialData.publishedAt,
+                      createdAt: initialData.createdAt,
+                    })
+                  )}
+                </p>
+              )}
           </div>
 
           {/* Actions */}

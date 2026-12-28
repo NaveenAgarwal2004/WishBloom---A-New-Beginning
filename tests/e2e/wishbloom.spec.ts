@@ -149,7 +149,7 @@ test.describe('WishBloom Creation Flow', () => {
 
     // Select essential-only cookies cleanly when banner is shown
     const essentialBtn = page.getByTestId('cookie-essential-btn')
-    if (await essentialBtn.isVisible().catch(() => false)) {
+    if (await essentialBtn.isVisible({ timeout: 2500 }).catch(() => false)) {
       await essentialBtn.click()
       await expect(page.getByTestId('cookie-consent-banner')).toBeHidden()
     }
@@ -214,7 +214,7 @@ test.describe('WishBloom Creation Flow', () => {
 
     // Select essential-only cookies cleanly before filling out the wizard
     const essentialBtn = page.getByTestId('cookie-essential-btn')
-    if (await essentialBtn.isVisible().catch(() => false)) {
+    if (await essentialBtn.isVisible({ timeout: 2500 }).catch(() => false)) {
       await essentialBtn.click()
       await expect(page.getByTestId('cookie-consent-banner')).toBeHidden()
     }

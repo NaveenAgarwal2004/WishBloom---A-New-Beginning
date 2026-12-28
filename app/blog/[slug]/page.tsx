@@ -5,6 +5,12 @@ import Footer from '@/components/Footer'
 import { ArrowLeft, Calendar, Clock } from 'lucide-react'
 import dbConnect from '@/lib/mongodb'
 import BlogPost from '@/models/BlogPost'
+import {
+  formatBlogDisplayDate,
+  getEffectivePublishedDate,
+  getIndependentModifiedDate,
+  getPublicBlogFilter,
+} from '@/lib/blog-publication'
 
 // Revalidate every 60 seconds so edits to posts show up relatively quickly
 export const revalidate = 60
@@ -45,7 +51,10 @@ interface BlogPostDetail {
 export async function generateStaticParams() {
   try {
     await dbConnect()
-    const posts = await BlogPost.find({ published: true }).select('slug').lean().exec() as unknown as BlogPostSlug[]
+    const posts = await BlogPost.find(getPublicBlogFilter(new Date()))
+      .select('slug')
+      .lean()
+      .exec() as unknown as BlogPostSlug[]
     
     return posts.map((post) => ({
       slug: post.slug,
@@ -60,13 +69,19 @@ export async function generateMetadata({ params }: { params: Promise<{ slug: str
   try {
     const { slug } = await params
     await dbConnect()
-    const post = await BlogPost.findOne({ slug, published: true }).lean().exec() as unknown as BlogPostDetail | null
+    const post = await BlogPost.findOne({
+      slug,
+      ...getPublicBlogFilter(new Date()),
+    }).lean().exec() as unknown as BlogPostDetail | null
     
     if (!post) {
       return {
         title: 'Post Not Found | WishBloom Blog',
       }
     }
+
+    const publishedTime = getEffectivePublishedDate(post).toISOString()
+    const modifiedTime = getIndependentModifiedDate(post).toISOString()
 
     return {
       title: `${post.title} | WishBloom`,
@@ -79,7 +94,8 @@ export async function generateMetadata({ params }: { params: Promise<{ slug: str
         url: `https://wishblooms.in/blog/${post.slug}`,
         siteName: 'WishBloom',
         type: 'article',
-        publishedTime: new Date(post.createdAt).toISOString(),
+        publishedTime,
+        modifiedTime,
       },
       twitter: {
         card: 'summary_large_image',
@@ -104,15 +120,9 @@ export default async function BlogPostPage({ params }: { params: Promise<{ slug:
   try {
     const { slug } = await params
     await dbConnect()
-    const now = new Date()
     post = await BlogPost.findOne({
       slug,
-      published: true,
-      $or: [
-        { publishedAt: { $exists: false } },
-        { publishedAt: null },
-        { publishedAt: { $lte: now } },
-      ],
+      ...getPublicBlogFilter(new Date()),
     }).lean().exec() as unknown as BlogPostDetail | null
   } catch (error) {
     console.error('Failed to load blog post from database:', error)
@@ -122,16 +132,19 @@ export default async function BlogPostPage({ params }: { params: Promise<{ slug:
     notFound()
   }
 
+  const effectivePublishedDate = getEffectivePublishedDate(post)
+  const independentModifiedDate = getIndependentModifiedDate(post)
+
   const articleJsonLd = {
     '@context': 'https://schema.org',
     '@type': 'BlogPosting',
     'headline': post.title,
     'description': post.description,
-    'datePublished': post.createdAt ? new Date(post.createdAt).toISOString() : new Date().toISOString(),
-    'dateModified': post.updatedAt ? new Date(post.updatedAt).toISOString() : (post.createdAt ? new Date(post.createdAt).toISOString() : new Date().toISOString()),
+    'datePublished': effectivePublishedDate.toISOString(),
+    'dateModified': independentModifiedDate.toISOString(),
     'author': {
       '@type': 'Person',
-      'name': post.author || 'Naveen Agarwal',
+      'name': post.author?.name || 'Naveen Agarwal',
       'url': 'https://wishblooms.in/about',
     },
     'publisher': {
@@ -228,14 +241,16 @@ export default async function BlogPostPage({ params }: { params: Promise<{ slug:
                     <span className="font-medium text-sepiaInk">{post.author?.name || 'WishBloom Team'}</span>
                   </div>
                   
-                  <div className="flex items-center gap-6">
-                    <span className="flex items-center gap-2">
-                      <Calendar size={16} className="text-fadedGold" />
-                      {new Date(post.createdAt).toLocaleDateString('en-US', { year: 'numeric', month: 'long', day: 'numeric' })}
+                  <div className="flex flex-wrap items-center justify-center gap-x-6 gap-y-2">
+                    <span className="flex items-center gap-2 whitespace-nowrap">
+                      <Calendar size={16} className="text-fadedGold shrink-0" />
+                      <time dateTime={effectivePublishedDate.toISOString()}>
+                        {formatBlogDisplayDate(effectivePublishedDate)}
+                      </time>
                     </span>
-                    <span className="flex items-center gap-2">
-                      <Clock size={16} className="text-fadedGold" />
-                      {post.readTime}
+                    <span className="flex items-center gap-2 whitespace-nowrap">
+                      <Clock size={16} className="text-fadedGold shrink-0" />
+                      <span>{post.readTime}</span>
                     </span>
                   </div>
                 </div>

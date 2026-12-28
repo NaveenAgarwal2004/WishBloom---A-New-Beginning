@@ -3,6 +3,11 @@
 import { useState } from 'react'
 import Link from 'next/link'
 import { Plus, Edit, Trash2, Eye, EyeOff, ArrowLeft, FileText } from 'lucide-react'
+import {
+  formatBlogDisplayDate,
+  formatBlogShortDateTimeIst,
+  getEffectivePublishedDate,
+} from '@/lib/blog-publication'
 
 interface BlogPostSummary {
   _id: string
@@ -41,18 +46,37 @@ export default function BlogPostList({ posts: initialPosts }: BlogPostListProps)
     }
   }
 
-  const handleTogglePublish = async (slug: string, currentlyPublished: boolean) => {
+  const handleTogglePublish = async (slug: string, currentlyPublished: boolean, expectedUpdatedAt?: string) => {
     try {
       const res = await fetch(`/api/blog/${slug}`, {
         method: 'PATCH',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ published: !currentlyPublished }),
+        body: JSON.stringify({
+          published: !currentlyPublished,
+          ...(expectedUpdatedAt ? { expectedUpdatedAt } : {}),
+        }),
       })
 
+      if (res.status === 409) {
+        alert('This post was modified in another session. Please reload before toggling publish status.')
+        return
+      }
+
       if (res.ok) {
+        const data = (await res.json()) as { post?: { published?: boolean; publishedAt?: string | null; updatedAt?: string } }
         setPosts(
           posts.map((p) =>
-            p.slug === slug ? { ...p, published: !currentlyPublished } : p
+            p.slug === slug
+              ? {
+                  ...p,
+                  published: data.post?.published ?? !currentlyPublished,
+                  publishedAt:
+                    data.post && Object.prototype.hasOwnProperty.call(data.post, 'publishedAt')
+                      ? data.post.publishedAt
+                      : p.publishedAt,
+                  updatedAt: data.post?.updatedAt ?? p.updatedAt,
+                }
+              : p
           )
         )
       }
@@ -123,7 +147,7 @@ export default function BlogPostList({ posts: initialPosts }: BlogPostListProps)
                           }`}
                         >
                           {isScheduled
-                            ? `SCHEDULED (${new Date(post.publishedAt!).toLocaleDateString('en-US', { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' })})`
+                            ? `SCHEDULED (${formatBlogShortDateTimeIst(post.publishedAt!)})`
                             : isLive
                             ? 'LIVE'
                             : 'DRAFT'}
@@ -137,17 +161,13 @@ export default function BlogPostList({ posts: initialPosts }: BlogPostListProps)
                       </p>
                       <p className="text-caption font-mono text-warmCream-500">
                         /blog/{post.slug} · {post.readTime} ·{' '}
-                        {new Date(post.publishedAt || post.updatedAt).toLocaleDateString('en-US', {
-                          month: 'short',
-                          day: 'numeric',
-                          year: 'numeric',
-                        })}
+                        {formatBlogDisplayDate(getEffectivePublishedDate(post))}
                       </p>
                     </div>
 
                   <div className="flex items-center gap-2 flex-shrink-0">
                     <button
-                      onClick={() => handleTogglePublish(post.slug, post.published)}
+                      onClick={() => handleTogglePublish(post.slug, post.published, post.updatedAt)}
                       title={post.published ? 'Unpublish' : 'Publish'}
                       className="p-2 rounded-lg text-warmCream-500 hover:bg-warmCream-100 hover:text-sepiaInk transition-colors"
                     >

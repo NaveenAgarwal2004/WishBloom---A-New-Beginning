@@ -4,6 +4,12 @@ import Footer from '@/components/Footer'
 import { ArrowLeft, ArrowRight, Calendar, Clock } from 'lucide-react'
 import dbConnect from '@/lib/mongodb'
 import BlogPost from '@/models/BlogPost'
+import {
+  formatBlogDisplayDate,
+  getEffectivePublishedDate,
+  getPublicBlogFilter,
+  sortPostsByEffectivePublishedDate,
+} from '@/lib/blog-publication'
 
 export const metadata: Metadata = {
   title: 'Birthday Gift Ideas & Memory Book Guides | WishBloom Blog',
@@ -51,21 +57,13 @@ export default async function BlogPage() {
     await dbConnect()
     
     // Only fetch published posts whose scheduled time has arrived for the public blog
-    const now = new Date()
-    const postsData = await BlogPost.find({
-      published: true,
-      $or: [
-        { publishedAt: { $exists: false } },
-        { publishedAt: null },
-        { publishedAt: { $lte: now } },
-      ],
-    })
+    const postsData = await BlogPost.find(getPublicBlogFilter(new Date()))
       .sort({ publishedAt: -1, createdAt: -1 })
       .select('title slug description createdAt publishedAt readTime')
       .lean()
       .exec()
 
-    posts = JSON.parse(JSON.stringify(postsData))
+    posts = sortPostsByEffectivePublishedDate(JSON.parse(JSON.stringify(postsData)))
   } catch (error) {
     console.error('Failed to fetch blog posts from database:', error)
   }
@@ -106,12 +104,12 @@ export default async function BlogPage() {
                   {post.description}
                 </p>
                 
-                <div className="flex items-center gap-6 text-caption font-mono text-warmCream-500">
-                  <span className="flex items-center gap-2">
+                <div className="flex flex-wrap items-center gap-x-6 gap-y-2 text-caption font-mono text-warmCream-500">
+                  <span className="flex items-center gap-2 whitespace-nowrap">
                     <Calendar size={14} />
-                    {new Date(post.publishedAt || post.createdAt).toLocaleDateString('en-US', { year: 'numeric', month: 'long', day: 'numeric' })}
+                    {formatBlogDisplayDate(getEffectivePublishedDate(post))}
                   </span>
-                  <span className="flex items-center gap-2">
+                  <span className="flex items-center gap-2 whitespace-nowrap">
                     <Clock size={14} />
                     {post.readTime}
                   </span>

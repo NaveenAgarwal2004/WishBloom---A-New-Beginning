@@ -35,6 +35,24 @@ export async function clearSensitiveBrowserCaches(
         if (removed) {
           deleted.push(cacheName)
         }
+        continue
+      }
+
+      if (typeof targetStorage.open !== 'function') {
+        continue
+      }
+
+      const cache = await targetStorage.open(cacheName)
+      const requests = await cache.keys()
+      for (const req of requests) {
+        try {
+          const url = new URL(req.url)
+          if (url.pathname === '/api/blog' || url.pathname.startsWith('/api/blog/')) {
+            await cache.delete(req)
+          }
+        } catch {
+          // ignore malformed request URLs
+        }
       }
     }
   } catch {

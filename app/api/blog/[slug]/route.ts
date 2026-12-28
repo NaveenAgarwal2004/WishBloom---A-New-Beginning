@@ -1,8 +1,14 @@
 import { z } from '@/lib/zod'
+import { revalidatePath } from 'next/cache'
 import dbConnect from '@/lib/mongodb'
 import BlogPost from '@/models/BlogPost'
 import { authorizeBlogAdmin } from '@/lib/blogAdmin'
 import { jsonNoStore, verifySameOrigin } from '@/lib/http-security'
+import {
+  isBlogPostPubliclyVisible,
+  parseStrictTimestampWithZone,
+  resolvePatchPublicationState,
+} from '@/lib/blog-publication'
 
 const BLOG_SLUG_REGEX = /^[a-z0-9-]+$/i
 
@@ -15,13 +21,14 @@ const PatchBlogPostSchema = z
     coverImage: z.string().url().optional().or(z.literal('')),
     published: z.boolean().optional(),
     publishedAt: z.string().nullable().optional(),
+    expectedUpdatedAt: z.string().optional(),
     tier: z.union([z.literal(1), z.literal(2), z.literal(3)]).optional(),
     readTime: z.string().trim().max(50).optional(),
     keywords: z.array(z.string().trim().max(80)).max(30).optional(),
     faqSchema: z.record(z.string(), z.unknown()).nullable().optional(),
   })
   .strict()
-  .refine((data) => Object.keys(data).length > 0, {
+  .refine((data) => Object.keys(data).some((key) => key !== 'expectedUpdatedAt'), {
     message: 'At least one editable field is required',
   })
 
@@ -46,12 +53,7 @@ export async function GET(
       return jsonNoStore({ error: 'Post not found' }, { status: 404 })
     }
 
-    const isScheduledFuture =
-      post.publishedAt !== null &&
-      post.publishedAt !== undefined &&
-      new Date(post.publishedAt) > new Date()
-
-    if (!post.published || isScheduledFuture) {
+    if (!isBlogPostPubliclyVisible(post, new Date())) {
       const authResult = await authorizeBlogAdmin()
       if (!authResult.authorized) {
         return jsonNoStore({ error: 'Post not found' }, { status: 404, varyAuth: true })
@@ -66,7 +68,8 @@ export async function GET(
   }
 }
 
-// PATCH — Update allowlisted blog post fields
+// PATCH — Update allowlisted blog post fields with server-enforced publication date integrity
+// and optimistic concurrency protection.
 export async function PATCH(
   request: Request,
   { params }: { params: Promise<{ slug: string }> }
@@ -118,26 +121,73 @@ export async function PATCH(
       )
     }
 
-    const updates: Record<string, unknown> = {}
     const parsed = validation.data
+    let expectedUpdatedAt: Date | null = null
+    if (parsed.expectedUpdatedAt !== undefined) {
+      expectedUpdatedAt = parseStrictTimestampWithZone(parsed.expectedUpdatedAt)
+      if (!expectedUpdatedAt) {
+        return jsonNoStore(
+          { error: 'Invalid expectedUpdatedAt timestamp.' },
+          { status: 422, varyAuth: true }
+        )
+      }
+    }
+
+    await dbConnect()
+    const existing = await BlogPost.findOne({ slug }).lean().exec()
+    if (!existing) {
+      return jsonNoStore({ error: 'Post not found' }, { status: 404, varyAuth: true })
+    }
+
+    if (
+      expectedUpdatedAt &&
+      existing.updatedAt &&
+      new Date(existing.updatedAt).getTime() !== expectedUpdatedAt.getTime()
+    ) {
+      return jsonNoStore(
+        {
+          code: 'BLOG_EDIT_CONFLICT',
+          error:
+            'This article was updated by another session. Reload the editor before saving your changes.',
+        },
+        { status: 409, varyAuth: true }
+      )
+    }
+
+    const updates: Record<string, unknown> = {}
     if (parsed.title !== undefined) updates.title = parsed.title
     if (parsed.slug !== undefined) updates.slug = parsed.slug
     if (parsed.description !== undefined) updates.description = parsed.description
     if (parsed.content !== undefined) updates.content = parsed.content
     if (parsed.coverImage !== undefined) updates.coverImage = parsed.coverImage
-    if (parsed.published !== undefined) updates.published = parsed.published
-    if (parsed.publishedAt !== undefined) {
-      updates.publishedAt = parsed.publishedAt ? new Date(parsed.publishedAt) : null
-    }
     if (parsed.tier !== undefined) updates.tier = parsed.tier
     if (parsed.readTime !== undefined) updates.readTime = parsed.readTime
     if (parsed.keywords !== undefined) updates.keywords = parsed.keywords
     if (parsed.faqSchema !== undefined) updates.faqSchema = parsed.faqSchema
 
-    await dbConnect()
+    const pubState = resolvePatchPublicationState({
+      existing,
+      requestedPublished: parsed.published,
+      requestedPublishedAt: parsed.publishedAt,
+      hasPublishedAtField: Object.prototype.hasOwnProperty.call(rawBody, 'publishedAt'),
+      now: new Date(),
+    })
+    if (!pubState.ok) {
+      return jsonNoStore({ error: pubState.error }, { status: 422, varyAuth: true })
+    }
+
+    updates.published = pubState.published
+    updates.publishedAt = pubState.publishedAt
+
+    const concurrencyFilter: Record<string, unknown> = { slug }
+    if (expectedUpdatedAt) {
+      concurrencyFilter.updatedAt = expectedUpdatedAt
+    } else if (existing.updatedAt) {
+      concurrencyFilter.updatedAt = existing.updatedAt
+    }
 
     const post = await BlogPost.findOneAndUpdate(
-      { slug },
+      concurrencyFilter,
       { $set: updates },
       { returnDocument: 'after', runValidators: true }
     )
@@ -146,8 +196,26 @@ export async function PATCH(
       .exec()
 
     if (!post) {
+      const stillExists = await BlogPost.exists({ slug })
+      if (stillExists) {
+        return jsonNoStore(
+          {
+            code: 'BLOG_EDIT_CONFLICT',
+            error:
+              'This article was updated concurrently by another session. Reload before saving.',
+          },
+          { status: 409, varyAuth: true }
+        )
+      }
       return jsonNoStore({ error: 'Post not found' }, { status: 404, varyAuth: true })
     }
+
+    revalidatePath('/blog')
+    revalidatePath(`/blog/${slug}`)
+    if (post.slug !== slug) {
+      revalidatePath(`/blog/${post.slug}`)
+    }
+    revalidatePath('/sitemap.xml')
 
     return jsonNoStore({ post: JSON.parse(JSON.stringify(post)) }, { status: 200, varyAuth: true })
   } catch (error) {
@@ -193,6 +261,10 @@ export async function DELETE(
     if (!post) {
       return jsonNoStore({ error: 'Post not found' }, { status: 404, varyAuth: true })
     }
+
+    revalidatePath('/blog')
+    revalidatePath(`/blog/${slug}`)
+    revalidatePath('/sitemap.xml')
 
     return jsonNoStore(
       { message: 'Post deleted successfully' },

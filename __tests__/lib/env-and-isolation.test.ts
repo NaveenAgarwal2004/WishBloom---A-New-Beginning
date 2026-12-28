@@ -299,4 +299,191 @@ describe('WB-001 CI Stabilization: Optional Env Validation & DB Isolation', () =
       expect(z.config().jitless).toBe(true)
     })
   })
+
+  describe('WB-011 — MongoDB database-name consistency & NextAuth v4 adapter contract', () => {
+    it('enforces exact database-name consistency between MONGODB_URI and DB_NAME', async () => {
+      const { resolveVerifiedMongoDbName } = await import('@/lib/mongodb-config')
+
+      expect(
+        resolveVerifiedMongoDbName({
+          uri: 'mongodb://127.0.0.1:27017/wishbloom_ci_unit',
+          configuredDbName: 'wishbloom_ci_unit',
+        })
+      ).toEqual({
+        dbName: 'wishbloom_ci_unit',
+        uriDbName: 'wishbloom_ci_unit',
+        missingUriPath: false,
+      })
+
+      // Missing URI path aligns explicitly to DB_NAME and flags missingUriPath for operator warning
+      expect(
+        resolveVerifiedMongoDbName({
+          uri: 'mongodb+srv://cluster.example.invalid/?retryWrites=true',
+          configuredDbName: 'wishbloom',
+        })
+      ).toEqual({
+        dbName: 'wishbloom',
+        uriDbName: null,
+        missingUriPath: true,
+      })
+
+      // Disagreeing URI path and DB_NAME must fail closed instead of silently switching DBs
+      expect(() =>
+        resolveVerifiedMongoDbName({
+          uri: 'mongodb+srv://cluster.example.invalid/wishbloom_legacy',
+          configuredDbName: 'wishbloom',
+        })
+      ).toThrow(/database name mismatch/i)
+
+      expect(() =>
+        resolveVerifiedMongoDbName({
+          uri: 'mongodb://127.0.0.1:27017/wishbloom_a',
+          configuredDbName: 'wishbloom_b',
+        })
+      ).toThrow(/database name mismatch/i)
+    })
+
+    it('preserves full @auth/mongodb-adapter contract with strict ObjectId handling and explicit DB selection', async () => {
+      const { ObjectId } = await import('mongodb')
+      const { WishBloomMongoDBAdapter } = await import('@/lib/auth-mongodb-adapter')
+
+      const collections = new Map<string, Array<Record<string, unknown>>>()
+      let selectedDbName: string | null = null
+
+      const getRows = (name: string) => {
+        if (!collections.has(name)) collections.set(name, [])
+        return collections.get(name)!
+      }
+      const matches = (doc: Record<string, unknown>, query: Record<string, unknown>) =>
+        Object.entries(query).every(([k, v]) => {
+          const cur = doc[k]
+          if (v instanceof ObjectId && cur instanceof ObjectId) return cur.equals(v)
+          return cur === v
+        })
+
+      const fakeClient = {
+        db(name: string) {
+          selectedDbName = name
+          return {
+            collection(colName: string) {
+              return {
+                async insertOne(doc: Record<string, unknown>) {
+                  getRows(colName).push({ ...doc })
+                  return { insertedId: doc._id }
+                },
+                async findOne(query: Record<string, unknown>) {
+                  return getRows(colName).find((d) => matches(d, query)) ?? null
+                },
+                async findOneAndUpdate(
+                  query: Record<string, unknown>,
+                  update: { $set?: Record<string, unknown> },
+                  opts?: { returnDocument?: 'before' | 'after' }
+                ) {
+                  const row = getRows(colName).find((d) => matches(d, query))
+                  if (!row) return null
+                  const before = { ...row }
+                  if (update.$set) Object.assign(row, update.$set)
+                  return opts?.returnDocument === 'after' ? { ...row } : before
+                },
+                async findOneAndDelete(query: Record<string, unknown>) {
+                  const rows = getRows(colName)
+                  const idx = rows.findIndex((d) => matches(d, query))
+                  if (idx === -1) return null
+                  return rows.splice(idx, 1)[0]
+                },
+                async deleteOne(query: Record<string, unknown>) {
+                  const rows = getRows(colName)
+                  const idx = rows.findIndex((d) => matches(d, query))
+                  if (idx !== -1) rows.splice(idx, 1)
+                  return { deletedCount: idx === -1 ? 0 : 1 }
+                },
+                async deleteMany(query: Record<string, unknown>) {
+                  const rows = getRows(colName)
+                  const remaining = rows.filter((d) => !matches(d, query))
+                  const deleted = rows.length - remaining.length
+                  collections.set(colName, remaining)
+                  return { deletedCount: deleted }
+                },
+              }
+            },
+          }
+        },
+      }
+
+      expect(() =>
+        WishBloomMongoDBAdapter(Promise.resolve(fakeClient as never), { databaseName: '   ' })
+      ).toThrow(/explicit databaseName/)
+
+      const adapter = WishBloomMongoDBAdapter(Promise.resolve(fakeClient as never), {
+        databaseName: 'wishbloom_ci_unit',
+      })
+
+      const createdUser = await adapter.createUser!({
+        name: 'Grace',
+        email: 'grace@example.com',
+        emailVerified: new Date('2026-01-01T00:00:00.000Z'),
+      })
+      expect(selectedDbName).toBe('wishbloom_ci_unit')
+      expect(createdUser.id).toMatch(/^[a-f0-9]{24}$/)
+      expect((await adapter.getUser!('not-an-object-id'))).toBeNull()
+      expect((await adapter.getUser!(createdUser.id))?.email).toBe('grace@example.com')
+      expect((await adapter.getUserByEmail!('grace@example.com'))?.id).toBe(createdUser.id)
+
+      const updated = await adapter.updateUser!({ id: createdUser.id, name: 'Grace Hopper' })
+      expect(updated.name).toBe('Grace Hopper')
+      await expect(
+        adapter.updateUser!({ id: new ObjectId().toHexString(), name: 'Missing' })
+      ).rejects.toThrow(/User not found/)
+
+      const linked = await adapter.linkAccount!({
+        userId: createdUser.id,
+        type: 'oauth',
+        provider: 'google',
+        providerAccountId: 'google-sub-123',
+      })
+      expect((linked as { userId: string }).userId).toBe(createdUser.id)
+      expect(
+        (
+          await adapter.getUserByAccount!({
+            provider: 'google',
+            providerAccountId: 'google-sub-123',
+          })
+        )?.id
+      ).toBe(createdUser.id)
+
+      const session = await adapter.createSession!({
+        sessionToken: 'tok-123',
+        userId: createdUser.id,
+        expires: new Date('2027-01-01T00:00:00.000Z'),
+      })
+      expect(session.userId).toBe(createdUser.id)
+      expect((await adapter.getSessionAndUser!('tok-123'))?.user.id).toBe(createdUser.id)
+
+      const updatedSession = await adapter.updateSession!({
+        sessionToken: 'tok-123',
+        expires: new Date('2027-02-01T00:00:00.000Z'),
+      })
+      expect(updatedSession?.expires.toISOString()).toBe('2027-02-01T00:00:00.000Z')
+      expect((await adapter.deleteSession!('tok-123'))?.sessionToken).toBe('tok-123')
+      expect(await adapter.getSessionAndUser!('tok-123')).toBeNull()
+
+      await adapter.createVerificationToken!({
+        identifier: 'grace@example.com',
+        token: 'verify-xyz',
+        expires: new Date('2027-01-01T00:00:00.000Z'),
+      })
+      expect(
+        (await adapter.useVerificationToken!({ identifier: 'grace@example.com', token: 'verify-xyz' }))?.token
+      ).toBe('verify-xyz')
+      expect(
+        await adapter.useVerificationToken!({ identifier: 'grace@example.com', token: 'verify-xyz' })
+      ).toBeNull()
+
+      expect(
+        (await adapter.unlinkAccount!({ provider: 'google', providerAccountId: 'google-sub-123' }))?.providerAccountId
+      ).toBe('google-sub-123')
+      await adapter.deleteUser!(createdUser.id)
+      expect(await adapter.getUser!(createdUser.id)).toBeNull()
+    })
+  })
 })

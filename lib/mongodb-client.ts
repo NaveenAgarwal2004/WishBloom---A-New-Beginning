@@ -1,11 +1,17 @@
 import { MongoClient } from 'mongodb'
 import { env } from './env'
+import { resolveVerifiedMongoDbName } from './mongodb-config'
 
 if (!env.MONGODB_URI) {
   throw new Error('Invalid/Missing environment variable: "MONGODB_URI"')
 }
 
 const uri = env.MONGODB_URI
+export const resolvedMongoDbName = resolveVerifiedMongoDbName({
+  uri,
+  configuredDbName: env.DB_NAME,
+}).dbName
+
 const options = {
   maxPoolSize: 10,
   minPoolSize: 2,

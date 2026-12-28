@@ -139,7 +139,7 @@ export async function PATCH(
     const post = await BlogPost.findOneAndUpdate(
       { slug },
       { $set: updates },
-      { new: true, runValidators: true }
+      { returnDocument: 'after', runValidators: true }
     )
       .select('-author.email')
       .lean()

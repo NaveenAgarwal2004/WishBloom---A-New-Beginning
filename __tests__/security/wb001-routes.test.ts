@@ -303,7 +303,7 @@ function createCollectionMock(store: DocRecord[]) {
     findOneAndUpdate(
       filter: Record<string, unknown>,
       update: Record<string, unknown>,
-      options?: { new?: boolean; projection?: unknown }
+      options?: { new?: boolean; returnDocument?: 'before' | 'after'; projection?: unknown }
     ) {
       return makeQuery((proj) => {
         const idx = store.findIndex((d) => matchesFilter(d, filter))
@@ -311,7 +311,7 @@ function createCollectionMock(store: DocRecord[]) {
         const target = store[idx]
         const before = deepClone(target)
         applyUpdate(target, update)
-        const resultDoc = options?.new ? target : before
+        const resultDoc = options?.returnDocument === 'after' || options?.new ? target : before
         return applyProjection(resultDoc, proj ?? options?.projection)
       })
     },

@@ -154,7 +154,7 @@ export async function POST(request: Request) {
       tier: tier || 2,
       readTime: readTime || '3 min read',
       keywords: keywords || [],
-      faqSchema: faqSchema || null,
+      ...(faqSchema ? { faqSchema } : {}),
       author: {
         name: authResult.owner.name || 'WishBloom Editor',
         email: authResult.owner.email || 'editorial@wishblooms.in',

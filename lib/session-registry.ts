@@ -215,7 +215,7 @@ export async function revokeServerSession(params: {
             $set: { status: 'revoked', revokedAt: now },
             $max: { expiresAt: minTombstoneExpiry },
           },
-          { new: true, projection: { _id: 1, status: 1 } }
+          { returnDocument: 'after', projection: { _id: 1, status: 1 } }
         ).lean()
 
         if (transitioned) {

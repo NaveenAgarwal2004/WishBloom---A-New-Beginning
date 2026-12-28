@@ -289,6 +289,7 @@ jest.mock('@/lib/mongodb', () => ({
 
 jest.mock('@/lib/mongodb-client', () => ({
   __esModule: true,
+  resolvedMongoDbName: 'wishbloom_stage1a_mock',
   default: Promise.resolve({}),
 }))
 

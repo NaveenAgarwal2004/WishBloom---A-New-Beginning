@@ -187,7 +187,7 @@ function createCollectionMock(store: DocRecord[], throwOnOp?: () => Error | null
     findOneAndUpdate(
       filter: Record<string, unknown>,
       update: Record<string, unknown>,
-      options?: { new?: boolean }
+      options?: { new?: boolean; returnDocument?: 'before' | 'after' }
     ) {
       return makeQuery(() => {
         const err = throwOnOp?.()
@@ -212,7 +212,7 @@ function createCollectionMock(store: DocRecord[], throwOnOp?: () => Error | null
           }
         }
         target.updatedAt = new Date()
-        return deepClone(options?.new ? target : before)
+        return deepClone(options?.returnDocument === 'after' || options?.new ? target : before)
       })
     },
     findOneAndDelete(filter: Record<string, unknown>) {
@@ -271,14 +271,14 @@ jest.mock('@/lib/mongodb', () => ({
 
 jest.mock('@/lib/mongodb-client', () => ({
   __esModule: true,
+  resolvedMongoDbName: 'wishbloom_stage1b_mock',
   default: Promise.resolve({}),
 }))
 
-jest.mock(
-  '@auth/mongodb-adapter',
-  () => ({ __esModule: true, MongoDBAdapter: jest.fn(() => ({})) }),
-  { virtual: true }
-)
+jest.mock('@/lib/auth-mongodb-adapter', () => ({
+  __esModule: true,
+  WishBloomMongoDBAdapter: jest.fn(() => ({})),
+}))
 
 jest.mock('@/models/AuthSession', () => ({
   __esModule: true,

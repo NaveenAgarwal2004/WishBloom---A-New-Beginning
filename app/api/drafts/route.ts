@@ -2,6 +2,7 @@ import { nanoid } from 'nanoid'
 import { getServerSession } from 'next-auth/next'
 import { authOptions } from '@/lib/auth'
 import dbConnect from '@/lib/mongodb'
+import type { Types } from 'mongoose'
 import Draft, { type IDraftOwnership } from '@/models/Draft'
 import { z } from '@/lib/zod'
 import { jsonNoStore, verifySameOrigin } from '@/lib/http-security'
@@ -113,7 +114,7 @@ function serializeDraftMeta(draft: {
 
 async function applyVerifiedDraftUpdate(params: {
   existingDraft: {
-    _id: unknown
+    _id: Types.ObjectId | string
     creationId?: string
     revision?: number
     step?: number
@@ -253,7 +254,7 @@ async function applyVerifiedDraftUpdate(params: {
         expiresAt,
       },
     },
-    { new: true }
+    { returnDocument: 'after' }
   ).lean()
 
   if (!updated) {
@@ -385,7 +386,7 @@ export async function POST(request: Request) {
 
       const updateResult = await applyVerifiedDraftUpdate({
         existingDraft: existingDraft as {
-          _id: unknown
+          _id: Types.ObjectId | string
           creationId?: string
           revision?: number
           step?: number
@@ -439,7 +440,7 @@ export async function POST(request: Request) {
       if (existingByCreation) {
         const updateResult = await applyVerifiedDraftUpdate({
           existingDraft: existingByCreation as {
-            _id: unknown
+            _id: Types.ObjectId | string
             creationId?: string
             revision?: number
             step?: number
@@ -518,7 +519,7 @@ export async function POST(request: Request) {
         if (winningDraft) {
           const raceUpdate = await applyVerifiedDraftUpdate({
             existingDraft: winningDraft as {
-              _id: unknown
+              _id: Types.ObjectId | string
               creationId?: string
               revision?: number
               step?: number

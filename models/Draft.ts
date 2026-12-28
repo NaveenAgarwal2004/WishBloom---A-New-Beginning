@@ -136,7 +136,7 @@ DraftSchema.index(
   }
 )
 
-DraftSchema.pre('save', function (next) {
+DraftSchema.pre('save', function () {
   this.lastUpdated = new Date()
 
   if (!this.expiresAt) {
@@ -144,8 +144,6 @@ DraftSchema.pre('save', function (next) {
     thirtyDaysFromNow.setDate(thirtyDaysFromNow.getDate() + 30)
     this.expiresAt = thirtyDaysFromNow
   }
-
-  next()
 })
 
 export default (mongoose.models.Draft as Model<IDraft>) ||

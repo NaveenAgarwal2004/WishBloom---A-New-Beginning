@@ -246,7 +246,7 @@ function createModelMock(store: DocRecord[]) {
     findOneAndUpdate(
       filter: Record<string, unknown>,
       update: Record<string, unknown>,
-      options?: { new?: boolean }
+      options?: { new?: boolean; returnDocument?: 'before' | 'after' }
     ) {
       return makeQuery((proj) => {
         const idx = store.findIndex((d) => matchesFilter(d, filter))
@@ -259,7 +259,7 @@ function createModelMock(store: DocRecord[]) {
           }
           target.updatedAt = new Date()
         }
-        return applyProjection(options?.new ? target : before, proj)
+        return applyProjection(options?.returnDocument === 'after' || options?.new ? target : before, proj)
       })
     },
     findOneAndDelete(filter: Record<string, unknown>) {
@@ -321,14 +321,14 @@ jest.mock('@/lib/mongodb', () => ({
 
 jest.mock('@/lib/mongodb-client', () => ({
   __esModule: true,
+  resolvedMongoDbName: 'wishbloom',
   default: Promise.resolve({}),
 }))
 
-jest.mock(
-  '@auth/mongodb-adapter',
-  () => ({ __esModule: true, MongoDBAdapter: jest.fn(() => ({})) }),
-  { virtual: true }
-)
+jest.mock('@/lib/auth-mongodb-adapter', () => ({
+  __esModule: true,
+  WishBloomMongoDBAdapter: jest.fn(() => ({})),
+}))
 
 jest.mock('next-auth/next', () => ({
   __esModule: true,

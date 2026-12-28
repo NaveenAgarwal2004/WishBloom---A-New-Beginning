@@ -177,7 +177,7 @@ export async function PATCH(request: Request, { params }: RouteParams) {
             ...buildVerifiedOwnerFilter(owner),
           },
           { $set: safeUpdates },
-          { new: true, runValidators: true }
+          { returnDocument: 'after', runValidators: true }
         ).lean()
 
         if (!updated) {
@@ -244,7 +244,7 @@ export async function DELETE(request: Request, { params }: RouteParams) {
             ...buildVerifiedOwnerFilter(owner),
           },
           { $set: { isArchived: true } },
-          { new: true, projection: { _id: 1 } }
+          { returnDocument: 'after', projection: { _id: 1 } }
         ).lean()
 
         if (!archived) {

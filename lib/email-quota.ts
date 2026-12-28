@@ -111,7 +111,7 @@ async function tryIncrementBucket(bucket: QuotaBucketSpec): Promise<{ ok: true; 
   const updated = await EmailQuota.findOneAndUpdate(
     { _id: bucket.id, count: { $lt: bucket.limit } },
     { $inc: { count: 1 } },
-    { upsert: false, new: true }
+    { upsert: false, returnDocument: 'after' }
   ).lean()
 
   if (!updated) {
@@ -127,7 +127,7 @@ async function rollbackBuckets(bucketIds: string[]): Promise<void> {
       await EmailQuota.findOneAndUpdate(
         { _id: id, count: { $gt: 0 } },
         { $inc: { count: -1 } },
-        { new: false }
+        { returnDocument: 'before' }
       )
     } catch {
       // Best-effort rollback only

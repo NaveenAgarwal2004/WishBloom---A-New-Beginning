@@ -120,17 +120,14 @@ jest.mock('@/lib/mongodb', () => ({
 
 jest.mock('@/lib/mongodb-client', () => ({
   __esModule: true,
+  resolvedMongoDbName: 'wishbloom_ssr_mock',
   default: Promise.resolve({}),
 }))
 
-jest.mock(
-  '@auth/mongodb-adapter',
-  () => ({
-    __esModule: true,
-    MongoDBAdapter: jest.fn(() => ({})),
-  }),
-  { virtual: true }
-)
+jest.mock('@/lib/auth-mongodb-adapter', () => ({
+  __esModule: true,
+  WishBloomMongoDBAdapter: jest.fn(() => ({})),
+}))
 
 jest.mock('@/models/User', () => ({
   __esModule: true,

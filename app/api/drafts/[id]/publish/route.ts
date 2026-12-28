@@ -95,8 +95,8 @@ async function finalizeDraftAfterPublication(params: {
         $or: [
           { publishState: { $exists: false } },
           { publishState: null },
-          { publishState: { $ne: 'publishing' } },
-          { publishState: 'publishing', publishAttemptAt: { $lt: leaseCutoff } },
+          { publishState: { $ne: 'publishing' as const } },
+          { publishState: 'publishing' as const, publishAttemptAt: { $lt: leaseCutoff } },
         ],
       }
 
@@ -407,7 +407,7 @@ export async function POST(
               publishAttemptAt: now,
             },
           },
-          { new: true }
+          { returnDocument: 'after' }
         ).lean()
 
         if (!claimed) {

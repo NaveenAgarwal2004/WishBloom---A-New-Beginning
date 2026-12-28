@@ -100,7 +100,7 @@ export async function POST(request: Request) {
             [capacityGuardField]: { $exists: false },
           },
           { $push: { guestbook: entry } },
-          { new: true, projection: { _id: 1 } }
+          { returnDocument: 'after', projection: { _id: 1 } }
         ).lean()
 
         if (!updated) {

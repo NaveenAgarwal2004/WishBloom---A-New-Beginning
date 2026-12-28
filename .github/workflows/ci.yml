@@ -2,7 +2,7 @@ name: CI/CD Pipeline
 
 on:
   push:
-    branches: [main, develop, fix/wb-001-security, fix/wb-011-dependencies, fix/wb-011-next15, fix/wb-release-stage1a, fix/wb-release-stage1a-r1, fix/wb-release-stage1b, fix/wb-release-stage1b-r1, fix/wb-release-stage1c, fix/wb-release-stage1c-r1, fix/wb-release-stage1c-r2, fix/wb-release-stage1c-r3, fix/wb-release-stage1c-r4, fix/wb-release-stage1c-r5, fix/wb-release-stage1c-r6, fix/wb-release-stage1c-r7, fix/wb-release-stage1c-r8, fix/wb-011-phase-c, fix/wb-011-mongodb-auth, fix/wb-011-mongodb-auth-r1]
+    branches: [main, develop, fix/wb-001-security, fix/wb-011-dependencies, fix/wb-011-next15, fix/wb-release-stage1a, fix/wb-release-stage1a-r1, fix/wb-release-stage1b, fix/wb-release-stage1b-r1, fix/wb-release-stage1c, fix/wb-release-stage1c-r1, fix/wb-release-stage1c-r2, fix/wb-release-stage1c-r3, fix/wb-release-stage1c-r4, fix/wb-release-stage1c-r5, fix/wb-release-stage1c-r6, fix/wb-release-stage1c-r7, fix/wb-release-stage1c-r8, fix/wb-011-phase-c, fix/wb-011-mongodb-auth, fix/wb-011-mongodb-auth-r1, fix/wb-release-reconciliation]
   pull_request:
     branches: [main, develop]
   workflow_dispatch:
@@ -148,8 +148,10 @@ jobs:
           ls public/workbox-*.js | head -n 1
           ls public/worker-*.js | head -n 1
           grep -q "NetworkOnly" public/sw.js
+          grep -qF '\/api\/' public/sw.js
           grep -q "worker-" public/sw.js
           grep -q "CLEAR_SENSITIVE_CACHES" public/worker-*.js
+          grep -qF "/api/blog/" public/worker-*.js
 
       - name: Check bundle size
         run: |

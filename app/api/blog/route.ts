@@ -1,9 +1,11 @@
 import { NextResponse } from 'next/server'
+import { revalidatePath } from 'next/cache'
 import dbConnect from '@/lib/mongodb'
 import BlogPost from '@/models/BlogPost'
 import { requireBlogAdmin } from '@/lib/blogAdmin'
 import {
   getPublicBlogFilter,
+  parseStrictTimestampWithZone,
   sortPostsByEffectivePublishedDate,
 } from '@/lib/blog-publication'
 
@@ -78,12 +80,25 @@ export async function POST(request: Request) {
       return NextResponse.json({ error: 'A post with this slug already exists' }, { status: 409 })
     }
 
-    const isPublished = Boolean(published)
+    if (typeof published !== 'boolean') {
+      return NextResponse.json(
+        { error: 'The published field must be a genuine boolean.' },
+        { status: 422, headers: { 'Cache-Control': 'no-store' } }
+      )
+    }
+
+    const isPublished = published
     let resolvedPublishedAt: Date | null = null
-    if (publishedAt !== undefined && publishedAt !== null && publishedAt !== '') {
-      const candidate = new Date(publishedAt)
-      if (Number.isNaN(candidate.getTime())) {
-        return NextResponse.json({ error: 'Invalid publishedAt timestamp' }, { status: 422 })
+    if (publishedAt !== undefined && publishedAt !== null) {
+      const candidate = parseStrictTimestampWithZone(publishedAt)
+      if (!candidate) {
+        return NextResponse.json(
+          {
+            error:
+              'Invalid publishedAt timestamp. Use a valid calendar date in ISO-8601 format with an explicit timezone (Z or ±HH:MM).',
+          },
+          { status: 422, headers: { 'Cache-Control': 'no-store' } }
+        )
       }
       resolvedPublishedAt = candidate
     } else if (isPublished) {
@@ -106,6 +121,10 @@ export async function POST(request: Request) {
         email: session.user?.email || '',
       },
     })
+
+    revalidatePath('/blog')
+    revalidatePath(`/blog/${post.slug}`)
+    revalidatePath('/sitemap.xml')
 
     return NextResponse.json(
       { post: JSON.parse(JSON.stringify(post)) },

@@ -7,14 +7,19 @@
  *   articles without `publishedAt` retain their original `createdAt`).
  * - Modification timestamp (`dateModified` / sitemap `lastModified`): strictly
  *   independent of `publishedAt` (`updatedAt ?? createdAt`).
+ * - Server APIs accept ONLY strict ISO-8601 timestamps carrying an explicit
+ *   timezone (`Z` or `±HH:MM`) and valid calendar dates (no rollover).
  * - Admin scheduling UI inputs are interpreted explicitly as IST (`UTC+05:30`)
- *   and stored in MongoDB as canonical UTC `Date` instances.
+ *   and converted to canonical UTC ISO strings; unchanged schedules retain
+ *   the exact original stored timestamp including seconds/milliseconds.
  */
 
 export const IST_OFFSET_MINUTES = 330
 export const IST_TIME_ZONE = 'Asia/Kolkata'
 
 const DATETIME_LOCAL_REGEX = /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2})$/
+const STRICT_TZ_ISO_REGEX =
+  /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2})(?::(\d{2})(?:\.(\d{1,3}))?)?(Z|[+-](\d{2}):(\d{2}))$/
 
 export interface BlogDateRecord {
   published?: boolean
@@ -27,6 +32,56 @@ function toValidDate(value: Date | string | null | undefined): Date | null {
   if (value === null || value === undefined) return null
   const d = value instanceof Date ? new Date(value.getTime()) : new Date(value)
   return Number.isNaN(d.getTime()) ? null : d
+}
+
+function isValidCalendarDate(year: number, month: number, day: number): boolean {
+  if (month < 1 || month > 12 || day < 1 || day > 31) return false
+  const check = new Date(Date.UTC(year, month - 1, day))
+  return (
+    check.getUTCFullYear() === year &&
+    check.getUTCMonth() === month - 1 &&
+    check.getUTCDate() === day
+  )
+}
+
+/**
+ * Strictly parse a timezone-aware ISO-8601 timestamp (`Z` or `±HH:MM`).
+ * Rejects missing timezones, date-only strings, numeric timestamps,
+ * free-form strings, and invalid calendar dates such as Feb 30 or non-leap Feb 29.
+ */
+export function parseStrictTimestampWithZone(value: unknown): Date | null {
+  if (value instanceof Date) {
+    return Number.isNaN(value.getTime()) ? null : new Date(value.getTime())
+  }
+  if (typeof value !== 'string') return null
+  const trimmed = value.trim()
+  const match = STRICT_TZ_ISO_REGEX.exec(trimmed)
+  if (!match) return null
+
+  const year = Number(match[1])
+  const month = Number(match[2])
+  const day = Number(match[3])
+  const hour = Number(match[4])
+  const minute = Number(match[5])
+  const second = match[6] ? Number(match[6]) : 0
+  const millis = match[7] ? Number(match[7].padEnd(3, '0')) : 0
+  const zone = match[8]
+
+  if (!isValidCalendarDate(year, month, day)) return null
+  if (hour > 23 || minute > 59 || second > 59) return null
+
+  let offsetMinutes = 0
+  if (zone !== 'Z') {
+    const sign = zone.startsWith('-') ? -1 : 1
+    const tzHour = Number(match[9])
+    const tzMinute = Number(match[10])
+    if (tzHour > 23 || tzMinute > 59) return null
+    offsetMinutes = sign * (tzHour * 60 + tzMinute)
+  }
+
+  const utcMs = Date.UTC(year, month - 1, day, hour, minute, second, millis) - offsetMinutes * 60_000
+  const result = new Date(utcMs)
+  return Number.isNaN(result.getTime()) ? null : result
 }
 
 /**
@@ -105,21 +160,11 @@ export function parseIstDateTimeInputToIso(value: string): string | null {
   const hour = Number(match[4])
   const minute = Number(match[5])
 
-  if (month < 1 || month > 12 || day < 1 || day > 31 || hour > 23 || minute > 59) {
+  if (!isValidCalendarDate(year, month, day) || hour > 23 || minute > 59) {
     return null
   }
 
-  // Verify exact calendar date (prevents Feb 30 -> Mar 2 rollover)
-  const check = new Date(Date.UTC(year, month - 1, day, hour, minute, 0, 0))
-  if (
-    check.getUTCFullYear() !== year ||
-    check.getUTCMonth() !== month - 1 ||
-    check.getUTCDate() !== day
-  ) {
-    return null
-  }
-
-  const utcMs = check.getTime() - IST_OFFSET_MINUTES * 60_000
+  const utcMs = Date.UTC(year, month - 1, day, hour, minute, 0, 0) - IST_OFFSET_MINUTES * 60_000
   return new Date(utcMs).toISOString()
 }
 
@@ -148,7 +193,7 @@ export function formatBlogShortDateTimeIst(value: Date | string): string {
 }
 
 export function resolvePatchPublicationState(params: {
-  existing: Pick<BlogDateRecord, 'published' | 'publishedAt'>
+  existing: Pick<BlogDateRecord, 'published' | 'publishedAt' | 'createdAt'>
   requestedPublished?: boolean
   requestedPublishedAt?: unknown
   hasPublishedAtField: boolean
@@ -157,33 +202,34 @@ export function resolvePatchPublicationState(params: {
   const now = params.now ?? new Date()
   const existingPublished = Boolean(params.existing.published)
   const existingPublishedAt = toValidDate(params.existing.publishedAt)
+  const existingCreatedAt = toValidDate(params.existing.createdAt)
   const existingWasLive =
     existingPublished && (!existingPublishedAt || existingPublishedAt.getTime() <= now.getTime())
+  const hasHistoricalPublication =
+    existingPublishedAt !== null && existingPublishedAt.getTime() <= now.getTime()
 
   const nextPublished =
     params.requestedPublished !== undefined ? params.requestedPublished : existingPublished
 
   let parsedRequestedAt: Date | null | undefined = undefined
   if (params.hasPublishedAtField) {
-    if (params.requestedPublishedAt === null || params.requestedPublishedAt === '') {
+    if (params.requestedPublishedAt === null) {
       parsedRequestedAt = null
-    } else if (
-      typeof params.requestedPublishedAt === 'string' ||
-      params.requestedPublishedAt instanceof Date
-    ) {
-      const candidate = toValidDate(params.requestedPublishedAt)
+    } else {
+      const candidate = parseStrictTimestampWithZone(params.requestedPublishedAt)
       if (!candidate) {
-        return { ok: false, error: 'Invalid publishedAt timestamp' }
+        return {
+          ok: false,
+          error:
+            'Invalid publishedAt timestamp. Use a valid calendar date in ISO-8601 format with an explicit timezone (Z or ±HH:MM).',
+        }
       }
       parsedRequestedAt = candidate
-    } else {
-      return { ok: false, error: 'Invalid publishedAt timestamp' }
     }
   }
 
   // Server-enforced invariant: editing an already-live published article NEVER
-  // overwrites or clears its original publication timestamp (`publishedAt`, or
-  // `null` for legacy live articles relying on `createdAt`).
+  // overwrites or clears its original publication timestamp (or legacy `null`).
   if (existingWasLive && nextPublished) {
     return {
       ok: true,
@@ -192,8 +238,28 @@ export function resolvePatchPublicationState(params: {
     }
   }
 
-  // Publishing a draft / promoting a scheduled post: use supplied timestamp if valid,
-  // preserve an existing timestamp if omitted, otherwise stamp `now`.
+  // Unpublishing a live article captures its historical publication date
+  // (`publishedAt ?? createdAt`) so legacy articles without `publishedAt`
+  // preserve their original publication date when republished later.
+  if (existingWasLive && !nextPublished) {
+    return {
+      ok: true,
+      published: false,
+      publishedAt: existingPublishedAt ?? existingCreatedAt,
+    }
+  }
+
+  // Republishing an article with preserved historical publication timestamp
+  // keeps that original timestamp verbatim (cannot be reset to `now`).
+  if (!existingPublished && hasHistoricalPublication && nextPublished) {
+    return {
+      ok: true,
+      published: true,
+      publishedAt: existingPublishedAt,
+    }
+  }
+
+  // Publishing a never-published draft or updating/promoting a future-scheduled post:
   if (nextPublished) {
     const resolved =
       parsedRequestedAt !== undefined && parsedRequestedAt !== null
@@ -202,8 +268,11 @@ export function resolvePatchPublicationState(params: {
     return { ok: true, published: true, publishedAt: resolved }
   }
 
-  // Draft / unpublished state: preserve existing `publishedAt` if caller omitted it
-  // so toggling published -> draft -> published never destroys original history.
+  // Remaining unpublished: preserve existing historical timestamp if present unless explicitly cleared
+  // (never clear a historical publication timestamp on draft saves).
+  if (hasHistoricalPublication) {
+    return { ok: true, published: false, publishedAt: existingPublishedAt }
+  }
   if (parsedRequestedAt !== undefined) {
     return { ok: true, published: false, publishedAt: parsedRequestedAt }
   }

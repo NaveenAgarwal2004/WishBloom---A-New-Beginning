@@ -46,13 +46,21 @@ export default function BlogPostList({ posts: initialPosts }: BlogPostListProps)
     }
   }
 
-  const handleTogglePublish = async (slug: string, currentlyPublished: boolean) => {
+  const handleTogglePublish = async (slug: string, currentlyPublished: boolean, expectedUpdatedAt?: string) => {
     try {
       const res = await fetch(`/api/blog/${slug}`, {
         method: 'PATCH',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ published: !currentlyPublished }),
+        body: JSON.stringify({
+          published: !currentlyPublished,
+          ...(expectedUpdatedAt ? { expectedUpdatedAt } : {}),
+        }),
       })
+
+      if (res.status === 409) {
+        alert('This post was modified in another session. Please reload before toggling publish status.')
+        return
+      }
 
       if (res.ok) {
         const data = (await res.json()) as { post?: { published?: boolean; publishedAt?: string | null; updatedAt?: string } }
@@ -159,7 +167,7 @@ export default function BlogPostList({ posts: initialPosts }: BlogPostListProps)
 
                   <div className="flex items-center gap-2 flex-shrink-0">
                     <button
-                      onClick={() => handleTogglePublish(post.slug, post.published)}
+                      onClick={() => handleTogglePublish(post.slug, post.published, post.updatedAt)}
                       title={post.published ? 'Unpublish' : 'Publish'}
                       className="p-2 rounded-lg text-warmCream-500 hover:bg-warmCream-100 hover:text-sepiaInk transition-colors"
                     >

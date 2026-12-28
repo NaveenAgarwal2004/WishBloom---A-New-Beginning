@@ -1,9 +1,11 @@
 import { NextResponse } from 'next/server'
+import { revalidatePath } from 'next/cache'
 import dbConnect from '@/lib/mongodb'
 import BlogPost from '@/models/BlogPost'
 import { requireBlogAdmin } from '@/lib/blogAdmin'
 import {
   isBlogPostPubliclyVisible,
+  parseStrictTimestampWithZone,
   resolvePatchPublicationState,
 } from '@/lib/blog-publication'
 
@@ -100,6 +102,30 @@ export async function PATCH(
       )
     }
 
+    let expectedUpdatedAt: Date | null = null
+    if (Object.prototype.hasOwnProperty.call(body, 'expectedUpdatedAt')) {
+      expectedUpdatedAt = parseStrictTimestampWithZone(body.expectedUpdatedAt)
+      if (!expectedUpdatedAt) {
+        return NextResponse.json(
+          { error: 'Invalid expectedUpdatedAt timestamp.' },
+          { status: 422, headers: { 'Cache-Control': 'no-store' } }
+        )
+      }
+      if (
+        existing.updatedAt &&
+        new Date(existing.updatedAt).getTime() !== expectedUpdatedAt.getTime()
+      ) {
+        return NextResponse.json(
+          {
+            code: 'BLOG_EDIT_CONFLICT',
+            error:
+              'This article was updated by another session. Reload the editor before saving your changes.',
+          },
+          { status: 409, headers: { 'Cache-Control': 'no-store' } }
+        )
+      }
+    }
+
     const pubState = resolvePatchPublicationState({
       existing,
       requestedPublished:
@@ -120,8 +146,17 @@ export async function PATCH(
     updates.published = pubState.published
     updates.publishedAt = pubState.publishedAt
 
+    // Optimistic concurrency guard: prevent stale concurrent editor saves from
+    // overwriting newer publication state or content.
+    const concurrencyFilter: Record<string, unknown> = { slug: params.slug }
+    if (expectedUpdatedAt) {
+      concurrencyFilter.updatedAt = expectedUpdatedAt
+    } else if (existing.updatedAt) {
+      concurrencyFilter.updatedAt = existing.updatedAt
+    }
+
     const post = await BlogPost.findOneAndUpdate(
-      { slug: params.slug },
+      concurrencyFilter,
       { $set: updates },
       { new: true, runValidators: true }
     )
@@ -129,11 +164,29 @@ export async function PATCH(
       .exec()
 
     if (!post) {
+      const stillExists = await BlogPost.exists({ slug: params.slug })
+      if (stillExists) {
+        return NextResponse.json(
+          {
+            code: 'BLOG_EDIT_CONFLICT',
+            error:
+              'This article was updated concurrently by another session. Reload before saving.',
+          },
+          { status: 409, headers: { 'Cache-Control': 'no-store' } }
+        )
+      }
       return NextResponse.json(
         { error: 'Post not found' },
         { status: 404, headers: { 'Cache-Control': 'no-store' } }
       )
     }
+
+    revalidatePath('/blog')
+    revalidatePath(`/blog/${params.slug}`)
+    if (post.slug !== params.slug) {
+      revalidatePath(`/blog/${post.slug}`)
+    }
+    revalidatePath('/sitemap.xml')
 
     return NextResponse.json(
       { post: JSON.parse(JSON.stringify(post)) },
@@ -163,10 +216,20 @@ export async function DELETE(
     const post = await BlogPost.findOneAndDelete({ slug: params.slug }).exec()
 
     if (!post) {
-      return NextResponse.json({ error: 'Post not found' }, { status: 404 })
+      return NextResponse.json(
+        { error: 'Post not found' },
+        { status: 404, headers: { 'Cache-Control': 'no-store' } }
+      )
     }
 
-    return NextResponse.json({ message: 'Post deleted successfully' })
+    revalidatePath('/blog')
+    revalidatePath(`/blog/${params.slug}`)
+    revalidatePath('/sitemap.xml')
+
+    return NextResponse.json(
+      { message: 'Post deleted successfully' },
+      { headers: { 'Cache-Control': 'no-store' } }
+    )
   } catch (error) {
     console.error('Blog DELETE error:', error)
     return NextResponse.json({ error: 'Internal server error' }, { status: 500 })

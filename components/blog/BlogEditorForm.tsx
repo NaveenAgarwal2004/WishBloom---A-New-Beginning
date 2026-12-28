@@ -36,6 +36,7 @@ interface BlogEditorFormProps {
     published: boolean
     publishedAt?: Date | string | null
     createdAt?: Date | string | null
+    updatedAt?: Date | string | null
     tier: number
     readTime: string
     faqSchema?: { mainEntity?: FaqItem[] } | null
@@ -72,7 +73,8 @@ export default function BlogEditorForm({ initialData, mode }: BlogEditorFormProp
     if (initialData?.publishedAt && new Date(initialData.publishedAt) > new Date()) return 'scheduled'
     return 'published'
   })
-  const [scheduledDate, setScheduledDate] = useState(() => formatDateTimeForInput(initialData?.publishedAt))
+  const [initialScheduledInput] = useState(() => formatDateTimeForInput(initialData?.publishedAt))
+  const [scheduledDate, setScheduledDate] = useState(initialScheduledInput)
 
   const [tier, setTier] = useState(initialData?.tier || 2)
   const [readTime, setReadTime] = useState(initialData?.readTime || '3 min read')
@@ -127,25 +129,42 @@ export default function BlogEditorForm({ initialData, mode }: BlogEditorFormProp
 
       if (publishStatus === 'published') {
         isPublished = true
-        // Preserve original publication timestamp when editing a live article
-        // (also enforced server-side in PATCH /api/blog/[slug]).
+        // Preserve original publication timestamp when editing a live article or
+        // republishing an article with historical publication metadata.
+        pubDate =
+          mode === 'edit' && initialData?.publishedAt && new Date(initialData.publishedAt) <= new Date()
+            ? new Date(initialData.publishedAt).toISOString()
+            : wasAlreadyLive
+            ? null
+            : new Date().toISOString()
+      } else if (publishStatus === 'scheduled') {
+        // Preserve exact stored timestamp (including seconds/ms) when schedule input was not edited.
+        if (
+          mode === 'edit' &&
+          initialData?.publishedAt &&
+          scheduledDate === initialScheduledInput
+        ) {
+          isPublished = true
+          pubDate = new Date(initialData.publishedAt).toISOString()
+        } else {
+          const isoUtc = parseIstDateTimeInputToIso(scheduledDate)
+          if (!isoUtc) {
+            setError('Please select a valid schedule date and time (IST, UTC+05:30).')
+            setSaving(false)
+            return
+          }
+          isPublished = true
+          pubDate = isoUtc
+        }
+      } else {
+        isPublished = false
         pubDate = wasAlreadyLive
           ? initialData?.publishedAt
             ? new Date(initialData.publishedAt).toISOString()
+            : initialData?.createdAt
+            ? new Date(initialData.createdAt).toISOString()
             : null
-          : new Date().toISOString()
-      } else if (publishStatus === 'scheduled') {
-        const isoUtc = parseIstDateTimeInputToIso(scheduledDate)
-        if (!isoUtc) {
-          setError('Please select a valid schedule date and time (IST, UTC+05:30).')
-          setSaving(false)
-          return
-        }
-        isPublished = true
-        pubDate = isoUtc
-      } else {
-        isPublished = false
-        pubDate = wasAlreadyLive && initialData?.publishedAt
+          : initialData?.publishedAt && new Date(initialData.publishedAt) <= new Date()
           ? new Date(initialData.publishedAt).toISOString()
           : null
       }
@@ -174,7 +193,7 @@ export default function BlogEditorForm({ initialData, mode }: BlogEditorFormProp
         .map((k) => k.trim())
         .filter(Boolean)
 
-      const body = {
+      const body: Record<string, unknown> = {
         title,
         slug,
         description,
@@ -185,6 +204,10 @@ export default function BlogEditorForm({ initialData, mode }: BlogEditorFormProp
         readTime,
         keywords: keywordsArray,
         faqSchema,
+      }
+
+      if (mode === 'edit' && initialData?.updatedAt) {
+        body.expectedUpdatedAt = new Date(initialData.updatedAt).toISOString()
       }
 
       const url = mode === 'create' ? '/api/blog' : `/api/blog/${initialData?.slug}`

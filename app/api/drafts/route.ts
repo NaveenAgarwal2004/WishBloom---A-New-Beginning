@@ -24,7 +24,7 @@ const DraftPayloadSchema = z.object({
   expectedRevision: z.number().int().min(0).optional(),
   step: z.number().min(1).max(6).optional(),
   progress: z.number().min(0).max(100).optional(),
-  payload: z.record(z.unknown()),
+  payload: z.record(z.string(), z.unknown()),
 })
 
 function buildExpirationDate(): Date {

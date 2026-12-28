@@ -18,7 +18,7 @@ const PatchBlogPostSchema = z
     tier: z.union([z.literal(1), z.literal(2), z.literal(3)]).optional(),
     readTime: z.string().trim().max(50).optional(),
     keywords: z.array(z.string().trim().max(80)).max(30).optional(),
-    faqSchema: z.record(z.unknown()).nullable().optional(),
+    faqSchema: z.record(z.string(), z.unknown()).nullable().optional(),
   })
   .strict()
   .refine((data) => Object.keys(data).length > 0, {

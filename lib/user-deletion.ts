@@ -3,7 +3,7 @@ import { z } from 'zod'
 
 export const DeleteAccountSchema = z.object({
   confirmation: z.literal('DELETE', {
-    errorMap: () => ({ message: 'Please type DELETE to confirm account deletion' }),
+    message: 'Please type DELETE to confirm account deletion',
   }),
   deleteWishBlooms: z.boolean().default(true),
 })

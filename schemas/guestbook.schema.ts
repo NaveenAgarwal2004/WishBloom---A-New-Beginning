@@ -26,7 +26,7 @@ export const GuestbookEntrySchema = z.object({
     .min(GUESTBOOK_LIMITS.MESSAGE_MIN, ERROR_MESSAGES.REQUIRED_FIELD)
     .max(GUESTBOOK_LIMITS.MESSAGE_MAX, `Message must be less than ${GUESTBOOK_LIMITS.MESSAGE_MAX} characters`),
   color: z.enum(GUESTBOOK_COLORS, {
-    errorMap: () => ({ message: 'Please select a valid color' }),
+    message: 'Please select a valid color',
   }),
   wishbloomId: z.string().min(1, 'WishBloom ID is required'),
 })

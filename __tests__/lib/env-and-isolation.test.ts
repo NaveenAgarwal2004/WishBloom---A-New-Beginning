@@ -234,4 +234,46 @@ describe('WB-001 CI Stabilization: Optional Env Validation & DB Isolation', () =
       ).not.toThrow()
     })
   })
+
+  describe('WB-011 — Zod v4 schema migration boundaries', () => {
+    it('preserves custom validation errors and rejects oversized constrained arrays under Zod 4.6.7', async () => {
+      const { DeleteAccountSchema } = await import('@/lib/user-deletion')
+      const { GuestbookEntrySchema } = await import('@/schemas/guestbook.schema')
+      const { CreateWishBloomSchema } = await import('@/schemas/wishbloom.schema')
+
+      const badDelete = DeleteAccountSchema.safeParse({ confirmation: 'NOPE' })
+      expect(badDelete.success).toBe(false)
+      if (!badDelete.success) {
+        expect(badDelete.error.issues[0]?.message).toBe(
+          'Please type DELETE to confirm account deletion'
+        )
+      }
+
+      const badGuestbook = GuestbookEntrySchema.safeParse({
+        name: 'Avery',
+        message: 'Happy birthday!',
+        color: 'invalidColor',
+        wishbloomId: 'wb_123',
+      })
+      expect(badGuestbook.success).toBe(false)
+      if (!badGuestbook.success) {
+        expect(badGuestbook.error.issues[0]?.message).toBe('Please select a valid color')
+      }
+
+      // GHSA-mrhx-c7xc-m3w5 boundary: oversized constrained array rejected cleanly
+      const oversized = CreateWishBloomSchema.safeParse({
+        recipientName: 'Alex',
+        introMessage: 'Happy birthday to you and many wonderful memories ahead!',
+        createdBy: { name: 'Sam' },
+        memories: Array.from({ length: 1000 }, (_, i) => ({
+          title: `Memory ${i}`,
+          description: 'Description',
+          date: '2026-01-01',
+        })),
+        messages: [],
+        celebrationWishPhrases: [],
+      })
+      expect(oversized.success).toBe(false)
+    })
+  })
 })

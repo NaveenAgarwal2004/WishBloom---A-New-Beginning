@@ -819,6 +819,62 @@ describe('WB-001-R2: Browser-Local Draft Privacy & CI Safeguards', () => {
       expect(runGate('{not-json', 0).status).not.toBe(0)
       expect(runGate(JSON.stringify({ auditReportVersion: 2, vulnerabilities: {} }), 0).status).not.toBe(0)
       expect(runGate(validZero, 1).status).not.toBe(0)
+      // Inconsistent severity sum vs total
+      expect(
+        runGate(
+          JSON.stringify({
+            auditReportVersion: 2,
+            vulnerabilities: { pkg: { severity: 'moderate' } },
+            metadata: { vulnerabilities: { info: 0, low: 0, moderate: 1, high: 0, critical: 0, total: 2 } },
+          }),
+          1
+        ).status
+      ).not.toBe(0)
+      // total=0 but vulnerabilities map non-empty
+      expect(
+        runGate(
+          JSON.stringify({
+            auditReportVersion: 2,
+            vulnerabilities: { pkg: { severity: 'low' } },
+            metadata: { vulnerabilities: { info: 0, low: 0, moderate: 0, high: 0, critical: 0, total: 0 } },
+          }),
+          0
+        ).status
+      ).not.toBe(0)
+      // total>0 but vulnerabilities map empty
+      expect(
+        runGate(
+          JSON.stringify({
+            auditReportVersion: 2,
+            vulnerabilities: {},
+            metadata: { vulnerabilities: { info: 0, low: 0, moderate: 1, high: 0, critical: 0, total: 1 } },
+          }),
+          1
+        ).status
+      ).not.toBe(0)
+      // Map has high severity contradicting metadata counts
+      expect(
+        runGate(
+          JSON.stringify({
+            auditReportVersion: 2,
+            vulnerabilities: { pkg: { severity: 'high' } },
+            metadata: { vulnerabilities: { info: 0, low: 0, moderate: 1, high: 0, critical: 0, total: 1 } },
+          }),
+          1
+        ).status
+      ).not.toBe(0)
+      // Unexpected exit=0 with total>0 and unexpected exit=2 with total=0
+      expect(
+        runGate(
+          JSON.stringify({
+            auditReportVersion: 2,
+            vulnerabilities: { pkg: { severity: 'moderate' } },
+            metadata: { vulnerabilities: { info: 0, low: 0, moderate: 1, high: 0, critical: 0, total: 1 } },
+          }),
+          0
+        ).status
+      ).not.toBe(0)
+      expect(runGate(validZero, 2).status).not.toBe(0)
     })
 
     it('disables unguarded next-pwa auto-registration and degrades cleanly when SW registration is blocked', async () => {
@@ -876,6 +932,35 @@ describe('WB-001-R2: Browser-Local Draft Privacy & CI Safeguards', () => {
           configurable: true,
           value: {},
         })
+        expect(() => registerServiceWorkerSafely()).not.toThrow()
+
+        // Throwing getter on navigator.serviceWorker (restricted iframes/privacy contexts)
+        const throwingNav = {}
+        Object.defineProperty(throwingNav, 'serviceWorker', {
+          configurable: true,
+          get() {
+            throw new Error('SecurityError: access to serviceWorker denied')
+          },
+        })
+        Object.defineProperty(global, 'navigator', {
+          configurable: true,
+          value: throwingNav,
+        })
+        expect(() => registerServiceWorkerSafely()).not.toThrow()
+
+        // Throwing getter on document.readyState
+        Object.defineProperty(global, 'navigator', {
+          configurable: true,
+          value: { serviceWorker: { register: okRegister } },
+        })
+        const throwingDoc = {}
+        Object.defineProperty(throwingDoc, 'readyState', {
+          configurable: true,
+          get() {
+            throw new Error('SecurityError: document access denied')
+          },
+        })
+        ;(global as Record<string, unknown>).document = throwingDoc
         expect(() => registerServiceWorkerSafely()).not.toThrow()
       } finally {
         ;(process.env as Record<string, string | undefined>).NODE_ENV = origEnv

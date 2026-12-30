@@ -25,7 +25,8 @@
       "fix/blog-published-at-hotfix": false,
       "fix/wb-release-reconciliation": false,
       "fix/wb-final-release-prep": false,
-      "fix/wb-release-gate-remediation": false
+      "fix/wb-release-gate-remediation": false,
+      "fix/wb-perf-closure": false
     }
   }
 }

@@ -2,7 +2,7 @@ name: CI/CD Pipeline
 
 on:
   push:
-    branches: [main, develop, fix/wb-001-security, fix/wb-011-dependencies, fix/wb-011-next15, fix/wb-release-stage1a, fix/wb-release-stage1a-r1, fix/wb-release-stage1b, fix/wb-release-stage1b-r1, fix/wb-release-stage1c, fix/wb-release-stage1c-r1, fix/wb-release-stage1c-r2, fix/wb-release-stage1c-r3, fix/wb-release-stage1c-r4, fix/wb-release-stage1c-r5, fix/wb-release-stage1c-r6, fix/wb-release-stage1c-r7, fix/wb-release-stage1c-r8, fix/wb-011-phase-c, fix/wb-011-mongodb-auth, fix/wb-011-mongodb-auth-r1, fix/wb-release-reconciliation, fix/wb-final-release-prep, fix/wb-release-gate-remediation]
+    branches: [main, develop, fix/wb-001-security, fix/wb-011-dependencies, fix/wb-011-next15, fix/wb-release-stage1a, fix/wb-release-stage1a-r1, fix/wb-release-stage1b, fix/wb-release-stage1b-r1, fix/wb-release-stage1c, fix/wb-release-stage1c-r1, fix/wb-release-stage1c-r2, fix/wb-release-stage1c-r3, fix/wb-release-stage1c-r4, fix/wb-release-stage1c-r5, fix/wb-release-stage1c-r6, fix/wb-release-stage1c-r7, fix/wb-release-stage1c-r8, fix/wb-011-phase-c, fix/wb-011-mongodb-auth, fix/wb-011-mongodb-auth-r1, fix/wb-release-reconciliation, fix/wb-final-release-prep, fix/wb-release-gate-remediation, fix/wb-perf-closure]
   pull_request:
     branches: [main, develop]
   workflow_dispatch:
@@ -126,9 +126,41 @@ jobs:
                 throw new Error(`${label}: missing metadata.vulnerabilities in ${file}`);
               }
               for (const k of ["info", "low", "moderate", "high", "critical", "total"]) {
-                if (typeof v[k] !== "number" || !Number.isFinite(v[k]) || v[k] < 0) {
+                if (typeof v[k] !== "number" || !Number.isInteger(v[k]) || v[k] < 0) {
                   throw new Error(`${label}: invalid metadata.vulnerabilities.${k}=${v[k]}`);
                 }
+              }
+              const sevSum = v.info + v.low + v.moderate + v.high + v.critical;
+              if (sevSum !== v.total) {
+                throw new Error(`${label}: inconsistent severity sum (${sevSum}) vs total (${v.total})`);
+              }
+              const vulnEntries = Object.entries(data.vulnerabilities);
+              if (v.total === 0 && vulnEntries.length > 0) {
+                throw new Error(`${label}: total=0 but vulnerabilities map has ${vulnEntries.length} entries`);
+              }
+              if (v.total > 0 && vulnEntries.length === 0) {
+                throw new Error(`${label}: total=${v.total} but vulnerabilities map is empty`);
+              }
+              let mapHighOrCrit = 0;
+              for (const [pkg, info] of vulnEntries) {
+                if (!info || typeof info !== "object" || Array.isArray(info)) {
+                  throw new Error(`${label}: invalid vulnerability entry for ${pkg}`);
+                }
+                if (info.severity === "high" || info.severity === "critical") {
+                  mapHighOrCrit++;
+                }
+              }
+              if (mapHighOrCrit > 0 && v.high === 0 && v.critical === 0) {
+                throw new Error(`${label}: vulnerabilities map contains ${mapHighOrCrit} high/critical entries inconsistent with metadata counts`);
+              }
+              if (!Number.isInteger(exitCode) || (exitCode !== 0 && exitCode !== 1)) {
+                throw new Error(`${label}: unexpected npm audit exit code=${exitCode}`);
+              }
+              if (exitCode === 0 && v.total > 0) {
+                throw new Error(`${label}: unexpected exit=0 despite total=${v.total}`);
+              }
+              if (exitCode === 1 && v.total === 0) {
+                throw new Error(`${label}: unexpected exit=1 despite total=0`);
               }
               return v;
             }
@@ -149,10 +181,6 @@ jobs:
             }
             if (prod.total > 0) {
               console.warn(`WARN: Production audit reported moderate/low/info advisories: total=${prod.total} (moderate=${prod.moderate}, low=${prod.low}, info=${prod.info}).`);
-            }
-            if (!Number.isInteger(prodExit) || (prodExit !== 0 && prod.total === 0)) {
-              console.error(`FAIL: Production npm audit exited with code ${prodExit} despite total=0.`);
-              process.exit(1);
             }
           '
 

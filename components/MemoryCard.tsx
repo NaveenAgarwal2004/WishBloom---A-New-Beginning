@@ -126,7 +126,7 @@ function StandardMemoryCard({ memory, rotation, index }: MemoryCardComponentProp
               alt={memory.title}
               fill
               loading="lazy"
-              sizes="(max-width: 768px) 100vw, (max-width: 1200px) 50vw, 33vw"
+              sizes="(max-width: 768px) calc(100vw - 32px), (max-width: 1200px) 46vw, 500px"
               className="object-cover shadow-medium group-hover:shadow-elevated transition-shadow duration-300"
               style={{ clipPath: 'polygon(3% 2%, 98% 0%, 97% 98%, 1% 97%)' }}
               placeholder="blur"
@@ -247,7 +247,7 @@ function FeaturedMemoryCard({ memory, rotation, index }: MemoryCardComponentProp
               alt={memory.title}
               fill
               loading="lazy"
-              sizes="(max-width: 768px) 100vw, (max-width: 1200px) 80vw, 66vw"
+              sizes="(max-width: 768px) calc(100vw - 32px), (max-width: 1200px) 82vw, 920px"
               className="object-cover rounded-2xl shadow-high"
               style={{ clipPath: 'polygon(2% 1%, 99% 0%, 98% 99%, 1% 98%)' }}
               placeholder="blur"

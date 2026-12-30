@@ -24,9 +24,42 @@ const withPWA = withPWAInit({
   reloadOnOnline: false,
   skipWaiting: true,
   cacheStartUrl: false,
+  fallbacks: {
+    document: '/offline.html',
+  },
+  // Exclude heavy media, duplicate public fonts, large social images, and large icons from install-time precaching
+  publicExcludes: [
+    '!noprecache/**/*',
+    '!audio/**/*',
+    '!fonts/**/*',
+    '!og-image.png',
+    '!wishbloom-logo-transparent.png',
+    '!wishbloom-logo.webp',
+    '!icons/icon.png',
+    '!icons/icon-384x384.png',
+    '!icons/icon-512x512.png',
+    '!llms.txt',
+  ],
   // Workbox configuration: strictly avoid caching user-specific API/RSC/dashboard/media responses
+  // and exclude heavy/deferred route chunks from install-time precaching (cached at runtime as visited)
   workboxOptions: {
     cleanupOutdatedCaches: true,
+    maximumFileSizeToCacheInBytes: 200000,
+    // Allowlist only the standalone offline HTML shell, manifest, worker, and small icons.
+    // Using static /offline.html avoids Next.js App Router RSC path-mismatch errors when
+    // served offline for arbitrary routes, and avoids precaching heavy JS/CSS chunks.
+    manifestTransforms: [
+      async (manifestEntries) => {
+        const keep = manifestEntries.filter((entry) => {
+          const url = entry.url
+          if (url === '/offline.html' || url === '/manifest.json') return true
+          if (/^\/worker-[A-Za-z0-9_-]+\.js$/.test(url)) return true
+          if (/^\/icons\/icon-(?:72x72|96x96|128x128|144x144|152x152|192x192)\.png$/.test(url)) return true
+          return false
+        })
+        return { manifest: keep, warnings: [] }
+      },
+    ],
     runtimeCaching: [
       {
         urlPattern: /\/api\/.*$/i,
@@ -51,6 +84,24 @@ const withPWA = withPWAInit({
       {
         urlPattern: /^https:\/\/res\.cloudinary\.com\/.*/i,
         handler: 'NetworkOnly'
+      },
+      {
+        urlPattern: ({ request, url }) =>
+          request.mode === 'navigate' &&
+          url.origin === self.location.origin &&
+          !/^\/(?:api|dashboard|auth|_next)(?:\/|$)/i.test(url.pathname),
+        handler: 'NetworkOnly',
+        options: {
+          cacheName: 'navigation-network-only',
+          plugins: [
+            {
+              handlerDidError: async ({ request }) =>
+                typeof self !== 'undefined' && typeof self.fallback === 'function'
+                  ? self.fallback(request)
+                  : Response.error(),
+            },
+          ],
+        },
       },
       {
         urlPattern: /^https:\/\/fonts\.(?:gstatic|googleapis)\.com\/.*/i,
@@ -367,5 +418,32 @@ const nextConfig = {
   },
 }
 
-// ✅Export with PWA wrapper
-export default withBundleAnalyzer(withPWA(nextConfig))
+// ✅ Export with PWA wrapper, stripping next-pwa's unused sw-entry.js shim from
+// client entries (since register: false and WishBloom registers /sw.js safely in
+// Providers.tsx). Without this, sw-entry.js bundles workbox-window into shared JS
+// and throws uncaught SecurityError when navigator.serviceWorker access is denied.
+const pwaConfig = withPWA(nextConfig)
+const configWithSafeSwEntry = {
+  ...pwaConfig,
+  webpack(config, options) {
+    const resolved =
+      typeof pwaConfig.webpack === 'function' ? pwaConfig.webpack(config, options) : config
+    if (!options.isServer && typeof resolved.entry === 'function') {
+      const originalEntry = resolved.entry
+      resolved.entry = async () => {
+        const entries = await originalEntry()
+        for (const key of ['main.js', 'main-app']) {
+          if (Array.isArray(entries[key])) {
+            entries[key] = entries[key].filter(
+              (item) => !(typeof item === 'string' && item.includes('sw-entry.js'))
+            )
+          }
+        }
+        return entries
+      }
+    }
+    return resolved
+  },
+}
+
+export default withBundleAnalyzer(configWithSafeSwEntry)

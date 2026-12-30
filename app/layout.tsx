@@ -12,14 +12,15 @@ import Navigation from '@/components/Navigation'
 import ConsentAwareAnalytics from '@/components/ConsentAwareAnalytics'
 import CookieConsent from '@/components/CookieConsent'
 
-// ✅ Self-hosted fonts with Next.js optimization
+// ✅ Self-hosted Latin display font with Next.js optimization.
+// NOTE: Only cormorant-garamond-700.woff2 is referenced here because the
+// 400/600 woff2 files currently in public/fonts/ are Cyrillic-only subsets
+// (missing ASCII A-Z/a-z) — loading them added ~121 KB of dead transfers on /.
+// Body/accent/mono fall back cleanly to Georgia / "Courier New" (identical
+// rendering for English text) until genuine Latin 400/600 subsets are added
+// and route-scoped to the pages that need them.
 const cormorantGaramond = localFont({
   src: [
-    {
-      path: '../public/fonts/cormorant-garamond-400.woff2',
-      weight: '400',
-      style: 'normal',
-    },
     {
       path: '../public/fonts/cormorant-garamond-700.woff2',
       weight: '700',
@@ -29,60 +30,6 @@ const cormorantGaramond = localFont({
   variable: '--font-heading',
   display: 'optional',
   preload: true,
-})
-
-const spectral = localFont({
-  src: [
-    {
-      path: '../public/fonts/spectral-400.woff2',
-      weight: '400',
-      style: 'normal',
-    },
-    {
-      path: '../public/fonts/spectral-600.woff2',
-      weight: '600',
-      style: 'normal',
-    },
-  ],
-  variable: '--font-body',
-  display: 'optional',
-  preload: true,
-})
-
-const ebGaramond = localFont({
-  src: [
-    {
-      path: '../public/fonts/eb-garamond-400.woff2',
-      weight: '400',
-      style: 'italic',
-    },
-    {
-      path: '../public/fonts/eb-garamond-600.woff2',
-      weight: '600',
-      style: 'italic',
-    },
-  ],
-  variable: '--font-accent',
-  display: 'optional',
-  preload: false,
-})
-
-const ibmPlexMono = localFont({
-  src: [
-    {
-      path: '../public/fonts/ibm-plex-mono-400.woff2',
-      weight: '400',
-      style: 'normal',
-    },
-    {
-      path: '../public/fonts/ibm-plex-mono-600.woff2',
-      weight: '600',
-      style: 'normal',
-    },
-  ],
-  variable: '--font-mono',
-  display: 'optional',
-  preload: false,
 })
 
 // ✅ Move viewport to separate export (Next.js 14.2+ standard)
@@ -178,7 +125,7 @@ export default function RootLayout({
   return (
     <html lang="en">
       <body
-        className={`${cormorantGaramond.variable} ${spectral.variable} ${ebGaramond.variable} ${ibmPlexMono.variable} antialiased`}
+        className={`${cormorantGaramond.variable} antialiased`}
       >
         <SkipLink />
         <Providers>

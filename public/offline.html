@@ -1,0 +1,137 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <meta name="theme-color" content="#FDFBF7" />
+  <title>You&apos;re Offline | WishBloom</title>
+  <style>
+    *, *::before, *::after { box-sizing: border-box; }
+    body {
+      margin: 0;
+      min-height: 100vh;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      padding: 4rem 1rem;
+      font-family: Georgia, "Times New Roman", serif;
+      color: #4A3728;
+      background: linear-gradient(180deg, #FDFBF7 0%, #FAF5EC 55%, rgba(232, 180, 188, 0.08) 100%);
+    }
+    main {
+      max-width: 42rem;
+      width: 100%;
+      text-align: center;
+    }
+    .floral-top { margin: 0 auto 2rem; opacity: 0.3; display: block; }
+    .floral-bottom { margin: 4rem auto 0; opacity: 0.2; display: block; }
+    h1 {
+      margin: 0 0 1.5rem;
+      font-size: clamp(2rem, 5vw, 3rem);
+      font-weight: 700;
+      line-height: 1.15;
+      color: #4A3728;
+    }
+    p {
+      margin: 0 0 1rem;
+      font-size: 1.125rem;
+      line-height: 1.65;
+      color: #6B5747;
+    }
+    .accent {
+      font-size: 1rem;
+      font-style: italic;
+    }
+    .status {
+      margin-top: 2.5rem;
+      display: inline-flex;
+      align-items: center;
+      gap: 0.75rem;
+      padding: 0.75rem 1.5rem;
+      border-radius: 9999px;
+      background: rgba(242, 233, 218, 0.65);
+      border: 1px solid #E5D7C3;
+      font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+      font-size: 0.75rem;
+      letter-spacing: 0.08em;
+      text-transform: uppercase;
+      color: #6B5747;
+    }
+    .dot {
+      width: 0.5rem;
+      height: 0.5rem;
+      border-radius: 9999px;
+      background: #D4A574;
+    }
+    .cta-wrap { margin-top: 2rem; }
+    .cta {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      padding: 0.75rem 2rem;
+      border-radius: 9999px;
+      background: #A0522D;
+      color: #FFFFFF;
+      text-decoration: none;
+      font-family: system-ui, -apple-system, sans-serif;
+      font-size: 1rem;
+      font-weight: 600;
+    }
+    .cta:hover { background: #8B4526; }
+    .cta:focus-visible {
+      outline: 2px solid #A0522D;
+      outline-offset: 3px;
+    }
+    .note {
+      margin-top: 2rem;
+      font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+      font-size: 0.75rem;
+      letter-spacing: 0.1em;
+      text-transform: uppercase;
+      color: #8A7665;
+    }
+  </style>
+</head>
+<body>
+  <main id="main-content">
+    <svg class="floral-top" width="160" height="160" viewBox="0 0 200 200" fill="none" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
+      <circle cx="100" cy="100" r="20" fill="#C8B6A6" opacity="0.9"></circle>
+      <ellipse cx="100" cy="60" rx="18" ry="35" fill="#C8B6A6" opacity="0.85"></ellipse>
+      <ellipse cx="140" cy="100" rx="35" ry="18" fill="#C8B6A6" opacity="0.85"></ellipse>
+      <ellipse cx="100" cy="140" rx="18" ry="35" fill="#C8B6A6" opacity="0.85"></ellipse>
+      <ellipse cx="60" cy="100" rx="35" ry="18" fill="#C8B6A6" opacity="0.85"></ellipse>
+      <ellipse cx="130" cy="70" rx="25" ry="15" fill="#C8B6A6" opacity="0.8" transform="rotate(45 130 70)"></ellipse>
+      <ellipse cx="130" cy="130" rx="25" ry="15" fill="#C8B6A6" opacity="0.8" transform="rotate(-45 130 130)"></ellipse>
+      <ellipse cx="70" cy="130" rx="25" ry="15" fill="#C8B6A6" opacity="0.8" transform="rotate(45 70 130)"></ellipse>
+      <ellipse cx="70" cy="70" rx="25" ry="15" fill="#C8B6A6" opacity="0.8" transform="rotate(-45 70 70)"></ellipse>
+    </svg>
+
+    <h1>You&apos;re Offline</h1>
+    <p>Your memories are safe, just reconnecting to the garden...</p>
+    <p class="accent">Please check your internet connection and try again.</p>
+
+    <div class="status">
+      <span class="dot" aria-hidden="true"></span>
+      <span>Waiting for connection</span>
+    </div>
+
+    <div class="cta-wrap">
+      <a class="cta" href="">Try Again</a>
+    </div>
+
+    <svg class="floral-bottom" width="130" height="130" viewBox="0 0 200 200" fill="none" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
+      <circle cx="100" cy="100" r="20" fill="#D4A574" opacity="0.9"></circle>
+      <ellipse cx="100" cy="60" rx="18" ry="35" fill="#D4A574" opacity="0.85"></ellipse>
+      <ellipse cx="140" cy="100" rx="35" ry="18" fill="#D4A574" opacity="0.85"></ellipse>
+      <ellipse cx="100" cy="140" rx="18" ry="35" fill="#D4A574" opacity="0.85"></ellipse>
+      <ellipse cx="60" cy="100" rx="35" ry="18" fill="#D4A574" opacity="0.85"></ellipse>
+      <ellipse cx="130" cy="70" rx="25" ry="15" fill="#D4A574" opacity="0.8" transform="rotate(45 130 70)"></ellipse>
+      <ellipse cx="130" cy="130" rx="25" ry="15" fill="#D4A574" opacity="0.8" transform="rotate(-45 130 130)"></ellipse>
+      <ellipse cx="70" cy="130" rx="25" ry="15" fill="#D4A574" opacity="0.8" transform="rotate(45 70 130)"></ellipse>
+      <ellipse cx="70" cy="70" rx="25" ry="15" fill="#D4A574" opacity="0.8" transform="rotate(-45 70 70)"></ellipse>
+    </svg>
+
+    <p class="note">Your drafts are saved locally</p>
+  </main>
+</body>
+</html>

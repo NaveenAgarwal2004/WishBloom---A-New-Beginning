@@ -521,35 +521,48 @@ function AuthSessionGuard({ children }: { children: ReactNode }) {
 }
 
 export function registerServiceWorkerSafely(): void {
-  if (
-    process.env.NODE_ENV !== 'production' ||
-    typeof window === 'undefined' ||
-    !('serviceWorker' in navigator) ||
-    typeof navigator.serviceWorker?.register !== 'function'
-  ) {
-    return
-  }
-
-  const doRegister = () => {
-    try {
-      const registration = navigator.serviceWorker.register('/sw.js', {
-        scope: '/',
-        updateViaCache: 'none',
-      })
-      if (registration && typeof registration.catch === 'function') {
-        registration.catch(() => {
-          // Gracefully degrade when service workers are blocked or unavailable
-        })
-      }
-    } catch {
-      // Gracefully degrade when registration throws synchronously in restricted modes
+  try {
+    if (
+      process.env.NODE_ENV !== 'production' ||
+      typeof window === 'undefined' ||
+      typeof navigator === 'undefined' ||
+      !('serviceWorker' in navigator)
+    ) {
+      return
     }
-  }
 
-  if (document.readyState === 'complete') {
-    doRegister()
-  } else {
-    window.addEventListener('load', doRegister, { once: true })
+    const serviceWorkerContainer = navigator.serviceWorker
+    if (!serviceWorkerContainer || typeof serviceWorkerContainer.register !== 'function') {
+      return
+    }
+
+    const doRegister = () => {
+      try {
+        const swContainer = navigator.serviceWorker
+        if (!swContainer || typeof swContainer.register !== 'function') {
+          return
+        }
+        const registration = swContainer.register('/sw.js', {
+          scope: '/',
+          updateViaCache: 'none',
+        })
+        if (registration && typeof registration.catch === 'function') {
+          registration.catch(() => {
+            // Gracefully degrade when service workers are blocked or unavailable
+          })
+        }
+      } catch {
+        // Gracefully degrade when registration throws synchronously in restricted modes
+      }
+    }
+
+    if (typeof document !== 'undefined' && document.readyState === 'complete') {
+      doRegister()
+    } else if (typeof window.addEventListener === 'function') {
+      window.addEventListener('load', doRegister, { once: true })
+    }
+  } catch {
+    // Gracefully degrade when browser privacy restrictions throw on property access
   }
 }
 

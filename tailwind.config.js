@@ -84,10 +84,10 @@ module.exports = {
         },
       },
       fontFamily: {
-        heading: ['var(--font-heading)', 'Georgia', 'serif'],
-        body: ['var(--font-body)', 'Georgia', 'serif'],
-        accent: ['var(--font-accent)', 'Georgia', 'serif'],
-        mono: ['var(--font-mono)', '"Courier New"', 'monospace'],
+        heading: ['var(--font-heading, Georgia)', 'Georgia', 'serif'],
+        body: ['var(--font-body, Georgia)', 'Georgia', 'serif'],
+        accent: ['var(--font-accent, Georgia)', 'Georgia', 'serif'],
+        mono: ['var(--font-mono, "Courier New")', '"Courier New"', 'monospace'],
       },
       fontSize: {
         'display': ['clamp(2.5rem, 8vw, 6rem)', { lineHeight: '1.1', letterSpacing: '-0.03em', fontWeight: '700' }],

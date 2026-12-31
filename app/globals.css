@@ -6,6 +6,9 @@
 
 @layer base {
   :root {
+    --font-body: Georgia, 'Times New Roman';
+    --font-accent: Georgia, 'Times New Roman';
+    --font-mono: 'Courier New', ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas;
     --background: 0 0% 100%;
     --foreground: 222.2 84% 4.9%;
     --card: 0 0% 100%;

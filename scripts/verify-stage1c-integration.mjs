@@ -1408,6 +1408,323 @@ async function main() {
     await accountsCol.deleteMany({ userId: { $in: [new ObjectId(user1.id), new ObjectId(user2.id)] } })
     await usersCol.deleteMany({ _id: { $in: [new ObjectId(user1.id), new ObjectId(user2.id)] } })
     console.log('✅ Account identity integrity (atomic same/conflict link, binary collation on non-binary collection, bad refs, index fail-closed & recovery) PASSED')
+
+    // ---- 5) Genuine pre-WB-001 legacy ownership compatibility & split-DB migration rehearsal ----
+    const legacySrcDbName = `${dbName}_legacy_src`
+    assert(ISOLATED_DB_PATTERN.test(legacySrcDbName), 'legacySrcDbName must match isolated pattern')
+    const legacySrcDb = mongoClient.db(legacySrcDbName)
+
+    const credOverlapEmail = `overlap-${Date.now()}@example.com`
+    const credCollideEmail = `collide-main-${Date.now()}@example.com`
+    const credCollideId = new ObjectId()
+    const credOverlapId = new ObjectId()
+    await usersCol.insertMany([
+      {
+        _id: credOverlapId,
+        name: 'Cred Overlap',
+        email: credOverlapEmail,
+        hashedPassword: 'synthetic-bcrypt-placeholder',
+        role: 'user',
+        createdAt: new Date(),
+        updatedAt: new Date(),
+      },
+      {
+        _id: credCollideId,
+        name: 'Cred Collide',
+        email: credCollideEmail,
+        hashedPassword: 'synthetic-bcrypt-placeholder',
+        role: 'user',
+        createdAt: new Date(),
+        updatedAt: new Date(),
+      },
+    ])
+
+    // 5a) Genuine pre-WB-001 records (NO ownership, NO creationId, NO revision)
+    const preWbSlug = `legacy-pub-${Date.now()}`
+    const preWbWishBloomId = new ObjectId()
+    await db.collection('wishblooms').insertOne({
+      _id: preWbWishBloomId,
+      recipientName: 'Legacy Gift Recipient',
+      introMessage: 'Preserved pre-WB-001 keepsake message.',
+      uniqueUrl: preWbSlug,
+      createdBy: { id: credOverlapId.toString(), name: 'Legacy Creator', email: credOverlapEmail, contributionCount: 1 },
+      contributors: [{ id: credOverlapId.toString(), name: 'Legacy Creator', contributionCount: 1 }],
+      memories: [],
+      messages: [],
+      celebrationWishPhrases: ['Happy Birthday'],
+      createdDate: new Date('2026-01-15T12:00:00.000Z'),
+      viewCount: 3,
+      isArchived: false,
+    })
+
+    const preWbDraftId = new ObjectId()
+    const preWbAmbigDraftId = new ObjectId()
+    await db.collection('drafts').insertMany([
+      {
+        _id: preWbDraftId,
+        userId: credOverlapEmail,
+        step: 2,
+        progress: 33,
+        payload: { recipientName: 'Unverified Legacy Draft', createdBy: { id: credOverlapId.toString(), name: 'Legacy', email: credOverlapEmail } },
+        lastUpdated: new Date(),
+        expiresAt: new Date(Date.now() + 86400_000),
+      },
+      {
+        _id: preWbAmbigDraftId,
+        userId: credCollideEmail,
+        step: 1,
+        progress: 16,
+        payload: { recipientName: 'Ambiguous Draft', createdBy: { id: 'client-supplied', name: 'Other', email: credOverlapEmail } },
+        lastUpdated: new Date(),
+        expiresAt: new Date(Date.now() + 86400_000),
+      },
+    ])
+
+    // Sign in as a real credentials user whose _id/email ALSO match a genuine pre-WB-001 draft & WishBloom
+    // (NO ownership metadata) — verifies zero automatic mutation rights from historical client-supplied IDs or unverified emails!
+    const legProbeEmail = `leg-probe-${Date.now()}@example.com`
+    const legProbeCookie = await signUpAndSignIn(baseUrl, legProbeEmail, 'ValidPassword123!', 'Leg Probe')
+    const legProbeUser = await usersCol.findOne({ email: legProbeEmail })
+    assert(legProbeUser?._id, 'legProbeUser missing')
+
+    const ownLegacyWbSlug = `legacy-self-${Date.now()}`
+    const ownLegacyWbId = new ObjectId()
+    await db.collection('wishblooms').insertOne({
+      _id: ownLegacyWbId,
+      recipientName: 'Self Legacy Gift',
+      introMessage: 'Pre-WB-001 gift with matching createdBy.id only.',
+      uniqueUrl: ownLegacyWbSlug,
+      createdBy: { id: legProbeUser._id.toString(), name: 'Leg Probe', email: legProbeEmail, contributionCount: 1 },
+      contributors: [{ id: legProbeUser._id.toString(), name: 'Leg Probe', contributionCount: 1 }],
+      memories: [],
+      messages: [],
+      celebrationWishPhrases: ['Happy Birthday'],
+      createdDate: new Date('2026-01-16T12:00:00.000Z'),
+      viewCount: 1,
+      isArchived: false,
+    })
+    const ownLegacyDraftId = new ObjectId()
+    await db.collection('drafts').insertOne({
+      _id: ownLegacyDraftId,
+      userId: legProbeEmail,
+      step: 2,
+      progress: 33,
+      payload: { recipientName: 'Self Legacy Email-Only Draft', createdBy: { id: legProbeUser._id.toString(), name: 'Leg Probe', email: legProbeEmail } },
+      lastUpdated: new Date(),
+      expiresAt: new Date(Date.now() + 86400_000),
+    })
+
+    // Pre-WB-001 published WishBloom stays publicly readable (without leaking private email/account ID)
+    const pubLegacyRes = await fetch(`${baseUrl}/api/wishblooms/${preWbSlug}`)
+    const pubLegacyJson = await pubLegacyRes.json()
+    assert(pubLegacyRes.status === 200 && pubLegacyJson.wishbloom?.uniqueUrl === preWbSlug, 'pre-WB-001 public gift must remain readable')
+    assert(!JSON.stringify(pubLegacyJson).includes(credOverlapEmail), 'pre-WB-001 public gift leaked creator email')
+
+    // Pre-WB-001 WishBloom mutation blocked BOTH for other users AND for matching unverified createdBy.id
+    for (const slugTarget of [preWbSlug, ownLegacyWbSlug]) {
+      const patchLegacyRes = await fetch(`${baseUrl}/api/wishblooms/${slugTarget}`, {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json', Origin: baseUrl, Cookie: legProbeCookie },
+        body: JSON.stringify({ recipientName: 'Unauthorized Edit' }),
+      })
+      assert(patchLegacyRes.status === 404, `pre-WB-001 PATCH (${slugTarget}) must fail closed (got ${patchLegacyRes.status})`)
+      const delLegacyRes = await fetch(`${baseUrl}/api/wishblooms/${slugTarget}`, {
+        method: 'DELETE',
+        headers: { Origin: baseUrl, Cookie: legProbeCookie },
+      })
+      assert(delLegacyRes.status === 404, `pre-WB-001 DELETE (${slugTarget}) must fail closed (got ${delLegacyRes.status})`)
+    }
+
+    // Pre-WB-001 email-only drafts (NO ownership) excluded from list/read/delete/publish even when userId === session.email
+    const listDraftsRes = await fetch(`${baseUrl}/api/drafts`, { headers: { Cookie: legProbeCookie } })
+    const listDraftsJson = await listDraftsRes.json()
+    assert(
+      listDraftsRes.status === 200 &&
+        !listDraftsJson.drafts.some((d) =>
+          [preWbDraftId.toString(), preWbAmbigDraftId.toString(), ownLegacyDraftId.toString()].includes(d.id)
+        ),
+      'pre-WB-001 draft leaked in list'
+    )
+    for (const badId of [preWbDraftId.toString(), preWbAmbigDraftId.toString(), ownLegacyDraftId.toString()]) {
+      assert((await fetch(`${baseUrl}/api/drafts/${badId}`, { headers: { Cookie: legProbeCookie } })).status === 404, 'pre-WB-001 draft GET must 404')
+      assert((await fetch(`${baseUrl}/api/drafts/${badId}`, { method: 'DELETE', headers: { Origin: baseUrl, Cookie: legProbeCookie } })).status === 404, 'pre-WB-001 draft DELETE must 404')
+      assert((await fetch(`${baseUrl}/api/drafts/${badId}/publish`, { method: 'POST', headers: { Origin: baseUrl, Cookie: legProbeCookie } })).status === 404, 'pre-WB-001 draft publish must 404')
+    }
+
+    // 5b) Split-DB migration rehearsal: non-conflicting + multi-account + email overlap + ObjectId collision + stale blog + idempotency + interrupted recovery + rollback
+    const gClean1Id = new ObjectId()
+    const gClean2Id = new ObjectId()
+    const gOverlapId = new ObjectId()
+    const blogSlug = `rehearsal-post-${Date.now()}`
+    const mainBlogUpdated = new Date('2026-10-01T10:00:00.000Z')
+    const mainBlogCreated = new Date('2026-09-01T10:00:00.000Z')
+    const mainBlogPubAt = new Date('2026-09-02T10:00:00.000Z')
+
+    await db.collection('blogposts').insertOne({
+      _id: new ObjectId(),
+      slug: blogSlug,
+      title: 'Authoritative Main Blog',
+      description: 'Same description',
+      content: '<p>Authoritative newer longer content preserved intact.</p>',
+      published: true,
+      publishedAt: mainBlogPubAt,
+      createdAt: mainBlogCreated,
+      updatedAt: mainBlogUpdated,
+    })
+
+    // Seed isolated legacy source DB
+    await legacySrcDb.collection('users').insertMany([
+      { _id: gClean1Id, name: 'Google Clean 1', email: `gclean1-${Date.now()}@example.com`, image: null, emailVerified: null },
+      { _id: gClean2Id, name: 'Google Clean 2 Multi', email: `gclean2-${Date.now()}@example.com`, image: null, emailVerified: null },
+      { _id: gOverlapId, name: 'Google Overlap', email: credOverlapEmail, image: null, emailVerified: null },
+      { _id: credCollideId, name: 'Google Collide', email: `gcollide-${Date.now()}@example.com`, image: null, emailVerified: null },
+    ])
+    await legacySrcDb.collection('accounts').insertMany([
+      { _id: new ObjectId(), userId: gClean1Id, type: 'oauth', provider: 'google', providerAccountId: `rehearsal-sub-1-${Date.now()}` },
+      { _id: new ObjectId(), userId: gClean2Id, type: 'oauth', provider: 'google', providerAccountId: `rehearsal-sub-2a-${Date.now()}` },
+      { _id: new ObjectId(), userId: gClean2Id, type: 'oauth', provider: 'google', providerAccountId: `rehearsal-sub-2b-${Date.now()}` },
+      { _id: new ObjectId(), userId: gOverlapId, type: 'oauth', provider: 'google', providerAccountId: `rehearsal-sub-ov-${Date.now()}` },
+      { _id: new ObjectId(), userId: credCollideId, type: 'oauth', provider: 'google', providerAccountId: `rehearsal-sub-col-${Date.now()}` },
+    ])
+    await legacySrcDb.collection('blogposts').insertOne({
+      _id: new ObjectId(),
+      slug: blogSlug,
+      title: 'Stale Legacy Blog',
+      description: 'Same description',
+      content: '<p>Stale shorter content.</p>',
+      published: true,
+      publishedAt: null,
+      createdAt: new Date('2026-08-01T10:00:00.000Z'),
+      updatedAt: new Date('2026-08-02T10:00:00.000Z'),
+    })
+
+    // Helper: idempotent, conflict-quarantining migration (preserves IDs, never merges by email, never overwrites newer blog)
+    const runRehearsalMigration = async ({ interruptAfterUsers = Infinity } = {}) => {
+      const quarantinedUsers = []
+      const quarantinedAccounts = []
+      const skippedBlogs = []
+      const srcUsers = await legacySrcDb.collection('users').find({}).toArray()
+      const srcAccounts = await legacySrcDb.collection('accounts').find({}).toArray()
+      const srcBlogs = await legacySrcDb.collection('blogposts').find({}).toArray()
+      const migratedUserIds = new Set()
+
+      let insertedUsers = 0
+      for (const u of srcUsers) {
+        if (insertedUsers >= interruptAfterUsers) {
+          throw new Error('SIMULATED_INTERRUPTION')
+        }
+        const existingById = await usersCol.findOne({ _id: u._id })
+        if (existingById) {
+          if (String(existingById.email).toLowerCase() === String(u.email).toLowerCase()) {
+            migratedUserIds.add(u._id.toHexString()) // idempotent replay
+          } else {
+            quarantinedUsers.push({ reason: 'objectid_collision', id: u._id.toHexString() })
+          }
+          continue
+        }
+        const existingByEmail = await usersCol.findOne({ email: String(u.email).trim().toLowerCase() })
+        if (existingByEmail) {
+          quarantinedUsers.push({ reason: 'email_overlap', id: u._id.toHexString() })
+          continue
+        }
+        await usersCol.insertOne(u)
+        migratedUserIds.add(u._id.toHexString())
+        insertedUsers++
+      }
+
+      for (const a of srcAccounts) {
+        const uidHex = a.userId instanceof ObjectId ? a.userId.toHexString() : null
+        if (!uidHex || !migratedUserIds.has(uidHex)) {
+          quarantinedAccounts.push({ reason: 'owner_quarantined_or_missing', providerAccountId: a.providerAccountId })
+          continue
+        }
+        const existsAcct = await accountsCol.findOne(
+          { provider: a.provider, providerAccountId: a.providerAccountId },
+          { collation: BINARY_COLLATION }
+        )
+        if (!existsAcct) {
+          await accountsCol.insertOne(a)
+        }
+      }
+
+      for (const b of srcBlogs) {
+        const existingBlog = await db.collection('blogposts').findOne({ slug: b.slug })
+        if (existingBlog) {
+          skippedBlogs.push({ slug: b.slug, reason: 'slug_exists_preserve_authoritative' })
+          continue
+        }
+        await db.collection('blogposts').insertOne(b)
+      }
+
+      return { migratedUserIds, quarantinedUsers, quarantinedAccounts, skippedBlogs }
+    }
+
+    // Pre-migration snapshot for rollback test
+    const snapshotUsers = await usersCol.find({}).toArray()
+    const snapshotAccounts = await accountsCol.find({}).toArray()
+
+    // 1) Simulated interruption mid-migration after 1 user, then resume/recover
+    let interrupted = false
+    try {
+      await runRehearsalMigration({ interruptAfterUsers: 1 })
+    } catch (e) {
+      interrupted = e.message === 'SIMULATED_INTERRUPTION'
+    }
+    assert(interrupted, 'expected simulated interruption')
+    const run1 = await runRehearsalMigration()
+    assert(run1.migratedUserIds.size === 2, `expected 2 non-conflicting Google users migrated, got ${run1.migratedUserIds.size}`)
+    assert(run1.quarantinedUsers.length === 2, `expected 2 quarantined users (overlap + collision), got ${run1.quarantinedUsers.length}`)
+    assert(run1.quarantinedAccounts.length === 2, `expected 2 quarantined accounts, got ${run1.quarantinedAccounts.length}`)
+    assert(run1.skippedBlogs.length === 1, 'stale legacy blog must be skipped, never overwrite authoritative post')
+
+    // Multi-account user (2 distinct Google providerAccountIds) migrated cleanly with exact original _id
+    assert((await accountsCol.countDocuments({ userId: gClean2Id })) === 2, 'multi-account Google user must keep both accounts')
+    assert((await usersCol.findOne({ _id: gClean1Id })) !== null, 'original _id must be preserved')
+    // Real adapter resolves BOTH linked Google providerAccountIds to gClean2Id and rejects quarantined overlaps/collisions
+    const srcMultiAccts = await legacySrcDb.collection('accounts').find({ userId: gClean2Id }).toArray()
+    for (const ma of srcMultiAccts) {
+      const resolved = await adapter.getUserByAccount({ provider: 'google', providerAccountId: ma.providerAccountId })
+      assert(resolved?.id === gClean2Id.toHexString(), 'adapter failed to resolve migrated multi-account Google user')
+    }
+    const quarantinedSrcAccts = await legacySrcDb.collection('accounts').find({ userId: { $in: [gOverlapId, credCollideId] } }).toArray()
+    for (const qa of quarantinedSrcAccts) {
+      const resolved = await adapter.getUserByAccount({ provider: 'google', providerAccountId: qa.providerAccountId })
+      assert(resolved === null, 'quarantined account must not resolve in target DB')
+    }
+    // Overlapping/colliding accounts NOT merged into credentials users
+    assert((await accountsCol.countDocuments({ userId: credOverlapId })) === 0, 'overlap must never link to credentials user')
+    assert((await accountsCol.countDocuments({ userId: credCollideId })) === 0, 'collision must never link to colliding credentials user')
+    // Blog authoritative record completely preserved
+    const finalBlog = await db.collection('blogposts').findOne({ slug: blogSlug })
+    assert(finalBlog.title === 'Authoritative Main Blog', 'blog title overwritten')
+    assert(finalBlog.publishedAt.toISOString() === mainBlogPubAt.toISOString(), 'blog publishedAt changed')
+    assert(finalBlog.content.includes('Authoritative newer longer'), 'blog content overwritten')
+
+    // 2) Repeat migration -> zero duplicates
+    const usersCountAfterRun1 = await usersCol.countDocuments({})
+    const accountsCountAfterRun1 = await accountsCol.countDocuments({})
+    const blogsCountAfterRun1 = await db.collection('blogposts').countDocuments({})
+    const run2 = await runRehearsalMigration()
+    assert((await usersCol.countDocuments({})) === usersCountAfterRun1, 'repeat migration duplicated users')
+    assert((await accountsCol.countDocuments({})) === accountsCountAfterRun1, 'repeat migration duplicated accounts')
+    assert((await db.collection('blogposts').countDocuments({})) === blogsCountAfterRun1, 'repeat migration duplicated blogposts')
+    assert(run2.migratedUserIds.size === 2, 'repeat migration idempotency mismatch')
+
+    // 3) Rollback from pre-migration snapshot restores exact pre-cutover state
+    await usersCol.deleteMany({})
+    await accountsCol.deleteMany({})
+    if (snapshotUsers.length) await usersCol.insertMany(snapshotUsers)
+    if (snapshotAccounts.length) await accountsCol.insertMany(snapshotAccounts)
+    assert((await usersCol.findOne({ _id: gClean1Id })) === null, 'rollback did not restore users')
+    assert((await accountsCol.countDocuments({ userId: gClean2Id })) === 0, 'rollback did not restore accounts')
+
+    // Cleanup Task 2/3 rehearsal artifacts
+    await legacySrcDb.dropDatabase().catch(() => {})
+    await db.collection('wishblooms').deleteMany({ _id: { $in: [preWbWishBloomId, ownLegacyWbId] } })
+    await db.collection('drafts').deleteMany({ _id: { $in: [preWbDraftId, preWbAmbigDraftId, ownLegacyDraftId] } })
+    await db.collection('blogposts').deleteOne({ slug: blogSlug })
+    await usersCol.deleteMany({ email: { $in: [credOverlapEmail, credCollideEmail, legProbeEmail] } })
+    console.log('✅ Legacy pre-WB-001 ownership compatibility & split-DB migration rehearsal (multi-account, overlap quarantine, ObjectId collision, stale blog preservation, interruption recovery, idempotency, rollback) PASSED')
   } finally {
     await stopProcess(nextServer)
     await proxy.close()

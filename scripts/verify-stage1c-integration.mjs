@@ -1204,8 +1204,12 @@ async function main() {
       WISHBLOOM_AUTH_COLLECTIONS,
       WishBloomMongoDBAdapter,
     } = require(path.join(REPO, 'lib', 'auth-mongodb-adapter.ts'))
-    const { runLegacyOAuthMigration } = require(
-      path.join(REPO, 'scripts', 'migrate-legacy-oauth-identities.ts')
+    const {
+      computeInventoryFingerprint,
+      runLegacyOAuthMigration,
+    } = require(path.join(REPO, 'scripts', 'migrate-legacy-oauth-identities.ts'))
+    const { compareLegacyAndTargetAuthRecords } = require(
+      path.join(REPO, 'scripts', 'preflight-auth-integrity.ts')
     )
     const { resolveVerifiedMongoDbName } = require(path.join(REPO, 'lib', 'mongodb-config.ts'))
 
@@ -1619,15 +1623,55 @@ async function main() {
     const snapshotUsers = await usersCol.find({}).toArray()
     const snapshotOauthUsers = await oauthUsersCol.find({}).toArray()
     const snapshotAccounts = await accountsCol.find({}).toArray()
+    const fpKey = 'synthetic-test-migration-fingerprint-key-32b'
 
-    // 1) Dry-run default performs ZERO writes and produces a balanced manifest
+    // 0) Empty/missing source DB must fail closed
+    const emptySrcDbName = `${dbName}_empty_src`
+    assert(ISOLATED_DB_PATTERN.test(emptySrcDbName), 'emptySrcDbName must match isolated pattern')
+    const emptyManifest = await runLegacyOAuthMigration({
+      client: mongoClient,
+      sourceDbName: emptySrcDbName,
+      targetDbName: dbName,
+      apply: false,
+      fingerprintKey: fpKey,
+    })
+    assert(emptyManifest.validationErrors.sourceEmptyOrMissing === true, 'empty source DB not flagged')
+    assert(emptyManifest.safeToApply === false, 'empty source DB must block safeToApply')
+    let emptyApplyRejected = false
+    try {
+      await runLegacyOAuthMigration({
+        client: mongoClient,
+        sourceDbName: emptySrcDbName,
+        targetDbName: dbName,
+        apply: true,
+        expectedTargetDb: dbName,
+        fingerprintKey: fpKey,
+        expectedSourceFingerprint: emptyManifest.sourceInventoryFingerprint,
+      })
+    } catch {
+      emptyApplyRejected = true
+    }
+    assert(emptyApplyRejected, 'apply must abort on empty source DB')
+    await mongoClient.db(emptySrcDbName).dropDatabase().catch(() => {})
+
+    // 1) Dry-run default performs ZERO writes and produces a balanced, fingerprinted manifest
+    const srcUsersSeeded = await legacySrcDb.collection('users').find({}).toArray()
+    const srcAccountsSeeded = await legacySrcDb.collection('accounts').find({}).toArray()
+    const expectedFp = computeInventoryFingerprint(fpKey, srcUsersSeeded, srcAccountsSeeded)
+
     const dryManifest = await runLegacyOAuthMigration({
       client: mongoClient,
       sourceDbName: legacySrcDbName,
       targetDbName: dbName,
       apply: false,
+      fingerprintKey: fpKey,
     })
     assert(dryManifest.mode === 'dry-run', 'expected dry-run mode')
+    assert(dryManifest.sourceInventoryFingerprint === expectedFp, 'sourceInventoryFingerprint mismatch')
+    assert(dryManifest.validationErrors.sourceEmptyOrMissing === false, 'seeded source flagged empty')
+    assert(dryManifest.validationErrors.sourceUnsupportedProviders === 0, 'unexpected unsupported provider')
+    assert(dryManifest.validationErrors.sourceUnlinkedUsers === 0, 'unexpected unlinked user')
+    assert(dryManifest.validationErrors.expectedFingerprintMismatch === false, 'unexpected fp mismatch')
     assert(dryManifest.manifestBalanced === true, 'dry-run manifest must balance')
     assert(dryManifest.safeToApply === true, 'dry-run should be safeToApply with separate oauth_users')
     assert(dryManifest.isolatedCrossCollectionEmailOverlaps === 1, 'expected 1 isolated email overlap')
@@ -1637,6 +1681,143 @@ async function main() {
     assert(dryManifest.blogpostsSkippedAuthoritative === 1, 'stale legacy blog must be skipped')
     assert(!JSON.stringify(dryManifest).includes(credOverlapEmail), 'manifest must never leak email')
     assert((await oauthUsersCol.countDocuments({})) === snapshotOauthUsers.length, 'dry-run mutated oauth_users')
+
+    // 1b) Unsupported provider rejected
+    const badProvUserId = new ObjectId()
+    const badProvAcctId = new ObjectId()
+    await legacySrcDb.collection('users').insertOne({
+      _id: badProvUserId,
+      name: 'Unsupported Provider User',
+      email: `badprov-${Date.now()}@example.com`,
+      image: null,
+      emailVerified: null,
+    })
+    await legacySrcDb.collection('accounts').insertOne({
+      _id: badProvAcctId,
+      userId: badProvUserId,
+      type: 'oauth',
+      provider: 'github',
+      providerAccountId: `gh-sub-${Date.now()}`,
+    })
+    const badProvManifest = await runLegacyOAuthMigration({
+      client: mongoClient,
+      sourceDbName: legacySrcDbName,
+      targetDbName: dbName,
+      apply: false,
+      fingerprintKey: fpKey,
+    })
+    assert(badProvManifest.validationErrors.sourceUnsupportedProviders === 1, 'unsupported provider not flagged')
+    assert(badProvManifest.safeToApply === false, 'unsupported provider must block safeToApply')
+    let badProvApplyRejected = false
+    try {
+      await runLegacyOAuthMigration({
+        client: mongoClient,
+        sourceDbName: legacySrcDbName,
+        targetDbName: dbName,
+        apply: true,
+        expectedTargetDb: dbName,
+        fingerprintKey: fpKey,
+        expectedSourceFingerprint: badProvManifest.sourceInventoryFingerprint,
+      })
+    } catch {
+      badProvApplyRejected = true
+    }
+    assert(badProvApplyRejected, 'apply must abort on unsupported provider')
+    await legacySrcDb.collection('accounts').deleteOne({ _id: badProvAcctId })
+    await legacySrcDb.collection('users').deleteOne({ _id: badProvUserId })
+
+    // 1c) Unlinked source user rejected
+    const unlinkedUserId = new ObjectId()
+    await legacySrcDb.collection('users').insertOne({
+      _id: unlinkedUserId,
+      name: 'Unlinked User',
+      email: `unlinked-${Date.now()}@example.com`,
+      image: null,
+      emailVerified: null,
+    })
+    const unlinkedManifest = await runLegacyOAuthMigration({
+      client: mongoClient,
+      sourceDbName: legacySrcDbName,
+      targetDbName: dbName,
+      apply: false,
+      fingerprintKey: fpKey,
+    })
+    assert(unlinkedManifest.validationErrors.sourceUnlinkedUsers === 1, 'unlinked source user not flagged')
+    assert(unlinkedManifest.safeToApply === false, 'unlinked source user must block safeToApply')
+    let unlinkedApplyRejected = false
+    try {
+      await runLegacyOAuthMigration({
+        client: mongoClient,
+        sourceDbName: legacySrcDbName,
+        targetDbName: dbName,
+        apply: true,
+        expectedTargetDb: dbName,
+        fingerprintKey: fpKey,
+        expectedSourceFingerprint: unlinkedManifest.sourceInventoryFingerprint,
+      })
+    } catch {
+      unlinkedApplyRejected = true
+    }
+    assert(unlinkedApplyRejected, 'apply must abort on unlinked source user')
+    await legacySrcDb.collection('users').deleteOne({ _id: unlinkedUserId })
+
+    // 1d) Missing/wrong expectedSourceFingerprint rejected (zero writes)
+    let dryNoKeyRejected = false
+    try {
+      await runLegacyOAuthMigration({
+        client: mongoClient,
+        sourceDbName: legacySrcDbName,
+        targetDbName: dbName,
+        apply: false,
+        expectedSourceFingerprint: expectedFp,
+      })
+    } catch {
+      dryNoKeyRejected = true
+    }
+    assert(dryNoKeyRejected, 'dry-run with expectedSourceFingerprint but no key must throw')
+
+    let applyNoFpRejected = false
+    try {
+      await runLegacyOAuthMigration({
+        client: mongoClient,
+        sourceDbName: legacySrcDbName,
+        targetDbName: dbName,
+        apply: true,
+        expectedTargetDb: dbName,
+        fingerprintKey: fpKey,
+      })
+    } catch {
+      applyNoFpRejected = true
+    }
+    assert(applyNoFpRejected, 'apply without expectedSourceFingerprint must throw')
+
+    const wrongFp = '0'.repeat(64)
+    const wrongFpManifest = await runLegacyOAuthMigration({
+      client: mongoClient,
+      sourceDbName: legacySrcDbName,
+      targetDbName: dbName,
+      apply: false,
+      fingerprintKey: fpKey,
+      expectedSourceFingerprint: wrongFp,
+    })
+    assert(wrongFpManifest.validationErrors.expectedFingerprintMismatch === true, 'wrong fp not flagged')
+    assert(wrongFpManifest.safeToApply === false, 'wrong fp must block safeToApply')
+    let wrongFpApplyRejected = false
+    try {
+      await runLegacyOAuthMigration({
+        client: mongoClient,
+        sourceDbName: legacySrcDbName,
+        targetDbName: dbName,
+        apply: true,
+        expectedTargetDb: dbName,
+        fingerprintKey: fpKey,
+        expectedSourceFingerprint: wrongFp,
+      })
+    } catch {
+      wrongFpApplyRejected = true
+    }
+    assert(wrongFpApplyRejected, 'apply must abort on mismatched fingerprint')
+    assert((await oauthUsersCol.countDocuments({})) === snapshotOauthUsers.length, 'rejected checks mutated oauth_users')
 
     // 2) Missing oauth_users unique index fails closed before writing
     await oauthUsersCol.dropIndex(OAUTH_USERS_EMAIL_UNIQUE_INDEX_NAME)
@@ -1648,6 +1829,8 @@ async function main() {
         targetDbName: dbName,
         apply: true,
         expectedTargetDb: dbName,
+        fingerprintKey: fpKey,
+        expectedSourceFingerprint: expectedFp,
       })
     } catch {
       missingOauthIdxRejected = true
@@ -1671,6 +1854,7 @@ async function main() {
       sourceDbName: legacySrcDbName,
       targetDbName: dbName,
       apply: false,
+      fingerprintKey: fpKey,
     })
     assert(collideManifest.validationErrors.crossCollectionObjectIdCollisions === 1, 'ObjectId collision not detected')
     assert(collideManifest.safeToApply === false, 'ObjectId collision must block safeToApply')
@@ -1682,6 +1866,8 @@ async function main() {
         targetDbName: dbName,
         apply: true,
         expectedTargetDb: dbName,
+        fingerprintKey: fpKey,
+        expectedSourceFingerprint: collideManifest.sourceInventoryFingerprint,
       })
     } catch {
       collideApplyRejected = true
@@ -1698,6 +1884,8 @@ async function main() {
         targetDbName: dbName,
         apply: true,
         expectedTargetDb: dbName,
+        fingerprintKey: fpKey,
+        expectedSourceFingerprint: expectedFp,
         interruptAfterInserts: 2,
       })
     } catch (e) {
@@ -1711,11 +1899,17 @@ async function main() {
       targetDbName: dbName,
       apply: true,
       expectedTargetDb: dbName,
+      fingerprintKey: fpKey,
+      expectedSourceFingerprint: expectedFp,
     })
     assert(applyManifest.manifestBalanced === true && applyManifest.safeToApply === true, 'apply manifest invalid')
     assert(applyManifest.usersAlreadyPresentIdempotent === 2, 'resume should detect 2 already-inserted users')
     assert(applyManifest.usersPlannedOrInserted === 1, 'resume should insert remaining 1 user')
     assert(applyManifest.accountsPlannedOrInserted === 4, 'resume should insert all 4 accounts')
+    assert(applyManifest.postApplyReconciliation?.passed === true, 'post-apply reconciliation failed')
+    assert(applyManifest.postApplyReconciliation?.sourceTargetFingerprintMatch === true, 'post-apply fingerprint mismatch')
+    assert(applyManifest.targetMatchedInventoryFingerprint === expectedFp, 'target matched fingerprint mismatch')
+    assert(applyManifest.unexpectedTargetOauthUsers === 0 && applyManifest.unexpectedTargetAccounts === 0, 'unexpected target docs after apply')
 
     // 5) Repeat full run -> zero duplicates
     const repeatManifest = await runLegacyOAuthMigration({
@@ -1724,11 +1918,65 @@ async function main() {
       targetDbName: dbName,
       apply: true,
       expectedTargetDb: dbName,
+      fingerprintKey: fpKey,
+      expectedSourceFingerprint: expectedFp,
     })
     assert(repeatManifest.usersPlannedOrInserted === 0 && repeatManifest.usersAlreadyPresentIdempotent === 3, 'repeat users not idempotent')
     assert(repeatManifest.accountsPlannedOrInserted === 0 && repeatManifest.accountsAlreadyPresentIdempotent === 4, 'repeat accounts not idempotent')
+    assert(repeatManifest.postApplyReconciliation?.passed === true, 'repeat post-apply reconciliation failed')
     assert((await oauthUsersCol.countDocuments({})) === snapshotOauthUsers.length + 3, 'oauth_users duplicate detected')
     assert((await accountsCol.countDocuments({})) === snapshotAccounts.length + 4, 'accounts duplicate detected')
+
+    // 5c) Preflight record-level reconciliation distinguishes verified retained legacy vs unresolved mismatch
+    const preflightOk = await compareLegacyAndTargetAuthRecords(mongoClient, legacySrcDbName, dbName)
+    assert(preflightOk.allLegacyRecordsVerifiedInTarget === true, 'preflight should verify all retained legacy records')
+    assert(preflightOk.legacyUsersUnresolved === 0 && preflightOk.legacyAccountsUnresolved === 0, 'unexpected unresolved legacy counts')
+    assert(preflightOk.unexpectedTargetOauthUsers === 0 && preflightOk.unexpectedTargetAccounts === 0, 'unexpected target rows in preflight')
+
+    // Mutate 1 migrated account's userId temporarily -> must detect unresolved binding conflict
+    await accountsCol.updateOne({ provider: 'google', providerAccountId: gClean2SubA }, { $set: { userId: gClean1Id } }, { collation: BINARY_COLLATION })
+    const preflightBadAcct = await compareLegacyAndTargetAuthRecords(mongoClient, legacySrcDbName, dbName)
+    assert(preflightBadAcct.allLegacyRecordsVerifiedInTarget === false && preflightBadAcct.legacyAccountsUnresolved === 1, 'preflight missed tampered account binding')
+    await accountsCol.updateOne({ provider: 'google', providerAccountId: gClean2SubA }, { $set: { userId: gClean2Id } }, { collation: BINARY_COLLATION })
+
+    // Mutate 1 migrated user's email temporarily -> must detect unresolved user mismatch
+    const gClean1Orig = await legacySrcDb.collection('users').findOne({ _id: gClean1Id })
+    await oauthUsersCol.updateOne({ _id: gClean1Id }, { $set: { email: `tampered-${Date.now()}@example.com` } })
+    const preflightBadUser = await compareLegacyAndTargetAuthRecords(mongoClient, legacySrcDbName, dbName)
+    assert(preflightBadUser.allLegacyRecordsVerifiedInTarget === false && preflightBadUser.legacyUsersUnresolved === 1, 'preflight missed tampered oauth_users email')
+    await oauthUsersCol.updateOne({ _id: gClean1Id }, { $set: { email: gClean1Orig.email } })
+
+    // 5d) Unexpected destination records block migration apply
+    const strayOauthId = new ObjectId()
+    const strayAcctId = new ObjectId()
+    await oauthUsersCol.insertOne({ _id: strayOauthId, name: 'Stray', email: `stray-${Date.now()}@example.com`, image: null, emailVerified: null })
+    await accountsCol.insertOne({ _id: strayAcctId, userId: strayOauthId, type: 'oauth', provider: 'google', providerAccountId: `stray-sub-${Date.now()}` })
+    const strayManifest = await runLegacyOAuthMigration({
+      client: mongoClient,
+      sourceDbName: legacySrcDbName,
+      targetDbName: dbName,
+      apply: false,
+      fingerprintKey: fpKey,
+    })
+    assert(strayManifest.unexpectedTargetOauthUsers === 1 && strayManifest.unexpectedTargetAccounts === 1, 'unexpected target docs not counted')
+    assert(strayManifest.safeToApply === false, 'unexpected target docs must block safeToApply')
+    let strayApplyRejected = false
+    try {
+      await runLegacyOAuthMigration({
+        client: mongoClient,
+        sourceDbName: legacySrcDbName,
+        targetDbName: dbName,
+        apply: true,
+        expectedTargetDb: dbName,
+        fingerprintKey: fpKey,
+        expectedSourceFingerprint: expectedFp,
+      })
+    } catch {
+      strayApplyRejected = true
+    }
+    assert(strayApplyRejected, 'apply must abort on unexpected destination records')
+    await accountsCol.deleteOne({ _id: strayAcctId })
+    await oauthUsersCol.deleteOne({ _id: strayOauthId })
 
     // 6) Real oauthAdapter resolves ALL 4 bindings (incl. multi-account & overlapping email) with original _ids
     assert((await oauthAdapter.getUserByAccount({ provider: 'google', providerAccountId: gClean1Sub }))?.id === gClean1Id.toHexString(), 'clean1 lookup failed')
@@ -1748,7 +1996,7 @@ async function main() {
     assert(finalBlog.publishedAt.toISOString() === mainBlogPubAt.toISOString(), 'blog publishedAt changed')
     assert(finalBlog.content.includes('Authoritative newer longer'), 'blog content overwritten')
 
-    // 7) Rollback restores pre-cutover auth collections WITHOUT losing post-cutover WishBloom writes
+    // 7) Rollback restores pre-cutover auth collections WITHOUT losing post-cutover WishBloom writes OR post-cutover new OAuth identities
     const postCutoverWbId = new ObjectId()
     await db.collection('wishblooms').insertOne({
       _id: postCutoverWbId,
@@ -1764,22 +2012,57 @@ async function main() {
       viewCount: 0,
       isArchived: false,
     })
-    await oauthUsersCol.deleteMany({})
-    await accountsCol.deleteMany({})
-    if (snapshotOauthUsers.length) await oauthUsersCol.insertMany(snapshotOauthUsers)
-    if (snapshotAccounts.length) await accountsCol.insertMany(snapshotAccounts)
+    const postCutoverOauthUserId = new ObjectId()
+    const postCutoverAcctId = new ObjectId()
+    const postCutoverAcctSub = `post-cutover-sub-${Date.now()}`
+    await oauthUsersCol.insertOne({
+      _id: postCutoverOauthUserId,
+      name: 'Post Cutover Google User',
+      email: `post-cutover-oauth-${Date.now()}@example.com`,
+      image: null,
+      emailVerified: null,
+    })
+    await accountsCol.insertOne({
+      _id: postCutoverAcctId,
+      userId: postCutoverOauthUserId,
+      type: 'oauth',
+      provider: 'google',
+      providerAccountId: postCutoverAcctSub,
+    })
+
+    // Confirm preflight sees both retained legacy matches and the 1 new post-cutover OAuth record
+    const preflightPostCutover = await compareLegacyAndTargetAuthRecords(mongoClient, legacySrcDbName, dbName)
+    assert(preflightPostCutover.allLegacyRecordsVerifiedInTarget === true, 'post-cutover legacy verification failed')
+    assert(preflightPostCutover.unexpectedTargetOauthUsers === 1 && preflightPostCutover.unexpectedTargetAccounts === 1, 'post-cutover OAuth delta not visible in preflight')
+
+    // Selective rollback: remove ONLY migrated pre-cutover source IDs, preserving post-cutover WishBloom + OAuth identity
+    const migratedSourceUserIds = [gClean1Id, gClean2Id, gOverlapId]
+    const migratedSourceAccountPairs = [gClean1Sub, gClean2SubA, gClean2SubB, gOverlapSub]
+    await accountsCol.deleteMany(
+      { provider: 'google', providerAccountId: { $in: migratedSourceAccountPairs } },
+      { collation: BINARY_COLLATION }
+    )
+    await oauthUsersCol.deleteMany({ _id: { $in: migratedSourceUserIds } })
     assert((await oauthUsersCol.findOne({ _id: gClean1Id })) === null, 'rollback did not revert oauth_users')
     assert((await accountsCol.countDocuments({ userId: gClean2Id })) === 0, 'rollback did not revert accounts')
     assert((await db.collection('wishblooms').findOne({ _id: postCutoverWbId })) !== null, 'rollback lost post-cutover WishBloom')
+    assert((await oauthUsersCol.findOne({ _id: postCutoverOauthUserId })) !== null, 'rollback lost post-cutover oauth_users identity')
+    assert(
+      (await oauthAdapter.getUserByAccount({ provider: 'google', providerAccountId: postCutoverAcctSub }))?.id ===
+        postCutoverOauthUserId.toHexString(),
+      'rollback lost post-cutover OAuth account binding'
+    )
     assert((await usersCol.countDocuments({})) === snapshotUsers.length, 'credentials users altered during rollback')
 
     // Cleanup Task 2/3/4 rehearsal artifacts
     await legacySrcDb.dropDatabase().catch(() => {})
+    await accountsCol.deleteOne({ _id: postCutoverAcctId })
+    await oauthUsersCol.deleteOne({ _id: postCutoverOauthUserId })
     await db.collection('wishblooms').deleteMany({ _id: { $in: [preWbWishBloomId, ownLegacyWbId, postCutoverWbId] } })
     await db.collection('drafts').deleteMany({ _id: { $in: [preWbDraftId, preWbAmbigDraftId, ownLegacyDraftId] } })
     await db.collection('blogposts').deleteOne({ slug: blogSlug })
     await usersCol.deleteMany({ email: { $in: [credOverlapEmail, credCollideEmail, legProbeEmail] } })
-    console.log('✅ Separate oauth_users migration utility rehearsal (dry-run, index guard, ObjectId collision abort, all Google identities incl. overlap & multi-account, interruption recovery, idempotency, blog preservation, legacy DB intact, rollback preserving post-cutover writes) PASSED')
+    console.log('✅ Separate oauth_users migration utility rehearsal (empty/unsupported/unlinked/fingerprint guards, index guard, ObjectId collision abort, unexpected destination guard, post-apply & preflight record-level reconciliation, interruption recovery, idempotency, blog preservation, legacy DB intact, rollback preserving post-cutover WishBlooms & OAuth identities) PASSED')
   } finally {
     await stopProcess(nextServer)
     await proxy.close()

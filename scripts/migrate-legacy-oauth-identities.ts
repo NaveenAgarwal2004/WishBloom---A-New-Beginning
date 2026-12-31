@@ -11,25 +11,22 @@
  * - Writes require ALL of:
  *     1) `--apply` CLI flag
  *     2) `CONFIRM_LEGACY_OAUTH_MIGRATION=MIGRATE_TEST_TO_DB_NAME`
- *     3) `--expected-target-db=<DB_NAME>` matching configured target database
- *     4) Validated unique indexes already provisioned on target `oauth_users` and `accounts`
- * - Outputs ONLY sanitized aggregate counts and a manifest checksum (never PII, emails,
- *   names, slugs, ObjectIds, tokens, password hashes, hostnames, or connection strings).
- * - Never auto-merges or links accounts by email across `users` and `oauth_users`.
- * - Never modifies or deletes legacy source records or target `blogposts`.
- *
- * Usage (dry-run default):
- *   npm run db:migrate:oauth
- *
- * Usage (explicitly approved cutover):
- *   CONFIRM_LEGACY_OAUTH_MIGRATION=MIGRATE_TEST_TO_DB_NAME \
- *   npm run db:migrate:oauth -- --apply --expected-target-db=wishbloom --manifest-out=./reconciliation-manifest.json
+ *     3) `--expected-target-db=<DB_NAME>` matching `MONGODB_URI` path and `DB_NAME`
+ *     4) `MIGRATION_FINGERPRINT_KEY` (>= 16 chars) and matching `--expected-source-fingerprint=<64-hex>`
+ *     5) Validated unique indexes already provisioned on target `oauth_users` and `accounts`
+ * - Rejects empty source DBs, unsupported providers, unlinked source identities,
+ *   duplicates, orphans, malformed/string-hex userIds, ObjectId collisions, and
+ *   record-level source-to-target mismatches.
+ * - Performs post-apply primary-read record-level reconciliation and checks for
+ *   unexpected destination records.
+ * - Never emits PII, emails, names, slugs, ObjectIds, tokens, password hashes,
+ *   hostnames, or connection strings.
  */
 
 import 'dotenv/config'
 import crypto from 'node:crypto'
 import fs from 'node:fs'
-import { MongoClient, ObjectId, type Document } from 'mongodb'
+import { MongoClient, ObjectId, type Db, type Document } from 'mongodb'
 import { parseMongoConnectionString } from '../lib/mongodb-config'
 import {
   BINARY_COLLATION,
@@ -43,6 +40,9 @@ import {
 
 const APPLY_CONFIRM_VALUE = 'MIGRATE_TEST_TO_DB_NAME'
 const HEX24_REGEX = /^[a-f0-9]{24}$/i
+const HEX64_REGEX = /^[a-f0-9]{64}$/i
+const ALLOWED_OAUTH_PROVIDERS = new Set(['google'])
+const MIN_FINGERPRINT_KEY_LENGTH = 16
 
 export interface LegacyOAuthMigrationOptions {
   client: MongoClient
@@ -50,8 +50,23 @@ export interface LegacyOAuthMigrationOptions {
   targetDbName: string
   apply: boolean
   expectedTargetDb?: string
+  fingerprintKey?: string
+  expectedSourceFingerprint?: string
   /** Internal test hook used strictly by isolated rehearsal suites to simulate mid-run crashes. */
   interruptAfterInserts?: number
+}
+
+export interface RecordLevelReconciliation {
+  passed: boolean
+  sourceUsersChecked: number
+  missingTargetOauthUsers: number
+  mismatchedTargetOauthUsers: number
+  unexpectedTargetOauthUsers: number
+  sourceAccountsChecked: number
+  missingTargetAccounts: number
+  mismatchedTargetAccounts: number
+  unexpectedTargetAccounts: number
+  sourceTargetFingerprintMatch: boolean | null
 }
 
 export interface MigrationManifest {
@@ -62,7 +77,12 @@ export interface MigrationManifest {
   sourceAccountsTotal: number
   sourceBlogpostsTotal: number
   sourceMultiAccountUsers: number
+  sourceInventoryFingerprint: string | null
+  targetMatchedInventoryFingerprint: string | null
   validationErrors: {
+    sourceEmptyOrMissing: boolean
+    sourceUnsupportedProviders: number
+    sourceUnlinkedUsers: number
     sourceDuplicateUserEmails: number
     sourceDuplicateAccountPairs: number
     sourceStringHexAccountUserIds: number
@@ -72,6 +92,7 @@ export interface MigrationManifest {
     targetOauthUsersIndexMissingOrInvalid: boolean
     targetAccountsIndexMissingOrInvalid: boolean
     crossCollectionObjectIdCollisions: number
+    expectedFingerprintMismatch: boolean
   }
   isolatedCrossCollectionEmailOverlaps: number
   usersPlannedOrInserted: number
@@ -80,8 +101,11 @@ export interface MigrationManifest {
   accountsPlannedOrInserted: number
   accountsAlreadyPresentIdempotent: number
   accountsConflicted: number
+  unexpectedTargetOauthUsers: number
+  unexpectedTargetAccounts: number
   blogpostsSkippedAuthoritative: number
   blogpostsUnmatchedNeedsReview: number
+  postApplyReconciliation: RecordLevelReconciliation | null
   manifestBalanced: boolean
   safeToApply: boolean
   checksumSha256: string
@@ -99,8 +123,195 @@ function isDuplicateKeyError(error: unknown): boolean {
   return err.code === 11000 || err.cause?.code === 11000
 }
 
+function timingSafeHexEqual(a: string, b: string): boolean {
+  if (!HEX64_REGEX.test(a) || !HEX64_REGEX.test(b)) return false
+  const bufA = Buffer.from(a.toLowerCase(), 'hex')
+  const bufB = Buffer.from(b.toLowerCase(), 'hex')
+  return bufA.length === bufB.length && crypto.timingSafeEqual(bufA, bufB)
+}
+
+/**
+ * Compute a privacy-preserving keyed HMAC-SHA256 fingerprint over the exact
+ * user and account identity records (`_id`, normalized email, `provider`,
+ * `providerAccountId`, and `userId` ObjectId). Never outputs personal data.
+ */
+export function computeInventoryFingerprint(
+  key: string,
+  users: Document[],
+  accounts: Document[]
+): string {
+  const userTokens = users
+    .map((u) => {
+      const id = u._id instanceof ObjectId ? u._id.toHexString() : String(u._id ?? '')
+      const em = normEmail(u.email) ?? ''
+      return `u:${id}:${em}`
+    })
+    .sort()
+
+  const accountTokens = accounts
+    .map((a) => {
+      const id = a._id instanceof ObjectId ? a._id.toHexString() : String(a._id ?? '')
+      const prov = typeof a.provider === 'string' ? a.provider : ''
+      const sub = typeof a.providerAccountId === 'string' ? a.providerAccountId : ''
+      const uid = a.userId instanceof ObjectId ? a.userId.toHexString() : String(a.userId ?? '')
+      return `a:${id}:${prov}:${sub}:${uid}`
+    })
+    .sort()
+
+  return crypto
+    .createHmac('sha256', key)
+    .update(JSON.stringify({ users: userTokens, accounts: accountTokens }))
+    .digest('hex')
+}
+
 function computeManifestChecksum(body: Omit<MigrationManifest, 'checksumSha256'>): string {
   return crypto.createHash('sha256').update(JSON.stringify(body)).digest('hex')
+}
+
+/**
+ * Read-only, record-level comparison between legacy source (`users`, `accounts`)
+ * and target (`oauth_users`, `accounts`) using primary reads.
+ */
+export async function reconcileOAuthRecords(params: {
+  srcUsers: Document[]
+  srcAccounts: Document[]
+  targetDb: Db
+  fingerprintKey?: string
+  sourceFingerprint?: string | null
+}): Promise<{
+  reconciliation: RecordLevelReconciliation
+  targetMatchedFingerprint: string | null
+}> {
+  const tgtColInfos = await params.targetDb
+    .listCollections({}, { nameOnly: true, readPreference: 'primary' })
+    .toArray()
+  const tgtCols = new Set(tgtColInfos.map((c) => c.name))
+
+  const targetOauthUsers = tgtCols.has(OAUTH_USERS_COLLECTION)
+    ? await params.targetDb
+        .collection(OAUTH_USERS_COLLECTION)
+        .find({}, { projection: { _id: 1, email: 1 }, readPreference: 'primary' })
+        .toArray()
+    : []
+
+  const targetAccounts = tgtCols.has(DEFAULT_AUTH_COLLECTIONS.Accounts)
+    ? await params.targetDb
+        .collection(DEFAULT_AUTH_COLLECTIONS.Accounts)
+        .find(
+          {},
+          {
+            projection: { _id: 1, provider: 1, providerAccountId: 1, userId: 1 },
+            collation: BINARY_COLLATION,
+            readPreference: 'primary',
+          }
+        )
+        .toArray()
+    : []
+
+  const targetUserById = new Map(targetOauthUsers.map((u) => [String(u._id), u]))
+  const targetAccountByPair = new Map(
+    targetAccounts.map((a) => [`${String(a.provider)}\0${String(a.providerAccountId)}`, a])
+  )
+
+  const srcUserIds = new Set(params.srcUsers.map((u) => String(u._id)))
+  const srcAccountPairs = new Set(
+    params.srcAccounts.map((a) => `${String(a.provider)}\0${String(a.providerAccountId)}`)
+  )
+
+  let missingTargetOauthUsers = 0
+  let mismatchedTargetOauthUsers = 0
+  const matchedTargetUsers: Document[] = []
+
+  for (const su of params.srcUsers) {
+    const idStr = String(su._id)
+    const tu = targetUserById.get(idStr)
+    if (!tu) {
+      missingTargetOauthUsers += 1
+      continue
+    }
+    if (
+      !(tu._id instanceof ObjectId) ||
+      !(su._id instanceof ObjectId) ||
+      !tu._id.equals(su._id) ||
+      normEmail(tu.email) !== normEmail(su.email)
+    ) {
+      mismatchedTargetOauthUsers += 1
+      continue
+    }
+    matchedTargetUsers.push(tu)
+  }
+
+  let unexpectedTargetOauthUsers = 0
+  for (const tu of targetOauthUsers) {
+    if (!srcUserIds.has(String(tu._id))) {
+      unexpectedTargetOauthUsers += 1
+    }
+  }
+
+  let missingTargetAccounts = 0
+  let mismatchedTargetAccounts = 0
+  const matchedTargetAccounts: Document[] = []
+
+  for (const sa of params.srcAccounts) {
+    const pairKey = `${String(sa.provider)}\0${String(sa.providerAccountId)}`
+    const ta = targetAccountByPair.get(pairKey)
+    if (!ta) {
+      missingTargetAccounts += 1
+      continue
+    }
+    const idMatch =
+      ta._id instanceof ObjectId && sa._id instanceof ObjectId && ta._id.equals(sa._id)
+    const userIdMatch =
+      ta.userId instanceof ObjectId && sa.userId instanceof ObjectId && ta.userId.equals(sa.userId)
+    if (!idMatch || !userIdMatch || ta.provider !== sa.provider || ta.providerAccountId !== sa.providerAccountId) {
+      mismatchedTargetAccounts += 1
+      continue
+    }
+    matchedTargetAccounts.push(ta)
+  }
+
+  let unexpectedTargetAccounts = 0
+  for (const ta of targetAccounts) {
+    const pairKey = `${String(ta.provider)}\0${String(ta.providerAccountId)}`
+    if (!srcAccountPairs.has(pairKey)) {
+      unexpectedTargetAccounts += 1
+    }
+  }
+
+  const targetMatchedFingerprint =
+    params.fingerprintKey && params.fingerprintKey.length >= MIN_FINGERPRINT_KEY_LENGTH
+      ? computeInventoryFingerprint(params.fingerprintKey, matchedTargetUsers, matchedTargetAccounts)
+      : null
+
+  const sourceTargetFingerprintMatch =
+    params.sourceFingerprint && targetMatchedFingerprint
+      ? timingSafeHexEqual(params.sourceFingerprint, targetMatchedFingerprint)
+      : null
+
+  const passed =
+    missingTargetOauthUsers === 0 &&
+    mismatchedTargetOauthUsers === 0 &&
+    unexpectedTargetOauthUsers === 0 &&
+    missingTargetAccounts === 0 &&
+    mismatchedTargetAccounts === 0 &&
+    unexpectedTargetAccounts === 0 &&
+    (sourceTargetFingerprintMatch === null || sourceTargetFingerprintMatch === true)
+
+  return {
+    reconciliation: {
+      passed,
+      sourceUsersChecked: params.srcUsers.length,
+      missingTargetOauthUsers,
+      mismatchedTargetOauthUsers,
+      unexpectedTargetOauthUsers,
+      sourceAccountsChecked: params.srcAccounts.length,
+      missingTargetAccounts,
+      mismatchedTargetAccounts,
+      unexpectedTargetAccounts,
+      sourceTargetFingerprintMatch,
+    },
+    targetMatchedFingerprint,
+  }
 }
 
 export async function runLegacyOAuthMigration(
@@ -114,8 +325,26 @@ export async function runLegacyOAuthMigration(
   if (sourceDbName === targetDbName) {
     throw new Error('Source and target databases must be distinct.')
   }
-  if (options.apply && options.expectedTargetDb !== targetDbName) {
-    throw new Error('Refusing --apply without exact matching expectedTargetDb.')
+
+  const fingerprintKey = options.fingerprintKey?.trim() || ''
+  if (options.apply) {
+    if (options.expectedTargetDb !== targetDbName) {
+      throw new Error('Refusing --apply without exact matching expectedTargetDb.')
+    }
+    if (fingerprintKey.length < MIN_FINGERPRINT_KEY_LENGTH) {
+      throw new Error(
+        `Refusing --apply without MIGRATION_FINGERPRINT_KEY (minimum ${MIN_FINGERPRINT_KEY_LENGTH} characters).`
+      )
+    }
+    if (!options.expectedSourceFingerprint || !HEX64_REGEX.test(options.expectedSourceFingerprint)) {
+      throw new Error(
+        'Refusing --apply without a valid 64-hex --expected-source-fingerprint bound to the founder-verified dry-run.'
+      )
+    }
+  } else if (options.expectedSourceFingerprint && fingerprintKey.length < MIN_FINGERPRINT_KEY_LENGTH) {
+    throw new Error(
+      `Cannot verify expectedSourceFingerprint without MIGRATION_FINGERPRINT_KEY (minimum ${MIN_FINGERPRINT_KEY_LENGTH} characters).`
+    )
   }
 
   const sourceDb = options.client.db(sourceDbName)
@@ -151,6 +380,8 @@ export async function runLegacyOAuthMigration(
         .toArray()
     : []
 
+  const sourceEmptyOrMissing = srcUsers.length === 0 || srcAccounts.length === 0
+
   // Validate source integrity
   const srcUserById = new Map<string, Document>()
   const srcUserEmailCounts = new Map<string, number>()
@@ -171,6 +402,7 @@ export async function runLegacyOAuthMigration(
   let sourceMalformedAccountUserIds = 0
   let sourceOrphanAccountDocs = 0
   let sourceMissingProviderFields = 0
+  let sourceUnsupportedProviders = 0
 
   for (const a of srcAccounts) {
     const prov = typeof a.provider === 'string' && a.provider.trim().length > 0 ? a.provider : null
@@ -181,6 +413,9 @@ export async function runLegacyOAuthMigration(
     if (!prov || !provAcctId) {
       sourceMissingProviderFields += 1
     } else {
+      if (!ALLOWED_OAUTH_PROVIDERS.has(prov)) {
+        sourceUnsupportedProviders += 1
+      }
       const key = `${prov}\0${provAcctId}`
       pairCounts.set(key, (pairCounts.get(key) ?? 0) + 1)
     }
@@ -200,6 +435,24 @@ export async function runLegacyOAuthMigration(
   const sourceDuplicateAccountPairs = Array.from(pairCounts.values()).filter((c) => c > 1).length
   const sourceMultiAccountUsers = Array.from(acctCountByUserId.values()).filter((c) => c > 1).length
 
+  let sourceUnlinkedUsers = 0
+  for (const uidHex of srcUserById.keys()) {
+    if ((acctCountByUserId.get(uidHex) ?? 0) === 0) {
+      sourceUnlinkedUsers += 1
+    }
+  }
+
+  const sourceInventoryFingerprint =
+    fingerprintKey.length >= MIN_FINGERPRINT_KEY_LENGTH
+      ? computeInventoryFingerprint(fingerprintKey, srcUsers, srcAccounts)
+      : null
+
+  const expectedFingerprintMismatch = Boolean(
+    options.expectedSourceFingerprint &&
+      (!sourceInventoryFingerprint ||
+        !timingSafeHexEqual(sourceInventoryFingerprint, options.expectedSourceFingerprint))
+  )
+
   // Inspect target credentials collection (READ-ONLY — never merged or overwritten)
   const credUsers = tgtCols.has(DEFAULT_AUTH_COLLECTIONS.Users)
     ? await targetDb
@@ -208,7 +461,9 @@ export async function runLegacyOAuthMigration(
         .toArray()
     : []
   const credIds = new Set(credUsers.map((u) => String(u._id)))
-  const credEmails = new Set(credUsers.map((u) => normEmail(u.email)).filter((x): x is string => Boolean(x)))
+  const credEmails = new Set(
+    credUsers.map((u) => normEmail(u.email)).filter((x): x is string => Boolean(x))
+  )
 
   let crossCollectionObjectIdCollisions = 0
   let isolatedCrossCollectionEmailOverlaps = 0
@@ -236,7 +491,7 @@ export async function runLegacyOAuthMigration(
     )
   }
 
-  // Evaluate target oauth_users and accounts conflicts/idempotency
+  // Inspect target oauth_users and accounts record-by-record
   const existingOauthUsers = tgtCols.has(OAUTH_USERS_COLLECTION)
     ? await targetOauthUsersCol
         .find({}, { projection: { _id: 1, email: 1 }, readPreference: 'primary' })
@@ -264,6 +519,16 @@ export async function runLegacyOAuthMigration(
   const existingAccountByPair = new Map(
     existingAccounts.map((a) => [`${String(a.provider)}\0${String(a.providerAccountId)}`, a])
   )
+
+  const srcAccountPairs = new Set(
+    srcAccounts.map((a) => `${String(a.provider)}\0${String(a.providerAccountId)}`)
+  )
+  const unexpectedTargetOauthUsers = existingOauthUsers.filter(
+    (eu) => !srcUserById.has(String(eu._id))
+  ).length
+  const unexpectedTargetAccounts = existingAccounts.filter(
+    (ea) => !srcAccountPairs.has(`${String(ea.provider)}\0${String(ea.providerAccountId)}`)
+  ).length
 
   const targetBlogSlugs = tgtCols.has('blogposts')
     ? new Set(
@@ -320,14 +585,24 @@ export async function runLegacyOAuthMigration(
     const prov = typeof sa.provider === 'string' ? sa.provider : ''
     const provAcctId = typeof sa.providerAccountId === 'string' ? sa.providerAccountId : ''
     const uidStr = sa.userId instanceof ObjectId ? sa.userId.toHexString() : ''
-    if (!prov || !provAcctId || !uidStr || !eligibleUserIds.has(uidStr)) {
+    if (
+      !prov ||
+      !provAcctId ||
+      !ALLOWED_OAUTH_PROVIDERS.has(prov) ||
+      !uidStr ||
+      !eligibleUserIds.has(uidStr)
+    ) {
       accountsConflicted += 1
       continue
     }
     const existingAcct = existingAccountByPair.get(`${prov}\0${provAcctId}`)
     if (existingAcct) {
+      const exIdMatch =
+        existingAcct._id instanceof ObjectId &&
+        sa._id instanceof ObjectId &&
+        existingAcct._id.equals(sa._id)
       const exUid = existingAcct.userId instanceof ObjectId ? existingAcct.userId.toHexString() : ''
-      if (exUid === uidStr) {
+      if (exIdMatch && exUid === uidStr) {
         accountsAlreadyPresentIdempotent += 1
       } else {
         accountsConflicted += 1
@@ -350,6 +625,9 @@ export async function runLegacyOAuthMigration(
   }
 
   const validationErrors = {
+    sourceEmptyOrMissing,
+    sourceUnsupportedProviders,
+    sourceUnlinkedUsers,
     sourceDuplicateUserEmails,
     sourceDuplicateAccountPairs,
     sourceStringHexAccountUserIds,
@@ -359,9 +637,13 @@ export async function runLegacyOAuthMigration(
     targetOauthUsersIndexMissingOrInvalid,
     targetAccountsIndexMissingOrInvalid,
     crossCollectionObjectIdCollisions,
+    expectedFingerprintMismatch,
   }
 
   const safeToApply =
+    !sourceEmptyOrMissing &&
+    sourceUnsupportedProviders === 0 &&
+    sourceUnlinkedUsers === 0 &&
     sourceDuplicateUserEmails === 0 &&
     sourceDuplicateAccountPairs === 0 &&
     sourceStringHexAccountUserIds === 0 &&
@@ -371,13 +653,19 @@ export async function runLegacyOAuthMigration(
     !targetOauthUsersIndexMissingOrInvalid &&
     !targetAccountsIndexMissingOrInvalid &&
     crossCollectionObjectIdCollisions === 0 &&
+    !expectedFingerprintMismatch &&
     usersConflicted === 0 &&
-    accountsConflicted === 0
+    accountsConflicted === 0 &&
+    unexpectedTargetOauthUsers === 0 &&
+    unexpectedTargetAccounts === 0
+
+  let postApplyReconciliation: RecordLevelReconciliation | null = null
+  let targetMatchedInventoryFingerprint: string | null = null
 
   if (options.apply) {
     if (!safeToApply) {
       throw new Error(
-        'Migration aborted before writing: pre-apply validation detected conflicts or missing target unique indexes.'
+        'Migration aborted before writing: pre-apply validation failed (check source completeness, providers, linked users, fingerprint, target indexes, conflicts, and unexpected destination records).'
       )
     }
 
@@ -420,12 +708,32 @@ export async function runLegacyOAuthMigration(
           { provider: acctDoc.provider, providerAccountId: acctDoc.providerAccountId },
           { collation: BINARY_COLLATION, readPreference: 'primary' }
         )
+        const exIdMatch =
+          existing?._id instanceof ObjectId &&
+          acctDoc._id instanceof ObjectId &&
+          existing._id.equals(acctDoc._id)
         const exUid = existing?.userId instanceof ObjectId ? existing.userId.toHexString() : ''
         const srcUid = acctDoc.userId instanceof ObjectId ? acctDoc.userId.toHexString() : ''
-        if (!existing || exUid !== srcUid) {
+        if (!existing || !exIdMatch || exUid !== srcUid) {
           throw new Error('Conflicting target accounts binding detected on concurrent insert.')
         }
       }
+    }
+
+    // Mandatory post-apply record-level reconciliation from primary reads
+    const post = await reconcileOAuthRecords({
+      srcUsers,
+      srcAccounts,
+      targetDb,
+      fingerprintKey,
+      sourceFingerprint: sourceInventoryFingerprint,
+    })
+    postApplyReconciliation = post.reconciliation
+    targetMatchedInventoryFingerprint = post.targetMatchedFingerprint
+    if (!postApplyReconciliation.passed) {
+      throw new Error(
+        'Post-apply record-level reconciliation failed: missing, mismatched, or unexpected target OAuth records detected.'
+      )
     }
   }
 
@@ -443,6 +751,8 @@ export async function runLegacyOAuthMigration(
     sourceAccountsTotal: srcAccounts.length,
     sourceBlogpostsTotal: srcBlogs.length,
     sourceMultiAccountUsers,
+    sourceInventoryFingerprint,
+    targetMatchedInventoryFingerprint,
     validationErrors,
     isolatedCrossCollectionEmailOverlaps,
     usersPlannedOrInserted,
@@ -451,8 +761,11 @@ export async function runLegacyOAuthMigration(
     accountsPlannedOrInserted,
     accountsAlreadyPresentIdempotent,
     accountsConflicted,
+    unexpectedTargetOauthUsers,
+    unexpectedTargetAccounts,
     blogpostsSkippedAuthoritative,
     blogpostsUnmatchedNeedsReview,
+    postApplyReconciliation,
     manifestBalanced,
     safeToApply,
   }
@@ -468,6 +781,7 @@ function parseCliArgs(argv: string[]): {
   sourceDb: string
   targetDb: string
   expectedTargetDb?: string
+  expectedSourceFingerprint?: string
   manifestOut?: string
 } {
   const args = {
@@ -475,6 +789,7 @@ function parseCliArgs(argv: string[]): {
     sourceDb: 'test',
     targetDb: (process.env.DB_NAME ?? 'wishbloom').trim(),
     expectedTargetDb: undefined as string | undefined,
+    expectedSourceFingerprint: undefined as string | undefined,
     manifestOut: undefined as string | undefined,
   }
 
@@ -487,6 +802,8 @@ function parseCliArgs(argv: string[]): {
       args.targetDb = arg.slice('--target-db='.length).trim()
     } else if (arg.startsWith('--expected-target-db=')) {
       args.expectedTargetDb = arg.slice('--expected-target-db='.length).trim()
+    } else if (arg.startsWith('--expected-source-fingerprint=')) {
+      args.expectedSourceFingerprint = arg.slice('--expected-source-fingerprint='.length).trim()
     } else if (arg.startsWith('--manifest-out=')) {
       args.manifestOut = arg.slice('--manifest-out='.length).trim()
     } else {
@@ -537,6 +854,8 @@ async function runCli(): Promise<void> {
       targetDbName: cli.targetDb,
       apply: cli.apply,
       expectedTargetDb: cli.expectedTargetDb,
+      fingerprintKey: process.env.MIGRATION_FINGERPRINT_KEY,
+      expectedSourceFingerprint: cli.expectedSourceFingerprint,
     })
 
     const output = JSON.stringify(manifest, null, 2)
@@ -552,7 +871,6 @@ async function runCli(): Promise<void> {
 if (require.main === module) {
   runCli().catch((err) => {
     const message = err instanceof Error ? err.message : 'migration_failed'
-    // Avoid printing arbitrary MongoDB connection strings or credentials
     const safeMsg = message.replace(/mongodb(?:\+srv)?:\/\/\S+/gi, '[REDACTED_URI]')
     console.error(`Legacy OAuth migration aborted: ${safeMsg}`)
     process.exit(1)

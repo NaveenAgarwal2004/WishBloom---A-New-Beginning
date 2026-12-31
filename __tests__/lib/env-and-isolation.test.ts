@@ -814,16 +814,61 @@ describe('WB-001 CI Stabilization: Optional Env Validation & DB Isolation', () =
           audits: [{ ...cleanAudit, oauthUsersEmailUniqueIndexValid: false }],
         }).readyForDeployment
       ).toBe(false)
+      // Unresolved legacy test DB blocks rollout; verified retained legacy test DB stays visible & unblocked
       expect(
         evaluatePreflightReadiness({
           databaseSelectionResolved: true,
           configuredDbNameIsTest: false,
           audits: [
             cleanAudit,
-            { ...cleanAudit, databaseLabel: 'DRIVER_DEFAULT_TEST', usersCount: 1 },
+            { ...cleanAudit, databaseLabel: 'DRIVER_DEFAULT_TEST', usersCount: 1, oauthUsersCount: 0, accountsCount: 1 },
           ],
-        }).readyForDeployment
-      ).toBe(false)
+          legacyReconciliation: {
+            legacyUsersTotal: 1,
+            legacyUsersMatchedInTarget: 0,
+            legacyUsersUnresolved: 1,
+            legacyAccountsTotal: 1,
+            legacyAccountsMatchedInTarget: 0,
+            legacyAccountsUnresolved: 1,
+            unexpectedTargetOauthUsers: 0,
+            unexpectedTargetAccounts: 0,
+            allLegacyRecordsVerifiedInTarget: false,
+          },
+        })
+      ).toMatchObject({
+        legacyTestDbHasAuthRecords: true,
+        legacyRetainedRecordsVerified: false,
+        legacyUnresolvedRecordsPresent: true,
+        legacyTestDbRetainedForRollback: false,
+        readyForDeployment: false,
+      })
+      expect(
+        evaluatePreflightReadiness({
+          databaseSelectionResolved: true,
+          configuredDbNameIsTest: false,
+          audits: [
+            cleanAudit,
+            { ...cleanAudit, databaseLabel: 'DRIVER_DEFAULT_TEST', usersCount: 1, oauthUsersCount: 0, accountsCount: 1 },
+          ],
+          legacyReconciliation: {
+            legacyUsersTotal: 1,
+            legacyUsersMatchedInTarget: 1,
+            legacyUsersUnresolved: 0,
+            legacyAccountsTotal: 1,
+            legacyAccountsMatchedInTarget: 1,
+            legacyAccountsUnresolved: 0,
+            unexpectedTargetOauthUsers: 0,
+            unexpectedTargetAccounts: 0,
+            allLegacyRecordsVerifiedInTarget: true,
+          },
+        })
+      ).toMatchObject({
+        legacyTestDbHasAuthRecords: true,
+        legacyRetainedRecordsVerified: true,
+        legacyUnresolvedRecordsPresent: false,
+        legacyTestDbRetainedForRollback: true,
+        readyForDeployment: true,
+      })
       expect(
         evaluatePreflightReadiness({
           databaseSelectionResolved: true,

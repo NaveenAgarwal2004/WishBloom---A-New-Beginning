@@ -138,13 +138,29 @@ export interface CollectionAudit {
   emailQuotaTtlIndexValid: boolean
 }
 
+export interface LegacyReconciliationSummary {
+  legacyUsersTotal: number
+  legacyUsersMatchedInTarget: number
+  legacyUsersUnresolved: number
+  legacyAccountsTotal: number
+  legacyAccountsMatchedInTarget: number
+  legacyAccountsUnresolved: number
+  unexpectedTargetOauthUsers: number
+  unexpectedTargetAccounts: number
+  allLegacyRecordsVerifiedInTarget: boolean
+}
+
 export function evaluatePreflightReadiness(params: {
   databaseSelectionResolved: boolean
   configuredDbNameIsTest: boolean
   audits: CollectionAudit[]
+  legacyReconciliation?: LegacyReconciliationSummary | null
 }): {
   safeToProvisionAccountsUniqueIndex: boolean
   legacyTestDbHasAuthRecords: boolean
+  legacyRetainedRecordsVerified: boolean
+  legacyUnresolvedRecordsPresent: boolean
+  legacyTestDbRetainedForRollback: boolean
   readyForDeployment: boolean
 } {
   const targetAudits = params.audits.filter((a) => a.databaseLabel !== 'DRIVER_DEFAULT_TEST')
@@ -157,6 +173,20 @@ export function evaluatePreflightReadiness(params: {
         legacyTestAudit.oauthUsersCount > 0 ||
         legacyTestAudit.accountsCount > 0 ||
         legacyTestAudit.sessionsCount > 0)
+  )
+
+  const legacyRetainedRecordsVerified = Boolean(
+    legacyTestDbHasAuthRecords &&
+      legacyTestAudit?.inspectionError === null &&
+      params.legacyReconciliation?.allLegacyRecordsVerifiedInTarget === true
+  )
+
+  const legacyUnresolvedRecordsPresent = Boolean(
+    legacyTestDbHasAuthRecords && !legacyRetainedRecordsVerified
+  )
+
+  const legacyTestDbRetainedForRollback = Boolean(
+    legacyTestDbHasAuthRecords && legacyRetainedRecordsVerified
   )
 
   const hasInspectionErrors = params.audits.some((a) => a.inspectionError !== null)
@@ -177,7 +207,7 @@ export function evaluatePreflightReadiness(params: {
 
   const readyForDeployment =
     params.databaseSelectionResolved &&
-    !legacyTestDbHasAuthRecords &&
+    !legacyUnresolvedRecordsPresent &&
     safeToProvisionAccountsUniqueIndex &&
     targetAudits.every(
       (a) =>
@@ -197,7 +227,142 @@ export function evaluatePreflightReadiness(params: {
   return {
     safeToProvisionAccountsUniqueIndex,
     legacyTestDbHasAuthRecords,
+    legacyRetainedRecordsVerified,
+    legacyUnresolvedRecordsPresent,
+    legacyTestDbRetainedForRollback,
     readyForDeployment,
+  }
+}
+
+/**
+ * Strictly read-only record-level comparison distinguishing verified retained
+ * legacy records (exact `_id`, normalized email, `provider`, `providerAccountId`,
+ * and `userId` ObjectId present in target `DB_NAME`) from unresolved migration records.
+ */
+export async function compareLegacyAndTargetAuthRecords(
+  client: MongoClient,
+  legacyDbName: string,
+  targetDbName: string
+): Promise<LegacyReconciliationSummary> {
+  const normEmail = (v: unknown): string | null =>
+    typeof v === 'string' && v.trim() ? v.trim().toLowerCase() : null
+
+  const legDb = client.db(legacyDbName)
+  const tgtDb = client.db(targetDbName)
+
+  const legCols = new Set(
+    (await legDb.listCollections({}, { nameOnly: true, readPreference: 'primary' }).toArray()).map(
+      (c) => c.name
+    )
+  )
+  const tgtCols = new Set(
+    (await tgtDb.listCollections({}, { nameOnly: true, readPreference: 'primary' }).toArray()).map(
+      (c) => c.name
+    )
+  )
+
+  const legUsers = legCols.has(DEFAULT_AUTH_COLLECTIONS.Users)
+    ? await legDb
+        .collection(DEFAULT_AUTH_COLLECTIONS.Users)
+        .find({}, { projection: { _id: 1, email: 1 }, readPreference: 'primary' })
+        .toArray()
+    : []
+  const legAccounts = legCols.has(DEFAULT_AUTH_COLLECTIONS.Accounts)
+    ? await legDb
+        .collection(DEFAULT_AUTH_COLLECTIONS.Accounts)
+        .find(
+          {},
+          {
+            projection: { _id: 1, provider: 1, providerAccountId: 1, userId: 1 },
+            collation: BINARY_COLLATION,
+            readPreference: 'primary',
+          }
+        )
+        .toArray()
+    : []
+
+  const tgtOauthUsers = tgtCols.has(OAUTH_USERS_COLLECTION)
+    ? await tgtDb
+        .collection(OAUTH_USERS_COLLECTION)
+        .find({}, { projection: { _id: 1, email: 1 }, readPreference: 'primary' })
+        .toArray()
+    : []
+  const tgtAccounts = tgtCols.has(DEFAULT_AUTH_COLLECTIONS.Accounts)
+    ? await tgtDb
+        .collection(DEFAULT_AUTH_COLLECTIONS.Accounts)
+        .find(
+          {},
+          {
+            projection: { _id: 1, provider: 1, providerAccountId: 1, userId: 1 },
+            collation: BINARY_COLLATION,
+            readPreference: 'primary',
+          }
+        )
+        .toArray()
+    : []
+
+  const tgtUserById = new Map(tgtOauthUsers.map((u) => [String(u._id), u]))
+  const tgtAccountByPair = new Map(
+    tgtAccounts.map((a) => [`${String(a.provider)}\0${String(a.providerAccountId)}`, a])
+  )
+  const legUserIds = new Set(legUsers.map((u) => String(u._id)))
+  const legPairs = new Set(
+    legAccounts.map((a) => `${String(a.provider)}\0${String(a.providerAccountId)}`)
+  )
+
+  let legacyUsersMatchedInTarget = 0
+  for (const lu of legUsers) {
+    const tu = tgtUserById.get(String(lu._id))
+    if (
+      tu &&
+      tu._id instanceof ObjectId &&
+      lu._id instanceof ObjectId &&
+      tu._id.equals(lu._id) &&
+      normEmail(tu.email) === normEmail(lu.email)
+    ) {
+      legacyUsersMatchedInTarget += 1
+    }
+  }
+  const legacyUsersUnresolved = legUsers.length - legacyUsersMatchedInTarget
+
+  let legacyAccountsMatchedInTarget = 0
+  for (const la of legAccounts) {
+    const ta = tgtAccountByPair.get(`${String(la.provider)}\0${String(la.providerAccountId)}`)
+    if (
+      ta &&
+      ta._id instanceof ObjectId &&
+      la._id instanceof ObjectId &&
+      ta._id.equals(la._id) &&
+      ta.userId instanceof ObjectId &&
+      la.userId instanceof ObjectId &&
+      ta.userId.equals(la.userId)
+    ) {
+      legacyAccountsMatchedInTarget += 1
+    }
+  }
+  const legacyAccountsUnresolved = legAccounts.length - legacyAccountsMatchedInTarget
+
+  const unexpectedTargetOauthUsers = tgtOauthUsers.filter(
+    (tu) => !legUserIds.has(String(tu._id))
+  ).length
+  const unexpectedTargetAccounts = tgtAccounts.filter(
+    (ta) => !legPairs.has(`${String(ta.provider)}\0${String(ta.providerAccountId)}`)
+  ).length
+
+  return {
+    legacyUsersTotal: legUsers.length,
+    legacyUsersMatchedInTarget,
+    legacyUsersUnresolved,
+    legacyAccountsTotal: legAccounts.length,
+    legacyAccountsMatchedInTarget,
+    legacyAccountsUnresolved,
+    unexpectedTargetOauthUsers,
+    unexpectedTargetAccounts,
+    allLegacyRecordsVerifiedInTarget:
+      legUsers.length > 0 &&
+      legAccounts.length > 0 &&
+      legacyUsersUnresolved === 0 &&
+      legacyAccountsUnresolved === 0,
   }
 }
 
@@ -555,10 +720,24 @@ async function runPreflight(): Promise<void> {
       audits.push(await inspectDatabase(client, target.dbName, target.label))
     }
 
+    let legacyReconciliation: LegacyReconciliationSummary | null = null
+    if (configuredDbName !== 'test' && targets.some((t) => t.label === 'DRIVER_DEFAULT_TEST')) {
+      try {
+        legacyReconciliation = await compareLegacyAndTargetAuthRecords(
+          client,
+          'test',
+          configuredDbName
+        )
+      } catch {
+        legacyReconciliation = null
+      }
+    }
+
     const readiness = evaluatePreflightReadiness({
       databaseSelectionResolved,
       configuredDbNameIsTest: configuredDbName === 'test',
       audits,
+      legacyReconciliation,
     })
 
     const report = {
@@ -569,6 +748,7 @@ async function runPreflight(): Promise<void> {
       uriPathMatchesDbName: databaseSelectionResolved,
       databaseSelectionResolved,
       databasesInspected: audits,
+      legacyReconciliation,
       ...readiness,
     }
 

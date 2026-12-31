@@ -27,7 +27,8 @@
       "fix/wb-final-release-prep": false,
       "fix/wb-release-gate-remediation": false,
       "fix/wb-perf-closure": false,
-      "fix/wb-final-release-gate": false
+      "fix/wb-final-release-gate": false,
+      "fix/wb-preflight-corrections": false
     }
   }
 }

@@ -6,6 +6,7 @@ import HomepageHero from '@/components/HomepageHero'
 import DeferredDemoSection from '@/components/DeferredDemoSection'
 import HomepageFAQ from '@/components/HomepageFAQ'
 import { sampleWishBloom } from '@/lib/sampleData'
+import { safeJsonLdStringify } from '@/lib/safe-content'
 import { AudioProvider } from '@/context/AudioContext'
 
 export const metadata: Metadata = {
@@ -134,15 +135,15 @@ export default function App() {
     <>
       <script
         type="application/ld+json"
-        dangerouslySetInnerHTML={{ __html: JSON.stringify(organizationJsonLd) }}
+        dangerouslySetInnerHTML={{ __html: safeJsonLdStringify(organizationJsonLd) }}
       />
       <script
         type="application/ld+json"
-        dangerouslySetInnerHTML={{ __html: JSON.stringify(webAppJsonLd) }}
+        dangerouslySetInnerHTML={{ __html: safeJsonLdStringify(webAppJsonLd) }}
       />
       <script
         type="application/ld+json"
-        dangerouslySetInnerHTML={{ __html: JSON.stringify(faqJsonLd) }}
+        dangerouslySetInnerHTML={{ __html: safeJsonLdStringify(faqJsonLd) }}
       />
 
       {/*

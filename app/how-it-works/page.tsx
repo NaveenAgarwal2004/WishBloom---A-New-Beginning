@@ -1,6 +1,7 @@
 import { Metadata } from 'next'
 import Link from 'next/link'
 import Footer from '@/components/Footer'
+import { safeJsonLdStringify } from '@/lib/safe-content'
 import { ArrowLeft, Edit3, Image as ImageIcon, Mail, Sparkles, Eye, Share2 } from 'lucide-react'
 
 export const metadata: Metadata = {
@@ -107,7 +108,7 @@ export default function HowItWorksPage() {
     <>
       <script
         type="application/ld+json"
-        dangerouslySetInnerHTML={{ __html: JSON.stringify(howToJsonLd) }}
+        dangerouslySetInnerHTML={{ __html: safeJsonLdStringify(howToJsonLd) }}
       />
       
       <main id="main-content" tabIndex={-1} className="min-h-screen bg-warmCream-50 pt-20 pb-12 pb-bottom-nav md:pb-12 px-4 sm:px-6 lg:px-8 focus:outline-none">

@@ -11,6 +11,7 @@ import {
   resolvePatchPublicationState,
   sortPostsByEffectivePublishedDate,
 } from '@/lib/blog-publication'
+import { safeJsonLdStringify, sanitizeBlogHtml } from '@/lib/safe-content'
 
 describe('blog-publication helpers', () => {
   const now = new Date('2026-12-28T12:00:00.000Z')
@@ -275,5 +276,76 @@ describe('blog-publication helpers', () => {
       { slug: 'newest-sched', createdAt: '2026-02-01T00:00:00.000Z', publishedAt: '2026-08-01T00:00:00.000Z' },
     ])
     expect(sorted.map((p) => p.slug)).toEqual(['newest-sched', 'legacy-mid', 'old-pub'])
+  })
+})
+
+describe('blog HTML sanitization and safe JSON-LD serialization', () => {
+  it('preserves safe editorial markup, links, images, and tables', () => {
+    const html =
+      '<h2>Heading</h2><p>Hello <strong>bold</strong> &amp; <em>italic</em> <a href="https://wishblooms.in/create" target="_blank">Create</a></p>' +
+      '<ul><li>Item <a href="/blog">Journal</a></li></ul>' +
+      '<blockquote><p>Quote <a href="#faq">FAQ</a></p></blockquote>' +
+      '<img src="https://res.cloudinary.com/demo/image/upload/v1/sample.jpg" alt="Sample" width="600" height="400" loading="lazy">' +
+      '<table><thead><tr><th scope="col">Col</th></tr></thead><tbody><tr><td colspan="1">Val</td></tr></tbody></table><hr><br>'
+    const clean = sanitizeBlogHtml(html)
+    expect(clean).toContain('<h2>Heading</h2>')
+    expect(clean).toContain('<strong>bold</strong>')
+    expect(clean).toContain('<em>italic</em>')
+    expect(clean).toContain('href="https://wishblooms.in/create"')
+    expect(clean).toContain('rel="noopener noreferrer"')
+    expect(clean).toContain('href="/blog"')
+    expect(clean).toContain('href="#faq"')
+    expect(clean).toContain('<img src="https://res.cloudinary.com/demo/image/upload/v1/sample.jpg" alt="Sample" width="600" height="400" loading="lazy" />')
+    expect(clean).toContain('<table>')
+    expect(clean).toContain('<hr />')
+    expect(clean).toContain('<br />')
+  })
+
+  it('strips scripts, iframes, svg, event handlers, styles, comments, and unsafe URL schemes', () => {
+    const dirty =
+      '<!-- secret --><p onclick="alert(1)" onmouseover=alert(2) style="color:red">Safe</p>' +
+      '<script>alert("xss")</script>' +
+      '<style>body{display:none}</style>' +
+      '<iframe src="https://evil.example" srcdoc="<script>alert(1)</script>"></iframe>' +
+      '<svg onload="alert(1)"><circle/></svg>' +
+      '<a href="javascript:alert(1)">bad1</a>' +
+      '<a href="&#106;avascript:alert(2)">bad2</a>' +
+      '<a href="java\tscript:alert(3)">bad3</a>' +
+      '<a href="//evil.example/x">bad4</a>' +
+      '<img src="data:text/html,<script>alert(1)</script>" onerror="alert(1)" alt="x">' +
+      '<form action="https://evil.example"><input name="pw"></form>'
+    const clean = sanitizeBlogHtml(dirty)
+    expect(clean).not.toMatch(/<script/i)
+    expect(clean).not.toContain('alert("xss")')
+    expect(clean).not.toMatch(/<style/i)
+    expect(clean).not.toContain('display:none')
+    expect(clean).not.toMatch(/<iframe/i)
+    expect(clean).not.toMatch(/<svg/i)
+    expect(clean).not.toMatch(/<form/i)
+    expect(clean).not.toMatch(/<!--/)
+    expect(clean).not.toMatch(/on(click|mouseover|load|error)/i)
+    expect(clean).not.toMatch(/style=/i)
+    expect(clean).not.toMatch(/javascript:/i)
+    expect(clean).not.toMatch(/data:text\/html/i)
+    expect(clean).not.toContain('//evil.example')
+    expect(clean).toContain('<p>Safe</p>')
+    expect(clean).toContain('<a>bad1</a>')
+  })
+
+  it('escapes HTML breakout chars and line terminators in JSON-LD while preserving parsed data', () => {
+    const payload = {
+      '@type': 'BlogPosting',
+      headline: 'Gift Guide </script><script>alert(1)</script> & More',
+      text: 'line1\u2028line2\u2029line3',
+    }
+    const serialized = safeJsonLdStringify(payload)
+    expect(serialized).not.toContain('</script>')
+    expect(serialized).not.toContain('<')
+    expect(serialized).not.toContain('>')
+    expect(serialized).not.toContain('&')
+    expect(serialized).not.toContain('\u2028')
+    expect(serialized).not.toContain('\u2029')
+    expect(serialized).toContain('\\u003c/script\\u003e')
+    expect(JSON.parse(serialized)).toEqual(payload)
   })
 })

@@ -19,21 +19,28 @@ const DEMO_HASHES = new Set(['#demo-section', '#intro-message', '#memories'])
  */
 export default function DeferredDemoSection() {
   const containerRef = useRef<HTMLDivElement | null>(null)
+  const pendingHashRef = useRef<string | null>(null)
   const [shouldLoad, setShouldLoad] = useState(false)
 
   useEffect(() => {
     if (shouldLoad || typeof window === 'undefined') return
 
     let cancelled = false
-    const triggerLoad = () => {
+    const triggerLoad = (targetHash?: string) => {
+      if (targetHash && DEMO_HASHES.has(targetHash)) {
+        pendingHashRef.current = targetHash
+      }
       if (!cancelled) {
         setShouldLoad(true)
       }
     }
 
     let rafId: number | null = null
-    if (DEMO_HASHES.has(window.location.hash) || window.scrollY > 24) {
-      rafId = window.requestAnimationFrame(triggerLoad)
+    if (DEMO_HASHES.has(window.location.hash)) {
+      pendingHashRef.current = window.location.hash
+      rafId = window.requestAnimationFrame(() => triggerLoad(window.location.hash))
+    } else if (window.scrollY > 24) {
+      rafId = window.requestAnimationFrame(() => triggerLoad())
     }
 
     const onScroll = () => {
@@ -42,13 +49,65 @@ export default function DeferredDemoSection() {
       }
     }
 
+    const onHashChange = () => {
+      triggerLoad(window.location.hash)
+    }
+
+    // Handle clicks on same-page demo anchor links even if the hash already matches
+    const onDocumentClick = (event: MouseEvent) => {
+      const target = event.target as HTMLElement | null
+      const anchor = target?.closest?.('a[href^="#"]') as HTMLAnchorElement | null
+      if (!anchor) return
+      const href = anchor.getAttribute('href')
+      if (href && DEMO_HASHES.has(href)) {
+        triggerLoad(href)
+      }
+    }
+
     window.addEventListener('scroll', onScroll, { passive: true })
-    window.addEventListener('hashchange', triggerLoad, { passive: true })
+    window.addEventListener('hashchange', onHashChange, { passive: true })
+    document.addEventListener('click', onDocumentClick, { capture: true })
     return () => {
       cancelled = true
       if (rafId !== null) window.cancelAnimationFrame(rafId)
       window.removeEventListener('scroll', onScroll)
-      window.removeEventListener('hashchange', triggerLoad)
+      window.removeEventListener('hashchange', onHashChange)
+      document.removeEventListener('click', onDocumentClick, { capture: true })
+    }
+  }, [shouldLoad])
+
+  // Once the deferred chunks mount the requested anchor target, scroll it into view.
+  useEffect(() => {
+    if (!shouldLoad || typeof document === 'undefined') return
+    const hash = pendingHashRef.current
+    if (!hash || !DEMO_HASHES.has(hash)) return
+
+    const targetId = hash.slice(1)
+    const scrollToTarget = (): boolean => {
+      const el = document.getElementById(targetId)
+      if (!el) return false
+      pendingHashRef.current = null
+      el.scrollIntoView({ behavior: 'auto', block: 'start' })
+      return true
+    }
+
+    if (scrollToTarget()) return
+
+    const root = containerRef.current ?? document.body
+    const observer = new MutationObserver(() => {
+      if (scrollToTarget()) {
+        observer.disconnect()
+      }
+    })
+    observer.observe(root, { childList: true, subtree: true })
+
+    const timer = window.setTimeout(() => {
+      observer.disconnect()
+    }, 10000)
+
+    return () => {
+      observer.disconnect()
+      window.clearTimeout(timer)
     }
   }, [shouldLoad])
 

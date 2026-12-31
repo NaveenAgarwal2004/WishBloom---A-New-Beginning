@@ -11,6 +11,7 @@ import {
   getIndependentModifiedDate,
   getPublicBlogFilter,
 } from '@/lib/blog-publication'
+import { safeJsonLdStringify, sanitizeBlogHtml } from '@/lib/safe-content'
 
 // Revalidate every 60 seconds so edits to posts show up relatively quickly
 export const revalidate = 60
@@ -166,12 +167,12 @@ export default async function BlogPostPage({ params }: { params: Promise<{ slug:
     <>
       <script
         type="application/ld+json"
-        dangerouslySetInnerHTML={{ __html: JSON.stringify(articleJsonLd) }}
+        dangerouslySetInnerHTML={{ __html: safeJsonLdStringify(articleJsonLd) }}
       />
       {post.faqSchema && (
         <script
           type="application/ld+json"
-          dangerouslySetInnerHTML={{ __html: JSON.stringify(post.faqSchema) }}
+          dangerouslySetInnerHTML={{ __html: safeJsonLdStringify(post.faqSchema) }}
         />
       )}
       <div className="min-h-screen bg-warmCream-50 relative overflow-hidden">
@@ -287,7 +288,7 @@ export default async function BlogPostPage({ params }: { params: Promise<{ slug:
                     prose-p:text-warmCream-800 prose-p:leading-relaxed 
                     prose-a:font-medium prose-a:transition-colors
                     prose-img:shadow-medium prose-img:border-4 prose-img:border-white prose-img:-rotate-1"
-                  dangerouslySetInnerHTML={{ __html: post.content }}
+                  dangerouslySetInnerHTML={{ __html: sanitizeBlogHtml(post.content) }}
                 />
 
                 {/* FAQ Section */}

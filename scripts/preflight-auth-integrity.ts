@@ -17,7 +17,10 @@ import { parseMongoConnectionString } from '../lib/mongodb-config'
 import {
   BINARY_COLLATION,
   DEFAULT_AUTH_COLLECTIONS,
+  OAUTH_USERS_COLLECTION,
+  OAUTH_USERS_EMAIL_UNIQUE_INDEX_NAME,
   isValidAccountsProviderUniqueIndex,
+  isValidEmailUniqueIndex,
   type AccountsIndexSpec,
 } from '../lib/auth-mongodb-adapter'
 
@@ -58,14 +61,7 @@ function isSimpleOrDefaultCollation(collation?: Record<string, unknown>): boolea
 }
 
 function isValidUsersEmailUniqueIndex(idx: AccountsIndexSpec): boolean {
-  if (idx.unique !== true || idx.sparse === true || idx.hidden === true) return false
-  if (idx.expireAfterSeconds !== undefined) return false
-  if (idx.partialFilterExpression && Object.keys(idx.partialFilterExpression).length > 0) return false
-  if (!isSimpleOrDefaultCollation(idx.collation)) return false
-  const key = idx.key
-  if (!key || typeof key !== 'object') return false
-  const names = Object.keys(key)
-  return names.length === 1 && names[0] === 'email' && key.email === 1
+  return isValidEmailUniqueIndex(idx)
 }
 
 function isValidUniqueUrlIndex(idx: AccountsIndexSpec): boolean {
@@ -117,6 +113,7 @@ export interface CollectionAudit {
   databaseLabel: 'URI_PATH_DB' | 'DB_NAME' | 'DRIVER_DEFAULT_TEST'
   inspectionError: SanitizedDbError | null
   usersCount: number
+  oauthUsersCount: number
   accountsCount: number
   sessionsCount: number
   duplicateAccountGroups: number
@@ -126,10 +123,14 @@ export interface CollectionAudit {
   orphanAccountDocs: number
   missingProviderOrAccountIdDocs: number
   duplicateUserEmailGroups: number
+  duplicateOauthUserEmailGroups: number
+  crossCollectionEmailOverlapGroups: number
+  crossCollectionObjectIdCollisions: number
   accountsCollectionCollationBinary: boolean | null
   accountsUniqueIndexPresent: boolean
   accountsUniqueIndexValid: boolean
   usersEmailUniqueIndexValid: boolean
+  oauthUsersEmailUniqueIndexValid: boolean
   wishbloomIdempotencyIndexValid: boolean
   wishbloomUniqueUrlIndexValid: boolean
   draftCreationIdIndexValid: boolean
@@ -153,6 +154,7 @@ export function evaluatePreflightReadiness(params: {
       legacyTestAudit &&
       (legacyTestAudit.inspectionError !== null ||
         legacyTestAudit.usersCount > 0 ||
+        legacyTestAudit.oauthUsersCount > 0 ||
         legacyTestAudit.accountsCount > 0 ||
         legacyTestAudit.sessionsCount > 0)
   )
@@ -168,7 +170,9 @@ export function evaluatePreflightReadiness(params: {
         a.stringHexAccountUserIds === 0 &&
         a.malformedAccountUserIds === 0 &&
         a.orphanAccountDocs === 0 &&
-        a.missingProviderOrAccountIdDocs === 0
+        a.missingProviderOrAccountIdDocs === 0 &&
+        a.duplicateOauthUserEmailGroups === 0 &&
+        a.crossCollectionObjectIdCollisions === 0
     )
 
   const readyForDeployment =
@@ -179,7 +183,10 @@ export function evaluatePreflightReadiness(params: {
       (a) =>
         a.accountsUniqueIndexValid &&
         a.usersEmailUniqueIndexValid &&
+        a.oauthUsersEmailUniqueIndexValid &&
         a.duplicateUserEmailGroups === 0 &&
+        a.duplicateOauthUserEmailGroups === 0 &&
+        a.crossCollectionObjectIdCollisions === 0 &&
         a.wishbloomIdempotencyIndexValid &&
         a.wishbloomUniqueUrlIndexValid &&
         a.draftCreationIdIndexValid &&
@@ -203,6 +210,7 @@ async function inspectDatabase(
     databaseLabel,
     inspectionError: null,
     usersCount: 0,
+    oauthUsersCount: 0,
     accountsCount: 0,
     sessionsCount: 0,
     duplicateAccountGroups: 0,
@@ -212,10 +220,14 @@ async function inspectDatabase(
     orphanAccountDocs: 0,
     missingProviderOrAccountIdDocs: 0,
     duplicateUserEmailGroups: 0,
+    duplicateOauthUserEmailGroups: 0,
+    crossCollectionEmailOverlapGroups: 0,
+    crossCollectionObjectIdCollisions: 0,
     accountsCollectionCollationBinary: null,
     accountsUniqueIndexPresent: false,
     accountsUniqueIndexValid: false,
     usersEmailUniqueIndexValid: false,
+    oauthUsersEmailUniqueIndexValid: false,
     wishbloomIdempotencyIndexValid: false,
     wishbloomUniqueUrlIndexValid: false,
     draftCreationIdIndexValid: false,
@@ -231,11 +243,22 @@ async function inspectDatabase(
     const existingCols = new Set(colInfos.map((c) => c.name))
 
     const usersCol = db.collection(DEFAULT_AUTH_COLLECTIONS.Users)
+    const oauthUsersCol = db.collection(OAUTH_USERS_COLLECTION)
     const accountsCol = db.collection(DEFAULT_AUTH_COLLECTIONS.Accounts)
     const sessionsCol = db.collection(DEFAULT_AUTH_COLLECTIONS.Sessions)
+    // In target DB, accounts resolve to `oauth_users`; in legacy `test` DB, accounts resolve to `users`.
+    const accountOwnerColName =
+      databaseLabel === 'DRIVER_DEFAULT_TEST'
+        ? DEFAULT_AUTH_COLLECTIONS.Users
+        : OAUTH_USERS_COLLECTION
+    const accountOwnerCol =
+      databaseLabel === 'DRIVER_DEFAULT_TEST' ? usersCol : oauthUsersCol
 
     const usersCount = existingCols.has(DEFAULT_AUTH_COLLECTIONS.Users)
       ? await usersCol.countDocuments({}, { readPreference: 'primary' })
+      : 0
+    const oauthUsersCount = existingCols.has(OAUTH_USERS_COLLECTION)
+      ? await oauthUsersCol.countDocuments({}, { readPreference: 'primary' })
       : 0
     const accountsCount = existingCols.has(DEFAULT_AUTH_COLLECTIONS.Accounts)
       ? await accountsCol.countDocuments({}, { readPreference: 'primary' })
@@ -329,9 +352,9 @@ async function inspectDatabase(
         const hex = rawUserId.toHexString()
         let exists = userIdExistsCache.get(hex)
         if (exists === undefined) {
-          exists = existingCols.has(DEFAULT_AUTH_COLLECTIONS.Users)
+          exists = existingCols.has(accountOwnerColName)
             ? Boolean(
-                await usersCol.findOne(
+                await accountOwnerCol.findOne(
                   { _id: rawUserId },
                   { projection: { _id: 1 }, readPreference: 'primary' }
                 )
@@ -363,6 +386,48 @@ async function inspectDatabase(
         )
         .toArray()
       duplicateUserEmailGroups = emailDupAgg[0]?.count ?? 0
+    }
+
+    let duplicateOauthUserEmailGroups = 0
+    let oauthUsersEmailUniqueIndexValid = false
+    if (existingCols.has(OAUTH_USERS_COLLECTION)) {
+      const oauthIndexes = (await oauthUsersCol.indexes()) as AccountsIndexSpec[]
+      oauthUsersEmailUniqueIndexValid = oauthIndexes.some((idx) =>
+        isValidEmailUniqueIndex(idx, OAUTH_USERS_EMAIL_UNIQUE_INDEX_NAME)
+      )
+      const oauthDupAgg = await oauthUsersCol
+        .aggregate<{ count: number }>(
+          [
+            { $group: { _id: { $toLower: '$email' }, count: { $sum: 1 } } },
+            { $match: { count: { $gt: 1 } } },
+            { $count: 'count' },
+          ],
+          { collation: BINARY_COLLATION, readPreference: 'primary' }
+        )
+        .toArray()
+      duplicateOauthUserEmailGroups = oauthDupAgg[0]?.count ?? 0
+    }
+
+    let crossCollectionEmailOverlapGroups = 0
+    let crossCollectionObjectIdCollisions = 0
+    if (existingCols.has(DEFAULT_AUTH_COLLECTIONS.Users) && existingCols.has(OAUTH_USERS_COLLECTION)) {
+      const credRows = await usersCol
+        .find({}, { projection: { _id: 1, email: 1 }, readPreference: 'primary' })
+        .toArray()
+      const credIds = new Set(credRows.map((u) => String(u._id)))
+      const credEmails = new Set(
+        credRows
+          .map((u) => (typeof u.email === 'string' ? u.email.trim().toLowerCase() : ''))
+          .filter(Boolean)
+      )
+      const oauthRows = await oauthUsersCol
+        .find({}, { projection: { _id: 1, email: 1 }, readPreference: 'primary' })
+        .toArray()
+      for (const ou of oauthRows) {
+        if (credIds.has(String(ou._id))) crossCollectionObjectIdCollisions += 1
+        const em = typeof ou.email === 'string' ? ou.email.trim().toLowerCase() : ''
+        if (em && credEmails.has(em)) crossCollectionEmailOverlapGroups += 1
+      }
     }
 
     let wishbloomIdempotencyIndexValid = false
@@ -413,6 +478,7 @@ async function inspectDatabase(
       databaseLabel,
       inspectionError: null,
       usersCount,
+      oauthUsersCount,
       accountsCount,
       sessionsCount,
       duplicateAccountGroups,
@@ -422,10 +488,14 @@ async function inspectDatabase(
       orphanAccountDocs,
       missingProviderOrAccountIdDocs,
       duplicateUserEmailGroups,
+      duplicateOauthUserEmailGroups,
+      crossCollectionEmailOverlapGroups,
+      crossCollectionObjectIdCollisions,
       accountsCollectionCollationBinary,
       accountsUniqueIndexPresent,
       accountsUniqueIndexValid,
       usersEmailUniqueIndexValid,
+      oauthUsersEmailUniqueIndexValid,
       wishbloomIdempotencyIndexValid,
       wishbloomUniqueUrlIndexValid,
       draftCreationIdIndexValid,
@@ -464,11 +534,9 @@ async function runPreflight(): Promise<void> {
     seen.add(configuredDbName)
     targets.push({ dbName: configuredDbName, label: 'DB_NAME' })
   }
-  // Inspect legacy driver-default `test` database whenever historical configuration
-  // could have split auth collections away from DB_NAME.
-  const shouldInspectLegacyTest =
-    !seen.has('test') &&
-    (!databaseSelectionResolved || process.env.PREFLIGHT_CHECK_LEGACY_TEST === 'true')
+  // Always inspect legacy driver-default `test` database explicitly whenever DB_NAME !== 'test'
+  // so split-database occupancy is never silently skipped.
+  const shouldInspectLegacyTest = !seen.has('test')
   if (shouldInspectLegacyTest) {
     seen.add('test')
     targets.push({ dbName: 'test', label: 'DRIVER_DEFAULT_TEST' })

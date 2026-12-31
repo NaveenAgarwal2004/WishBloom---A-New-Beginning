@@ -53,8 +53,23 @@ export const DEFAULT_AUTH_COLLECTIONS = {
   VerificationTokens: 'verification_tokens',
 } as const
 
+/**
+ * Isolated collection storing Google OAuth adapter user records inside DB_NAME,
+ * keeping OAuth identities strictly separated from credentials users in `users`.
+ * Preserves original ObjectIds so legacy WishBloom attribution and ADMIN_OWNER_KEYS remain valid.
+ */
+export const OAUTH_USERS_COLLECTION = 'oauth_users' as const
+
+export const WISHBLOOM_AUTH_COLLECTIONS = {
+  ...DEFAULT_AUTH_COLLECTIONS,
+  Users: OAUTH_USERS_COLLECTION,
+} as const
+
 export const ACCOUNTS_PROVIDER_UNIQUE_INDEX_NAME =
   'accounts_provider_providerAccountId_unique'
+
+export const OAUTH_USERS_EMAIL_UNIQUE_INDEX_NAME =
+  'oauth_users_email_unique'
 
 export const BINARY_COLLATION = { locale: 'simple' } as const
 
@@ -153,6 +168,28 @@ export function isValidAccountsProviderUniqueIndex(idx: AccountsIndexSpec): bool
     key.provider === 1 &&
     key.providerAccountId === 1
   )
+}
+
+/**
+ * Strictly validate a unique single-key `{ email: 1 }` index with default/binary collation.
+ */
+export function isValidEmailUniqueIndex(
+  idx: AccountsIndexSpec,
+  expectedName?: string
+): boolean {
+  if (!idx || typeof idx !== 'object') return false
+  if (expectedName && idx.name !== expectedName) return false
+  if (idx.unique !== true) return false
+  if (idx.sparse === true || idx.hidden === true) return false
+  if (idx.expireAfterSeconds !== undefined) return false
+  if (!hasCompatibleBinaryCollation(idx.collation)) return false
+  if (idx.partialFilterExpression && Object.keys(idx.partialFilterExpression).length > 0) {
+    return false
+  }
+  const key = idx.key
+  if (!key || typeof key !== 'object') return false
+  const keyNames = Object.keys(key)
+  return keyNames.length === 1 && keyNames[0] === 'email' && key.email === 1
 }
 
 function isDuplicateKeyError(error: unknown): boolean {

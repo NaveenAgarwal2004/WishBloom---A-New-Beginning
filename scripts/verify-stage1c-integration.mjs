@@ -37,6 +37,7 @@ const KNOWN_DISPOSABLE_COLLECTIONS = new Set([
   'wishblooms',
   'drafts',
   'users',
+  'oauth_users',
   'authsessions',
   'emailquotas',
   'accounts',
@@ -1198,8 +1199,14 @@ async function main() {
       AccountBindingConflictError,
       AccountIndexUnavailableError,
       InvalidAccountReferenceError,
+      OAUTH_USERS_COLLECTION,
+      OAUTH_USERS_EMAIL_UNIQUE_INDEX_NAME,
+      WISHBLOOM_AUTH_COLLECTIONS,
       WishBloomMongoDBAdapter,
     } = require(path.join(REPO, 'lib', 'auth-mongodb-adapter.ts'))
+    const { runLegacyOAuthMigration } = require(
+      path.join(REPO, 'scripts', 'migrate-legacy-oauth-identities.ts')
+    )
     const { resolveVerifiedMongoDbName } = require(path.join(REPO, 'lib', 'mongodb-config.ts'))
 
     const resolvedCheck = resolveVerifiedMongoDbName({ uri: directMongoUri, configuredDbName: dbName })
@@ -1572,19 +1579,29 @@ async function main() {
       updatedAt: mainBlogUpdated,
     })
 
-    // Seed isolated legacy source DB
+    // Seed isolated legacy source DB: 2 clean Google users (1 with 2 providerAccountIds),
+    // 1 overlapping-email Google user (shares email with credOverlapEmail in `users`),
+    // plus a separate ObjectId-collision check first before removing the colliding doc.
+    const oauthUsersCol = db.collection(OAUTH_USERS_COLLECTION)
+    const oauthAdapter = WishBloomMongoDBAdapter(Promise.resolve(mongoClient), {
+      databaseName: dbName,
+      collections: WISHBLOOM_AUTH_COLLECTIONS,
+    })
+    const gClean1Sub = `rehearsal-sub-1-${Date.now()}`
+    const gClean2SubA = `rehearsal-sub-2a-${Date.now()}`
+    const gClean2SubB = `rehearsal-sub-2b-${Date.now()}`
+    const gOverlapSub = `rehearsal-sub-ov-${Date.now()}`
+
     await legacySrcDb.collection('users').insertMany([
       { _id: gClean1Id, name: 'Google Clean 1', email: `gclean1-${Date.now()}@example.com`, image: null, emailVerified: null },
       { _id: gClean2Id, name: 'Google Clean 2 Multi', email: `gclean2-${Date.now()}@example.com`, image: null, emailVerified: null },
       { _id: gOverlapId, name: 'Google Overlap', email: credOverlapEmail, image: null, emailVerified: null },
-      { _id: credCollideId, name: 'Google Collide', email: `gcollide-${Date.now()}@example.com`, image: null, emailVerified: null },
     ])
     await legacySrcDb.collection('accounts').insertMany([
-      { _id: new ObjectId(), userId: gClean1Id, type: 'oauth', provider: 'google', providerAccountId: `rehearsal-sub-1-${Date.now()}` },
-      { _id: new ObjectId(), userId: gClean2Id, type: 'oauth', provider: 'google', providerAccountId: `rehearsal-sub-2a-${Date.now()}` },
-      { _id: new ObjectId(), userId: gClean2Id, type: 'oauth', provider: 'google', providerAccountId: `rehearsal-sub-2b-${Date.now()}` },
-      { _id: new ObjectId(), userId: gOverlapId, type: 'oauth', provider: 'google', providerAccountId: `rehearsal-sub-ov-${Date.now()}` },
-      { _id: new ObjectId(), userId: credCollideId, type: 'oauth', provider: 'google', providerAccountId: `rehearsal-sub-col-${Date.now()}` },
+      { _id: new ObjectId(), userId: gClean1Id, type: 'oauth', provider: 'google', providerAccountId: gClean1Sub },
+      { _id: new ObjectId(), userId: gClean2Id, type: 'oauth', provider: 'google', providerAccountId: gClean2SubA },
+      { _id: new ObjectId(), userId: gClean2Id, type: 'oauth', provider: 'google', providerAccountId: gClean2SubB },
+      { _id: new ObjectId(), userId: gOverlapId, type: 'oauth', provider: 'google', providerAccountId: gOverlapSub },
     ])
     await legacySrcDb.collection('blogposts').insertOne({
       _id: new ObjectId(),
@@ -1598,133 +1615,171 @@ async function main() {
       updatedAt: new Date('2026-08-02T10:00:00.000Z'),
     })
 
-    // Helper: idempotent, conflict-quarantining migration (preserves IDs, never merges by email, never overwrites newer blog)
-    const runRehearsalMigration = async ({ interruptAfterUsers = Infinity } = {}) => {
-      const quarantinedUsers = []
-      const quarantinedAccounts = []
-      const skippedBlogs = []
-      const srcUsers = await legacySrcDb.collection('users').find({}).toArray()
-      const srcAccounts = await legacySrcDb.collection('accounts').find({}).toArray()
-      const srcBlogs = await legacySrcDb.collection('blogposts').find({}).toArray()
-      const migratedUserIds = new Set()
-
-      let insertedUsers = 0
-      for (const u of srcUsers) {
-        if (insertedUsers >= interruptAfterUsers) {
-          throw new Error('SIMULATED_INTERRUPTION')
-        }
-        const existingById = await usersCol.findOne({ _id: u._id })
-        if (existingById) {
-          if (String(existingById.email).toLowerCase() === String(u.email).toLowerCase()) {
-            migratedUserIds.add(u._id.toHexString()) // idempotent replay
-          } else {
-            quarantinedUsers.push({ reason: 'objectid_collision', id: u._id.toHexString() })
-          }
-          continue
-        }
-        const existingByEmail = await usersCol.findOne({ email: String(u.email).trim().toLowerCase() })
-        if (existingByEmail) {
-          quarantinedUsers.push({ reason: 'email_overlap', id: u._id.toHexString() })
-          continue
-        }
-        await usersCol.insertOne(u)
-        migratedUserIds.add(u._id.toHexString())
-        insertedUsers++
-      }
-
-      for (const a of srcAccounts) {
-        const uidHex = a.userId instanceof ObjectId ? a.userId.toHexString() : null
-        if (!uidHex || !migratedUserIds.has(uidHex)) {
-          quarantinedAccounts.push({ reason: 'owner_quarantined_or_missing', providerAccountId: a.providerAccountId })
-          continue
-        }
-        const existsAcct = await accountsCol.findOne(
-          { provider: a.provider, providerAccountId: a.providerAccountId },
-          { collation: BINARY_COLLATION }
-        )
-        if (!existsAcct) {
-          await accountsCol.insertOne(a)
-        }
-      }
-
-      for (const b of srcBlogs) {
-        const existingBlog = await db.collection('blogposts').findOne({ slug: b.slug })
-        if (existingBlog) {
-          skippedBlogs.push({ slug: b.slug, reason: 'slug_exists_preserve_authoritative' })
-          continue
-        }
-        await db.collection('blogposts').insertOne(b)
-      }
-
-      return { migratedUserIds, quarantinedUsers, quarantinedAccounts, skippedBlogs }
-    }
-
-    // Pre-migration snapshot for rollback test
+    // Snapshot pre-cutover target state
     const snapshotUsers = await usersCol.find({}).toArray()
+    const snapshotOauthUsers = await oauthUsersCol.find({}).toArray()
     const snapshotAccounts = await accountsCol.find({}).toArray()
 
-    // 1) Simulated interruption mid-migration after 1 user, then resume/recover
+    // 1) Dry-run default performs ZERO writes and produces a balanced manifest
+    const dryManifest = await runLegacyOAuthMigration({
+      client: mongoClient,
+      sourceDbName: legacySrcDbName,
+      targetDbName: dbName,
+      apply: false,
+    })
+    assert(dryManifest.mode === 'dry-run', 'expected dry-run mode')
+    assert(dryManifest.manifestBalanced === true, 'dry-run manifest must balance')
+    assert(dryManifest.safeToApply === true, 'dry-run should be safeToApply with separate oauth_users')
+    assert(dryManifest.isolatedCrossCollectionEmailOverlaps === 1, 'expected 1 isolated email overlap')
+    assert(dryManifest.sourceMultiAccountUsers === 1, 'expected 1 multi-account user')
+    assert(dryManifest.usersPlannedOrInserted === 3, 'all 3 Google users including overlap must migrate to oauth_users')
+    assert(dryManifest.accountsPlannedOrInserted === 4, 'all 4 Google accounts must migrate')
+    assert(dryManifest.blogpostsSkippedAuthoritative === 1, 'stale legacy blog must be skipped')
+    assert(!JSON.stringify(dryManifest).includes(credOverlapEmail), 'manifest must never leak email')
+    assert((await oauthUsersCol.countDocuments({})) === snapshotOauthUsers.length, 'dry-run mutated oauth_users')
+
+    // 2) Missing oauth_users unique index fails closed before writing
+    await oauthUsersCol.dropIndex(OAUTH_USERS_EMAIL_UNIQUE_INDEX_NAME)
+    let missingOauthIdxRejected = false
+    try {
+      await runLegacyOAuthMigration({
+        client: mongoClient,
+        sourceDbName: legacySrcDbName,
+        targetDbName: dbName,
+        apply: true,
+        expectedTargetDb: dbName,
+      })
+    } catch {
+      missingOauthIdxRejected = true
+    }
+    assert(missingOauthIdxRejected, 'apply must abort when oauth_users unique email index is missing')
+    await oauthUsersCol.createIndex(
+      { email: 1 },
+      { unique: true, name: OAUTH_USERS_EMAIL_UNIQUE_INDEX_NAME, collation: BINARY_COLLATION }
+    )
+
+    // 3) Cross-collection ObjectId collision blocks apply (zero writes)
+    await legacySrcDb.collection('users').insertOne({
+      _id: credCollideId,
+      name: 'Google Collide',
+      email: `gcollide-${Date.now()}@example.com`,
+      image: null,
+      emailVerified: null,
+    })
+    const collideManifest = await runLegacyOAuthMigration({
+      client: mongoClient,
+      sourceDbName: legacySrcDbName,
+      targetDbName: dbName,
+      apply: false,
+    })
+    assert(collideManifest.validationErrors.crossCollectionObjectIdCollisions === 1, 'ObjectId collision not detected')
+    assert(collideManifest.safeToApply === false, 'ObjectId collision must block safeToApply')
+    let collideApplyRejected = false
+    try {
+      await runLegacyOAuthMigration({
+        client: mongoClient,
+        sourceDbName: legacySrcDbName,
+        targetDbName: dbName,
+        apply: true,
+        expectedTargetDb: dbName,
+      })
+    } catch {
+      collideApplyRejected = true
+    }
+    assert(collideApplyRejected, 'apply must abort on ObjectId collision')
+    await legacySrcDb.collection('users').deleteOne({ _id: credCollideId })
+
+    // 4) Interrupted execution mid-run -> safe retry converges with zero duplicates
     let interrupted = false
     try {
-      await runRehearsalMigration({ interruptAfterUsers: 1 })
+      await runLegacyOAuthMigration({
+        client: mongoClient,
+        sourceDbName: legacySrcDbName,
+        targetDbName: dbName,
+        apply: true,
+        expectedTargetDb: dbName,
+        interruptAfterInserts: 2,
+      })
     } catch (e) {
-      interrupted = e.message === 'SIMULATED_INTERRUPTION'
+      interrupted = e instanceof Error && e.message === 'SIMULATED_MIGRATION_INTERRUPTION'
     }
-    assert(interrupted, 'expected simulated interruption')
-    const run1 = await runRehearsalMigration()
-    assert(run1.migratedUserIds.size === 2, `expected 2 non-conflicting Google users migrated, got ${run1.migratedUserIds.size}`)
-    assert(run1.quarantinedUsers.length === 2, `expected 2 quarantined users (overlap + collision), got ${run1.quarantinedUsers.length}`)
-    assert(run1.quarantinedAccounts.length === 2, `expected 2 quarantined accounts, got ${run1.quarantinedAccounts.length}`)
-    assert(run1.skippedBlogs.length === 1, 'stale legacy blog must be skipped, never overwrite authoritative post')
+    assert(interrupted, 'expected simulated mid-migration interruption')
 
-    // Multi-account user (2 distinct Google providerAccountIds) migrated cleanly with exact original _id
-    assert((await accountsCol.countDocuments({ userId: gClean2Id })) === 2, 'multi-account Google user must keep both accounts')
-    assert((await usersCol.findOne({ _id: gClean1Id })) !== null, 'original _id must be preserved')
-    // Real adapter resolves BOTH linked Google providerAccountIds to gClean2Id and rejects quarantined overlaps/collisions
-    const srcMultiAccts = await legacySrcDb.collection('accounts').find({ userId: gClean2Id }).toArray()
-    for (const ma of srcMultiAccts) {
-      const resolved = await adapter.getUserByAccount({ provider: 'google', providerAccountId: ma.providerAccountId })
-      assert(resolved?.id === gClean2Id.toHexString(), 'adapter failed to resolve migrated multi-account Google user')
-    }
-    const quarantinedSrcAccts = await legacySrcDb.collection('accounts').find({ userId: { $in: [gOverlapId, credCollideId] } }).toArray()
-    for (const qa of quarantinedSrcAccts) {
-      const resolved = await adapter.getUserByAccount({ provider: 'google', providerAccountId: qa.providerAccountId })
-      assert(resolved === null, 'quarantined account must not resolve in target DB')
-    }
-    // Overlapping/colliding accounts NOT merged into credentials users
-    assert((await accountsCol.countDocuments({ userId: credOverlapId })) === 0, 'overlap must never link to credentials user')
-    assert((await accountsCol.countDocuments({ userId: credCollideId })) === 0, 'collision must never link to colliding credentials user')
-    // Blog authoritative record completely preserved
+    const applyManifest = await runLegacyOAuthMigration({
+      client: mongoClient,
+      sourceDbName: legacySrcDbName,
+      targetDbName: dbName,
+      apply: true,
+      expectedTargetDb: dbName,
+    })
+    assert(applyManifest.manifestBalanced === true && applyManifest.safeToApply === true, 'apply manifest invalid')
+    assert(applyManifest.usersAlreadyPresentIdempotent === 2, 'resume should detect 2 already-inserted users')
+    assert(applyManifest.usersPlannedOrInserted === 1, 'resume should insert remaining 1 user')
+    assert(applyManifest.accountsPlannedOrInserted === 4, 'resume should insert all 4 accounts')
+
+    // 5) Repeat full run -> zero duplicates
+    const repeatManifest = await runLegacyOAuthMigration({
+      client: mongoClient,
+      sourceDbName: legacySrcDbName,
+      targetDbName: dbName,
+      apply: true,
+      expectedTargetDb: dbName,
+    })
+    assert(repeatManifest.usersPlannedOrInserted === 0 && repeatManifest.usersAlreadyPresentIdempotent === 3, 'repeat users not idempotent')
+    assert(repeatManifest.accountsPlannedOrInserted === 0 && repeatManifest.accountsAlreadyPresentIdempotent === 4, 'repeat accounts not idempotent')
+    assert((await oauthUsersCol.countDocuments({})) === snapshotOauthUsers.length + 3, 'oauth_users duplicate detected')
+    assert((await accountsCol.countDocuments({})) === snapshotAccounts.length + 4, 'accounts duplicate detected')
+
+    // 6) Real oauthAdapter resolves ALL 4 bindings (incl. multi-account & overlapping email) with original _ids
+    assert((await oauthAdapter.getUserByAccount({ provider: 'google', providerAccountId: gClean1Sub }))?.id === gClean1Id.toHexString(), 'clean1 lookup failed')
+    assert((await oauthAdapter.getUserByAccount({ provider: 'google', providerAccountId: gClean2SubA }))?.id === gClean2Id.toHexString(), 'multi A lookup failed')
+    assert((await oauthAdapter.getUserByAccount({ provider: 'google', providerAccountId: gClean2SubB }))?.id === gClean2Id.toHexString(), 'multi B lookup failed')
+    assert((await oauthAdapter.getUserByAccount({ provider: 'google', providerAccountId: gOverlapSub }))?.id === gOverlapId.toHexString(), 'overlapping Google identity lost')
+    // Overlapping credentials user stays completely isolated in `users` with zero accounts linked
+    assert((await usersCol.findOne({ _id: credOverlapId }))?.email === credOverlapEmail, 'credentials user altered')
+    assert((await accountsCol.countDocuments({ userId: credOverlapId })) === 0, 'account leaked onto credentials user')
+    // Legacy source DB completely untouched
+    assert((await legacySrcDb.collection('users').countDocuments({})) === 3, 'legacy source users altered')
+    assert((await legacySrcDb.collection('accounts').countDocuments({})) === 4, 'legacy source accounts altered')
+    assert((await legacySrcDb.collection('blogposts').countDocuments({})) === 1, 'legacy source blogposts altered')
+    // Authoritative blog post intact
     const finalBlog = await db.collection('blogposts').findOne({ slug: blogSlug })
     assert(finalBlog.title === 'Authoritative Main Blog', 'blog title overwritten')
     assert(finalBlog.publishedAt.toISOString() === mainBlogPubAt.toISOString(), 'blog publishedAt changed')
     assert(finalBlog.content.includes('Authoritative newer longer'), 'blog content overwritten')
 
-    // 2) Repeat migration -> zero duplicates
-    const usersCountAfterRun1 = await usersCol.countDocuments({})
-    const accountsCountAfterRun1 = await accountsCol.countDocuments({})
-    const blogsCountAfterRun1 = await db.collection('blogposts').countDocuments({})
-    const run2 = await runRehearsalMigration()
-    assert((await usersCol.countDocuments({})) === usersCountAfterRun1, 'repeat migration duplicated users')
-    assert((await accountsCol.countDocuments({})) === accountsCountAfterRun1, 'repeat migration duplicated accounts')
-    assert((await db.collection('blogposts').countDocuments({})) === blogsCountAfterRun1, 'repeat migration duplicated blogposts')
-    assert(run2.migratedUserIds.size === 2, 'repeat migration idempotency mismatch')
-
-    // 3) Rollback from pre-migration snapshot restores exact pre-cutover state
-    await usersCol.deleteMany({})
+    // 7) Rollback restores pre-cutover auth collections WITHOUT losing post-cutover WishBloom writes
+    const postCutoverWbId = new ObjectId()
+    await db.collection('wishblooms').insertOne({
+      _id: postCutoverWbId,
+      recipientName: 'Post Cutover Gift',
+      introMessage: 'Must survive rollback.',
+      uniqueUrl: `post-cutover-${Date.now()}`,
+      createdBy: { id: 'anon', name: 'Guest', contributionCount: 1 },
+      contributors: [],
+      memories: [],
+      messages: [],
+      celebrationWishPhrases: [],
+      createdDate: new Date(),
+      viewCount: 0,
+      isArchived: false,
+    })
+    await oauthUsersCol.deleteMany({})
     await accountsCol.deleteMany({})
-    if (snapshotUsers.length) await usersCol.insertMany(snapshotUsers)
+    if (snapshotOauthUsers.length) await oauthUsersCol.insertMany(snapshotOauthUsers)
     if (snapshotAccounts.length) await accountsCol.insertMany(snapshotAccounts)
-    assert((await usersCol.findOne({ _id: gClean1Id })) === null, 'rollback did not restore users')
-    assert((await accountsCol.countDocuments({ userId: gClean2Id })) === 0, 'rollback did not restore accounts')
+    assert((await oauthUsersCol.findOne({ _id: gClean1Id })) === null, 'rollback did not revert oauth_users')
+    assert((await accountsCol.countDocuments({ userId: gClean2Id })) === 0, 'rollback did not revert accounts')
+    assert((await db.collection('wishblooms').findOne({ _id: postCutoverWbId })) !== null, 'rollback lost post-cutover WishBloom')
+    assert((await usersCol.countDocuments({})) === snapshotUsers.length, 'credentials users altered during rollback')
 
-    // Cleanup Task 2/3 rehearsal artifacts
+    // Cleanup Task 2/3/4 rehearsal artifacts
     await legacySrcDb.dropDatabase().catch(() => {})
-    await db.collection('wishblooms').deleteMany({ _id: { $in: [preWbWishBloomId, ownLegacyWbId] } })
+    await db.collection('wishblooms').deleteMany({ _id: { $in: [preWbWishBloomId, ownLegacyWbId, postCutoverWbId] } })
     await db.collection('drafts').deleteMany({ _id: { $in: [preWbDraftId, preWbAmbigDraftId, ownLegacyDraftId] } })
     await db.collection('blogposts').deleteOne({ slug: blogSlug })
     await usersCol.deleteMany({ email: { $in: [credOverlapEmail, credCollideEmail, legProbeEmail] } })
-    console.log('✅ Legacy pre-WB-001 ownership compatibility & split-DB migration rehearsal (multi-account, overlap quarantine, ObjectId collision, stale blog preservation, interruption recovery, idempotency, rollback) PASSED')
+    console.log('✅ Separate oauth_users migration utility rehearsal (dry-run, index guard, ObjectId collision abort, all Google identities incl. overlap & multi-account, interruption recovery, idempotency, blog preservation, legacy DB intact, rollback preserving post-cutover writes) PASSED')
   } finally {
     await stopProcess(nextServer)
     await proxy.close()

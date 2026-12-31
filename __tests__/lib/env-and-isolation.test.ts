@@ -437,6 +437,8 @@ describe('WB-001 CI Stabilization: Optional Env Validation & DB Isolation', () =
         AccountBindingConflictError,
         AccountIndexUnavailableError,
         InvalidAccountReferenceError,
+        OAUTH_USERS_COLLECTION,
+        WISHBLOOM_AUTH_COLLECTIONS,
         WishBloomMongoDBAdapter,
       } = await import('@/lib/auth-mongodb-adapter')
       const { evaluatePreflightReadiness, sanitizeDbError } = await import(
@@ -750,11 +752,17 @@ describe('WB-001 CI Stabilization: Optional Env Validation & DB Isolation', () =
       ).rejects.toBeInstanceOf(InvalidAccountReferenceError)
       getRows('accounts').pop()
 
-      // Preflight readiness: unresolved DB selection, string-hex userId, and legacy test DB block rollout
+      // Preflight readiness: unresolved DB selection, string-hex userId, missing oauth_users index,
+      // cross-collection ObjectId collision, and legacy test DB block rollout.
+      // Cross-collection email overlap between isolated `users` and `oauth_users` is allowed.
+      expect(WISHBLOOM_AUTH_COLLECTIONS.Users).toBe(OAUTH_USERS_COLLECTION)
+      expect(OAUTH_USERS_COLLECTION).toBe('oauth_users')
+
       const cleanAudit = {
         databaseLabel: 'DB_NAME' as const,
         inspectionError: null,
         usersCount: 1,
+        oauthUsersCount: 1,
         accountsCount: 1,
         sessionsCount: 0,
         duplicateAccountGroups: 0,
@@ -764,10 +772,14 @@ describe('WB-001 CI Stabilization: Optional Env Validation & DB Isolation', () =
         orphanAccountDocs: 0,
         missingProviderOrAccountIdDocs: 0,
         duplicateUserEmailGroups: 0,
+        duplicateOauthUserEmailGroups: 0,
+        crossCollectionEmailOverlapGroups: 5,
+        crossCollectionObjectIdCollisions: 0,
         accountsCollectionCollationBinary: true,
         accountsUniqueIndexPresent: true,
         accountsUniqueIndexValid: true,
         usersEmailUniqueIndexValid: true,
+        oauthUsersEmailUniqueIndexValid: true,
         wishbloomIdempotencyIndexValid: true,
         wishbloomUniqueUrlIndexValid: true,
         draftCreationIdIndexValid: true,
@@ -787,6 +799,20 @@ describe('WB-001 CI Stabilization: Optional Env Validation & DB Isolation', () =
           configuredDbNameIsTest: false,
           audits: [{ ...cleanAudit, stringHexAccountUserIds: 1 }],
         }).safeToProvisionAccountsUniqueIndex
+      ).toBe(false)
+      expect(
+        evaluatePreflightReadiness({
+          databaseSelectionResolved: true,
+          configuredDbNameIsTest: false,
+          audits: [{ ...cleanAudit, crossCollectionObjectIdCollisions: 1 }],
+        }).safeToProvisionAccountsUniqueIndex
+      ).toBe(false)
+      expect(
+        evaluatePreflightReadiness({
+          databaseSelectionResolved: true,
+          configuredDbNameIsTest: false,
+          audits: [{ ...cleanAudit, oauthUsersEmailUniqueIndexValid: false }],
+        }).readyForDeployment
       ).toBe(false)
       expect(
         evaluatePreflightReadiness({

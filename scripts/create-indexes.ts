@@ -18,7 +18,9 @@ import EmailQuota from '../models/EmailQuota'
 import {
   ACCOUNTS_PROVIDER_UNIQUE_INDEX_NAME,
   BINARY_COLLATION,
-  DEFAULT_AUTH_COLLECTIONS,
+  OAUTH_USERS_COLLECTION,
+  OAUTH_USERS_EMAIL_UNIQUE_INDEX_NAME,
+  WISHBLOOM_AUTH_COLLECTIONS,
 } from '../lib/auth-mongodb-adapter'
 
 mongoose.set('strictQuery', false)
@@ -118,14 +120,25 @@ async function createIndexes() {
       console.log('✅ EmailQuota indexes created')
     }
 
-    // NextAuth adapter accounts unique compound index (explicitly provisioned only;
+    // NextAuth adapter OAuth user & account unique indexes (explicitly provisioned only;
     // run npm run db:preflight:auth before applying to any existing database).
     const nativeDb = mongoose.connection.db
     if (!nativeDb) {
-      throw new Error('MongoDB native db handle unavailable while provisioning accounts index')
+      throw new Error('MongoDB native db handle unavailable while provisioning OAuth auth indexes')
     }
+    console.log(`📊 Creating NextAuth ${OAUTH_USERS_COLLECTION} unique email index...`)
+    await nativeDb.collection(OAUTH_USERS_COLLECTION).createIndex(
+      { email: 1 },
+      {
+        unique: true,
+        name: OAUTH_USERS_EMAIL_UNIQUE_INDEX_NAME,
+        collation: BINARY_COLLATION,
+      }
+    )
+    console.log('✅ OAuth users unique email index created')
+
     console.log('📊 Creating NextAuth accounts unique compound index...')
-    await nativeDb.collection(DEFAULT_AUTH_COLLECTIONS.Accounts).createIndex(
+    await nativeDb.collection(WISHBLOOM_AUTH_COLLECTIONS.Accounts).createIndex(
       { provider: 1, providerAccountId: 1 },
       {
         unique: true,

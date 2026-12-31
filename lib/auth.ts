@@ -2,7 +2,10 @@ import { NextAuthOptions } from 'next-auth'
 import { getServerSession } from 'next-auth/next'
 import CredentialsProvider from 'next-auth/providers/credentials'
 import GoogleProvider from 'next-auth/providers/google'
-import { WishBloomMongoDBAdapter } from './auth-mongodb-adapter'
+import {
+  WISHBLOOM_AUTH_COLLECTIONS,
+  WishBloomMongoDBAdapter,
+} from './auth-mongodb-adapter'
 import clientPromise, { resolvedMongoDbName } from './mongodb-client'
 import { env } from './env'
 import bcrypt from 'bcryptjs'
@@ -29,7 +32,10 @@ export interface ExtendedUser {
 }
 
 export const authOptions: NextAuthOptions = {
-  adapter: WishBloomMongoDBAdapter(clientPromise, { databaseName: resolvedMongoDbName }),
+  adapter: WishBloomMongoDBAdapter(clientPromise, {
+    databaseName: resolvedMongoDbName,
+    collections: WISHBLOOM_AUTH_COLLECTIONS,
+  }),
   providers: [
     GoogleProvider({
       clientId: env.GOOGLE_CLIENT_ID || '',
